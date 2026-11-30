@@ -213,3 +213,66 @@ def test_web_mode_can_be_disabled_after_being_enabled():
     )
 
     assert messages == chatbot.messages
+
+
+def test_web_context_stores_web_sources():
+    chatbot = _create_test_chatbot()
+
+    class FakeWebSearchService:
+        def search(self, query):
+            return [
+                WebSearchResult(
+                    title="Python Documentation",
+                    url="https://docs.python.org/",
+                    content=(
+                        "Official Python documentation."
+                    ),
+                ),
+                WebSearchResult(
+                    title="Python Release",
+                    url="https://www.python.org/",
+                    content="Official Python website.",
+                ),
+            ]
+
+    chatbot.web_search_service = (
+        FakeWebSearchService()
+    )
+    chatbot.web_enabled = True
+    chatbot.last_web_sources = []
+
+    chatbot._add_web_context(
+        "Python 3.13",
+        chatbot.messages.copy(),
+    )
+
+    assert chatbot.last_web_sources == [
+        {
+            "title": "Python Documentation",
+            "url": "https://docs.python.org/",
+        },
+        {
+            "title": "Python Release",
+            "url": "https://www.python.org/",
+        },
+    ]
+
+
+def test_local_mode_clears_web_sources():
+    chatbot = _create_test_chatbot()
+
+    chatbot.web_enabled = False
+    chatbot.last_web_sources = [
+        {
+            "title": "Old source",
+            "url": "https://example.com/",
+        }
+    ]
+
+    messages = chatbot._add_web_context(
+        "Local question",
+        chatbot.messages.copy(),
+    )
+
+    assert messages == chatbot.messages
+    assert chatbot.last_web_sources == []

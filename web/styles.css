@@ -831,12 +831,59 @@ textarea {
 }
 
 
-.source-meta {
+.source-meta,
+.source-metadata {
     margin-top: 4px;
 
     color: var(--muted);
 
     font-size: 0.85rem;
+}
+
+.source-section-title {
+    margin-top: 14px;
+    margin-bottom: 8px;
+
+    color: var(--muted);
+
+    font-size: 0.75rem;
+    font-weight: 700;
+    text-transform: uppercase;
+}
+
+
+.source-section-title:first-child {
+    margin-top: 0;
+}
+
+
+.web-source-link {
+    color: var(--accent);
+
+    font-weight: 600;
+    text-decoration: none;
+
+    overflow-wrap: anywhere;
+}
+
+
+.web-source-link:hover {
+    text-decoration: underline;
+}
+
+
+.web-source-link:focus-visible {
+    outline: 3px solid
+        rgba(37, 99, 235, 0.25);
+
+    outline-offset: 2px;
+
+    border-radius: 4px;
+}
+
+
+.web-source .source-metadata {
+    overflow-wrap: anywhere;
 }
 
 

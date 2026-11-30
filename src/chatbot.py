@@ -32,6 +32,7 @@ class Chatbot:
 
         # Oppdateres etter hvert dokumentbaserte svar.
         self.last_document_sources = []
+        self.last_web_sources = []
 
     # ---------------------------------------------------------
     # Base conversation setup
@@ -221,6 +222,8 @@ class Chatbot:
         user_input: str,
         messages: list[dict[str, str]],
     ) -> list[dict[str, str]]:
+        self.last_web_sources = []
+
         if not getattr(self, "web_enabled", False):
             return messages
 
@@ -230,6 +233,14 @@ class Chatbot:
 
         if not results:
             return messages
+
+        self.last_web_sources = [
+            {
+                "title": result.title,
+                "url": result.url,
+            }
+            for result in results
+        ]
 
         result_sections = [
             (
@@ -355,6 +366,7 @@ class Chatbot:
         self.conversation_id = None
         self.messages = self._new_message_list()
         self.last_document_sources = []
+        self.last_web_sources = []
 
     def list_conversations(self):
         return self.memory.list_conversations()
@@ -387,6 +399,7 @@ class Chatbot:
         )
 
         self.last_document_sources = []
+        self.last_web_sources = []
 
         return True
 
