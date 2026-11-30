@@ -13,6 +13,7 @@ class ChatRequest(BaseModel):
     )
 
     conversation_id: str | None = None
+    web_enabled: bool = False
 
 
 class DocumentSourceResponse(BaseModel):
@@ -22,10 +23,16 @@ class DocumentSourceResponse(BaseModel):
     similarity: float
 
 
+class WebSourceResponse(BaseModel):
+    title: str
+    url: str
+
+
 class ChatResponse(BaseModel):
     response: str
     conversation_id: str
     sources: list[DocumentSourceResponse]
+    web_sources: list[WebSourceResponse]
 
 
 class ConversationResponse(BaseModel):

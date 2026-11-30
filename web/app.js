@@ -118,6 +118,16 @@ const conversationInfo =
         "conversation-info"
     );
 
+const webModeToggle =
+    document.getElementById(
+        "web-mode-toggle"
+    );
+
+const modeText =
+    document.getElementById(
+        "mode-text"
+    );
+
 const statusElement =
     document.getElementById(
         "status"
@@ -191,10 +201,21 @@ function addMessage(
 }
 
 
-function showSources(sources) {
+function showSources(
+    documentSources,
+    webSources = []
+) {
     sourcesElement.innerHTML = "";
 
-    if (!sources || sources.length === 0) {
+    const hasDocumentSources =
+        documentSources
+        && documentSources.length > 0;
+
+    const hasWebSources =
+        webSources
+        && webSources.length > 0;
+
+    if (!hasDocumentSources && !hasWebSources) {
         sourcesPanel.classList.add(
             "hidden"
         );
@@ -202,43 +223,121 @@ function showSources(sources) {
         return;
     }
 
-    for (const source of sources) {
-        const item =
+    if (hasDocumentSources) {
+        const heading =
             document.createElement("div");
 
-        item.className = "source";
+        heading.className =
+            "source-section-title";
+        heading.textContent = "Dokumentkilder";
 
-        const title =
-            document.createElement("div");
+        sourcesElement.appendChild(heading);
 
-        title.className =
-            "source-title";
+        for (const source of documentSources) {
+            const item =
+                document.createElement("div");
 
-        title.textContent =
-            source.file_name;
+            item.className = "source";
 
-        const metadata =
-            document.createElement("div");
+            const title =
+                document.createElement("div");
 
-        metadata.className =
-            "source-meta";
+            title.className =
+                "source-title";
 
-        const location =
-            source.page_number === null
-                ? `del ${source.chunk_index}`
-                : (
-                    `side ${source.page_number}, ` +
-                    `del ${source.chunk_index}`
+            title.textContent =
+                source.file_name;
+
+            const metadata =
+                document.createElement("div");
+
+            metadata.className =
+                "source-metadata";
+
+            const parts = [];
+
+            if (source.page_number !== null) {
+                parts.push(
+                    `side ${source.page_number}`
                 );
+            }
 
-        metadata.textContent =
-            `${location} · likhet ` +
-            `${source.similarity.toFixed(3)}`;
+            parts.push(
+                `del ${source.chunk_index}`
+            );
 
-        item.appendChild(title);
-        item.appendChild(metadata);
+            if (
+                typeof source.similarity
+                === "number"
+            ) {
+                parts.push(
+                    `likhet ${source.similarity.toFixed(3)}`
+                );
+            }
 
-        sourcesElement.appendChild(item);
+            metadata.textContent =
+                parts.join(" · ");
+
+            item.appendChild(title);
+            item.appendChild(metadata);
+
+            sourcesElement.appendChild(item);
+        }
+    }
+
+    if (hasWebSources) {
+        const heading =
+            document.createElement("div");
+
+        heading.className =
+            "source-section-title";
+        heading.textContent = "Nettkilder";
+
+        sourcesElement.appendChild(heading);
+
+        for (const source of webSources) {
+            const item =
+                document.createElement("div");
+
+            item.className = "source web-source";
+
+            const sourceUrl =
+                String(source.url || "");
+
+            if (/^https?:\/\//i.test(sourceUrl)) {
+                const link =
+                    document.createElement("a");
+
+                link.className =
+                    "web-source-link";
+                link.textContent = source.title;
+                link.href = sourceUrl;
+                link.target = "_blank";
+                link.rel = "noopener noreferrer";
+
+                item.appendChild(link);
+            } else {
+                const title =
+                    document.createElement("div");
+
+                title.className =
+                    "source-title";
+                title.textContent = source.title;
+
+                item.appendChild(title);
+            }
+
+            const url =
+                document.createElement("div");
+
+            url.className =
+                "source-metadata";
+            url.textContent = sourceUrl;
+
+            item.appendChild(url);
+
+            sourcesElement.appendChild(item);
+        }
     }
 
     sourcesPanel.classList.remove(
@@ -1459,6 +1558,7 @@ async function sendMessage(
     const payload = {
         message: message,
         conversation_id: conversationId,
+        web_enabled: webModeToggle.checked,
     };
 
     const response = await fetch(
@@ -1622,7 +1722,8 @@ form.addEventListener(
             await loadConversations();
 
             showSources(
-                result.sources
+                result.sources,
+                result.web_sources
             );
 
         } catch (error) {
@@ -1954,6 +2055,16 @@ function startNewConversation() {
 newChatButton.addEventListener(
     "click",
     startNewConversation
+);
+
+webModeToggle.addEventListener(
+    "change",
+    () => {
+        modeText.textContent =
+            webModeToggle.checked
+                ? "Web"
+                : "Lokal";
+    }
 );
 
 sidebarNewChatButton.addEventListener(

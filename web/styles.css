@@ -831,12 +831,59 @@ textarea {
 }
 
 
-.source-meta {
+.source-meta,
+.source-metadata {
     margin-top: 4px;
 
     color: var(--muted);
 
     font-size: 0.85rem;
+}
+
+.source-section-title {
+    margin-top: 14px;
+    margin-bottom: 8px;
+
+    color: var(--muted);
+
+    font-size: 0.75rem;
+    font-weight: 700;
+    text-transform: uppercase;
+}
+
+
+.source-section-title:first-child {
+    margin-top: 0;
+}
+
+
+.web-source-link {
+    color: var(--accent);
+
+    font-weight: 600;
+    text-decoration: none;
+
+    overflow-wrap: anywhere;
+}
+
+
+.web-source-link:hover {
+    text-decoration: underline;
+}
+
+
+.web-source-link:focus-visible {
+    outline: 3px solid
+        rgba(37, 99, 235, 0.25);
+
+    outline-offset: 2px;
+
+    border-radius: 4px;
+}
+
+
+.web-source .source-metadata {
+    overflow-wrap: anywhere;
 }
 
 
@@ -908,6 +955,101 @@ textarea:focus {
     gap: 16px;
 
     margin-top: 12px;
+}
+
+.mode-control {
+    display: flex;
+    align-items: center;
+
+    gap: 8px;
+
+    color: var(--muted);
+
+    font-size: 0.8rem;
+}
+
+
+.mode-label {
+    font-weight: 600;
+}
+
+
+.mode-switch {
+    display: inline-flex;
+    align-items: center;
+
+    gap: 8px;
+
+    cursor: pointer;
+
+    font-weight: 600;
+}
+
+
+.mode-switch input {
+    position: absolute;
+
+    width: 1px;
+    height: 1px;
+
+    opacity: 0;
+    pointer-events: none;
+}
+
+
+.mode-slider {
+    position: relative;
+
+    width: 38px;
+    height: 22px;
+
+    border-radius: 999px;
+
+    background: var(--border);
+
+    transition:
+        background-color 0.15s ease;
+}
+
+
+.mode-slider::after {
+    content: "";
+
+    position: absolute;
+
+    top: 3px;
+    left: 3px;
+
+    width: 16px;
+    height: 16px;
+
+    border-radius: 50%;
+
+    background: #ffffff;
+
+    transition:
+        transform 0.15s ease;
+}
+
+
+.mode-switch input:checked
++ .mode-slider {
+    background: var(--accent);
+}
+
+
+.mode-switch input:checked
++ .mode-slider::after {
+    transform: translateX(16px);
+}
+
+
+.mode-switch input:focus-visible
++ .mode-slider {
+    outline: 3px solid
+        rgba(37, 99, 235, 0.25);
+
+    outline-offset: 2px;
 }
 
 

@@ -44,6 +44,9 @@ class FakeChatbot:
         self.memory = FakeMemory()
         self.conversation_id = None
 
+    def set_web_enabled(self, _enabled):
+        pass
+
     def load_conversation(
         self,
         conversation_id: str,
@@ -232,6 +235,10 @@ def test_chat(client, monkeypatch):
     class FakeChatbot:
         conversation_id = "test-conversation"
         last_document_sources = []
+        last_web_sources = []
+
+        def set_web_enabled(self, _enabled):
+            pass
 
         def chat(self, message):
             received_messages.append(message)
@@ -256,8 +263,260 @@ def test_chat(client, monkeypatch):
         "response": "Test response",
         "conversation_id": "test-conversation",
         "sources": [],
+        "web_sources": [],
     }
     assert received_messages == ["Hello"]
+
+
+def test_chat_defaults_to_local_mode(
+    client,
+    monkeypatch,
+):
+    web_modes = []
+
+    class FakeChatbot:
+        conversation_id = "local-conversation"
+        last_document_sources = []
+        last_web_sources = []
+
+        def set_web_enabled(self, enabled):
+            web_modes.append(enabled)
+
+        def chat(self, message):
+            assert message == "Local question"
+            return "Local response"
+
+    chatbot = FakeChatbot()
+
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_chatbot,
+        lambda: chatbot,
+    )
+
+    response = client.post(
+        "/chat",
+        json={
+            "message": "Local question",
+        },
+    )
+
+    assert response.status_code == 200
+    assert web_modes == [False]
+
+
+def test_chat_can_enable_web_mode(
+    client,
+    monkeypatch,
+):
+    web_modes = []
+
+    class FakeChatbot:
+        conversation_id = "web-conversation"
+        last_document_sources = []
+        last_web_sources = []
+
+        def set_web_enabled(self, enabled):
+            web_modes.append(enabled)
+
+        def chat(self, message):
+            assert message == "Web question"
+            return "Web response"
+
+    chatbot = FakeChatbot()
+
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_chatbot,
+        lambda: chatbot,
+    )
+
+    response = client.post(
+        "/chat",
+        json={
+            "message": "Web question",
+            "web_enabled": True,
+        },
+    )
+
+    assert response.status_code == 200
+    assert web_modes == [True]
+
+
+def test_chat_returns_web_sources(
+    client,
+    monkeypatch,
+):
+    class FakeChatbot:
+        conversation_id = "web-source-conversation"
+        last_document_sources = []
+        last_web_sources = [
+            {
+                "title": "Python Documentation",
+                "url": "https://docs.python.org/",
+            }
+        ]
+
+        def set_web_enabled(self, enabled):
+            assert enabled is True
+
+        def chat(self, message):
+            assert message == "Python 3.13"
+            return "Web based response"
+
+    chatbot = FakeChatbot()
+
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_chatbot,
+        lambda: chatbot,
+    )
+
+    response = client.post(
+        "/chat",
+        json={
+            "message": "Python 3.13",
+            "web_enabled": True,
+        },
+    )
+
+    assert response.status_code == 200
+
+    assert response.json()["web_sources"] == [
+        {
+            "title": "Python Documentation",
+            "url": "https://docs.python.org/",
+        }
+    ]
+
+
+def test_chat_stream_defaults_to_local_mode(
+    client,
+    monkeypatch,
+):
+    web_modes = []
+
+    class FakeChatbot:
+        conversation_id = "local-stream"
+        last_document_sources = []
+        last_web_sources = []
+
+        def set_web_enabled(self, enabled):
+            web_modes.append(enabled)
+
+        def chat_stream(self, message):
+            assert message == "Local stream"
+            yield "Local response"
+
+    chatbot = FakeChatbot()
+
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_chatbot,
+        lambda: chatbot,
+    )
+
+    response = client.post(
+        "/chat/stream",
+        json={
+            "message": "Local stream",
+        },
+    )
+
+    assert response.status_code == 200
+    assert web_modes == [False]
+
+
+def test_chat_stream_can_enable_web_mode(
+    client,
+    monkeypatch,
+):
+    web_modes = []
+
+    class FakeChatbot:
+        conversation_id = "web-stream"
+        last_document_sources = []
+        last_web_sources = []
+
+        def set_web_enabled(self, enabled):
+            web_modes.append(enabled)
+
+        def chat_stream(self, message):
+            assert message == "Web stream"
+            yield "Web response"
+
+    chatbot = FakeChatbot()
+
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_chatbot,
+        lambda: chatbot,
+    )
+
+    response = client.post(
+        "/chat/stream",
+        json={
+            "message": "Web stream",
+            "web_enabled": True,
+        },
+    )
+
+    assert response.status_code == 200
+    assert web_modes == [True]
+
+
+def test_chat_stream_returns_web_sources(
+    client,
+    monkeypatch,
+):
+    class FakeChatbot:
+        conversation_id = "web-stream-sources"
+        last_document_sources = []
+        last_web_sources = [
+            {
+                "title": "Python Documentation",
+                "url": "https://docs.python.org/",
+            }
+        ]
+
+        def set_web_enabled(self, enabled):
+            assert enabled is True
+
+        def chat_stream(self, message):
+            assert message == "Python web"
+            yield "Web response"
+
+    chatbot = FakeChatbot()
+
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_chatbot,
+        lambda: chatbot,
+    )
+
+    response = client.post(
+        "/chat/stream",
+        json={
+            "message": "Python web",
+            "web_enabled": True,
+        },
+    )
+
+    events = [
+        json.loads(line)
+        for line in response.text.splitlines()
+    ]
+
+    done_event = events[-1]
+
+    assert done_event["type"] == "done"
+
+    assert done_event["web_sources"] == [
+        {
+            "title": "Python Documentation",
+            "url": "https://docs.python.org/",
+        }
+    ]
 
 
 def test_chat_stream_emits_chunks_and_completion(
@@ -274,6 +533,10 @@ def test_chat_stream_emits_chunks_and_completion(
                 "similarity": 0.9,
             }
         ]
+        last_web_sources = []
+
+        def set_web_enabled(self, _enabled):
+            pass
 
         def chat_stream(self, message):
             assert message == "Stream this"
@@ -317,6 +580,7 @@ def test_chat_stream_emits_chunks_and_completion(
                     "similarity": 0.9,
                 }
             ],
+            "web_sources": [],
         },
     ]
 
@@ -328,6 +592,10 @@ def test_chat_stream_reports_generation_errors(
     class FakeChatbot:
         conversation_id = "streamed-conversation"
         last_document_sources = []
+        last_web_sources = []
+
+        def set_web_enabled(self, _enabled):
+            pass
 
         def chat_stream(self, _message):
             yield "Partial"
@@ -366,6 +634,10 @@ def test_chat_existing_conversation(client, monkeypatch):
     class FakeChatbot:
         conversation_id = None
         last_document_sources = []
+        last_web_sources = []
+
+        def set_web_enabled(self, _enabled):
+            pass
 
         def load_conversation(self, conversation_id):
             loaded_conversations.append(conversation_id)
@@ -397,6 +669,7 @@ def test_chat_existing_conversation(client, monkeypatch):
         "response": "Continued response",
         "conversation_id": "test-conversation",
         "sources": [],
+        "web_sources": [],
     }
     assert loaded_conversations == ["test-conversation"]
     assert received_messages == ["Continue this conversation"]

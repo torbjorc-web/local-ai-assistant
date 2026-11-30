@@ -35,6 +35,7 @@ from src.schemas import (
     MemoryCreateRequest,
     MemoryResponse,
     MessageResponse,
+    WebSourceResponse,
 )
 
 
@@ -116,6 +117,10 @@ def chat(
             detail="Message cannot be empty.",
         )
 
+    chatbot.set_web_enabled(
+        request.web_enabled
+    )
+
     if request.conversation_id is not None:
         loaded = chatbot.load_conversation(
             request.conversation_id
@@ -149,10 +154,19 @@ def chat(
         for source in chatbot.last_document_sources
     ]
 
+    web_sources = [
+        WebSourceResponse(
+            title=source["title"],
+            url=source["url"],
+        )
+        for source in chatbot.last_web_sources
+    ]
+
     return ChatResponse(
         response=response,
         conversation_id=chatbot.conversation_id,
         sources=sources,
+        web_sources=web_sources,
     )
 
 
@@ -171,6 +185,10 @@ def chat_stream(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Message cannot be empty.",
         )
+
+    chatbot.set_web_enabled(
+        request.web_enabled
+    )
 
     if request.conversation_id is not None:
         loaded = chatbot.load_conversation(
@@ -222,12 +240,20 @@ def chat_stream(
             }
             for source in chatbot.last_document_sources
         ]
+        web_sources = [
+            {
+                "title": source["title"],
+                "url": source["url"],
+            }
+            for source in chatbot.last_web_sources
+        ]
         yield (
             json.dumps(
                 {
                     "type": "done",
                     "conversation_id": chatbot.conversation_id,
                     "sources": sources,
+                    "web_sources": web_sources,
                 },
                 ensure_ascii=False,
             )
