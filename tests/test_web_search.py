@@ -1,58 +1,207 @@
+import io
+import json
+
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from src.web_search import (
+    OllamaWebSearchProvider,
+    SearXNGWebSearchProvider,
     WebSearchResult,
     WebSearchService,
 )
 
 
-def test_web_search_returns_normalized_results():
-    fake_response = SimpleNamespace(
-        results=[
-            SimpleNamespace(
-                title="Python Documentation",
-                url="https://docs.python.org/",
-                content="Python documentation example.",
-            ),
-            SimpleNamespace(
-                title="Ollama Documentation",
-                url="https://docs.ollama.com/",
-                content="Ollama documentation example.",
-            ),
+def test_searxng_provider_returns_normalized_results():
+    payload = {
+        "results": [
+            {
+                "title": "Python Documentation",
+                "url": "https://docs.python.org/",
+                "content": (
+                    "Official Python documentation."
+                ),
+            },
+            {
+                "title": "Ollama Documentation",
+                "url": "https://docs.ollama.com/",
+                "content": (
+                    "Official Ollama documentation."
+                ),
+            },
         ]
-    )
+    }
 
-    service = WebSearchService(
-        max_results=2
-    )
+    requested = {}
 
-    with patch(
-        "src.web_search.ollama.web_search",
-        return_value=fake_response,
-    ) as mock_search:
-        results = service.search(
-            "Python Ollama"
+    def fake_opener(url, timeout):
+        requested["url"] = url
+        requested["timeout"] = timeout
+
+        return io.BytesIO(
+            json.dumps(payload).encode("utf-8")
         )
 
-    mock_search.assert_called_once_with(
-        query="Python Ollama",
-        max_results=2,
+    provider = SearXNGWebSearchProvider(
+        base_url="http://localhost:8080/",
+        timeout=9.0,
+        opener=fake_opener,
     )
+
+    results = provider.search(
+        query="Python Ollama",
+        max_results=1,
+    )
+
+    assert requested["timeout"] == 9.0
+    assert requested["url"].startswith(
+        "http://localhost:8080/search?"
+    )
+    assert "q=Python+Ollama" in requested["url"]
+    assert "format=json" in requested["url"]
 
     assert results == [
         WebSearchResult(
             title="Python Documentation",
             url="https://docs.python.org/",
-            content="Python documentation example.",
-        ),
+            content=(
+                "Official Python documentation."
+            ),
+        )
+    ]
+
+
+def test_searxng_provider_ignores_invalid_results():
+    payload = {
+        "results": [
+            {
+                "title": "",
+                "url": "https://example.com/empty-title",
+                "content": "Ignored.",
+            },
+            {
+                "title": "Missing URL",
+                "url": "",
+                "content": "Ignored.",
+            },
+            {
+                "title": "Valid result",
+                "url": "https://example.com/valid",
+                "content": "Included.",
+            },
+        ]
+    }
+
+    def fake_opener(url, timeout):
+        return io.BytesIO(
+            json.dumps(payload).encode("utf-8")
+        )
+
+    provider = SearXNGWebSearchProvider(
+        opener=fake_opener
+    )
+
+    results = provider.search(
+        query="test",
+        max_results=5,
+    )
+
+    assert results == [
+        WebSearchResult(
+            title="Valid result",
+            url="https://example.com/valid",
+            content="Included.",
+        )
+    ]
+
+
+def test_ollama_provider_returns_normalized_results():
+    fake_response = SimpleNamespace(
+        results=[
+            SimpleNamespace(
+                title="Ollama Documentation",
+                url="https://docs.ollama.com/",
+                content="Ollama documentation.",
+            )
+        ]
+    )
+
+    provider = OllamaWebSearchProvider()
+
+    with patch(
+        "src.web_search.ollama.web_search",
+        return_value=fake_response,
+    ) as mock_search:
+        results = provider.search(
+            query="Ollama",
+            max_results=3,
+        )
+
+    mock_search.assert_called_once_with(
+        query="Ollama",
+        max_results=3,
+    )
+
+    assert results == [
         WebSearchResult(
             title="Ollama Documentation",
             url="https://docs.ollama.com/",
-            content="Ollama documentation example.",
-        ),
+            content="Ollama documentation.",
+        )
+    ]
+
+
+def test_web_search_uses_searxng_by_default():
+    service = WebSearchService()
+
+    assert isinstance(
+        service.provider,
+        SearXNGWebSearchProvider,
+    )
+
+
+def test_web_search_uses_injected_provider():
+    calls = []
+
+    class FakeProvider:
+        def search(
+            self,
+            query,
+            max_results,
+        ):
+            calls.append(
+                (query, max_results)
+            )
+
+            return [
+                WebSearchResult(
+                    title="Test result",
+                    url="https://example.com/",
+                    content="Test content.",
+                )
+            ]
+
+    service = WebSearchService(
+        max_results=2,
+        provider=FakeProvider(),
+    )
+
+    results = service.search(
+        "  provider test  "
+    )
+
+    assert calls == [
+        ("provider test", 2)
+    ]
+
+    assert results == [
+        WebSearchResult(
+            title="Test result",
+            url="https://example.com/",
+            content="Test content.",
+        )
     ]
 
 
@@ -75,7 +224,9 @@ def test_web_search_rejects_invalid_max_results(
 ):
     with pytest.raises(
         ValueError,
-        match="max_results must be between 1 and 10",
+        match=(
+            "max_results must be between 1 and 10"
+        ),
     ):
         WebSearchService(
             max_results=max_results
