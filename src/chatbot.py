@@ -14,6 +14,7 @@ from src.config import (
 from src.embeddings import EmbeddingService
 from src.memory import Memory
 from src.rag import DocumentRAG
+from src.web_search import WebSearchService
 
 
 class Chatbot:
@@ -21,6 +22,8 @@ class Chatbot:
         self.memory = Memory()
         self.embedding_service = EmbeddingService()
         self.document_rag = DocumentRAG()
+        self.web_search_service = WebSearchService()
+        self.web_enabled = False
 
         # Ny samtale opprettes først ved første melding.
         self.conversation_id = None
@@ -208,7 +211,50 @@ class Chatbot:
                 context_message,
             )
 
-        return messages_with_context
+        return self._add_web_context(
+            user_input,
+            messages_with_context,
+        )
+
+    def _add_web_context(
+        self,
+        user_input: str,
+        messages: list[dict[str, str]],
+    ) -> list[dict[str, str]]:
+        if not getattr(self, "web_enabled", False):
+            return messages
+
+        results = self.web_search_service.search(
+            user_input
+        )
+
+        if not results:
+            return messages
+
+        result_sections = [
+            (
+                f"[{result.title}]\n"
+                f"URL: {result.url}\n"
+                f"{result.content}"
+            )
+            for result in results
+        ]
+        web_context = {
+            "role": "system",
+            "content": (
+                "WEB SEARCH RESULTS\n\n"
+                + "\n\n".join(result_sections)
+            ),
+        }
+
+        messages.append(web_context)
+        return messages
+
+    def set_web_enabled(
+        self,
+        enabled: bool,
+    ) -> None:
+        self.web_enabled = enabled
 
     # ---------------------------------------------------------
     # Chat
