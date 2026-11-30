@@ -13,6 +13,7 @@ class ChatRequest(BaseModel):
     )
 
     conversation_id: str | None = None
+    web_enabled: bool = False
 
 
 class DocumentSourceResponse(BaseModel):

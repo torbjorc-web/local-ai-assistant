@@ -116,6 +116,10 @@ def chat(
             detail="Message cannot be empty.",
         )
 
+    chatbot.set_web_enabled(
+        request.web_enabled
+    )
+
     if request.conversation_id is not None:
         loaded = chatbot.load_conversation(
             request.conversation_id
@@ -171,6 +175,10 @@ def chat_stream(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Message cannot be empty.",
         )
+
+    chatbot.set_web_enabled(
+        request.web_enabled
+    )
 
     if request.conversation_id is not None:
         loaded = chatbot.load_conversation(
