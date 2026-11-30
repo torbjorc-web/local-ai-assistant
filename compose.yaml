@@ -7,12 +7,22 @@ services:
       - ollama:/root/.ollama
     restart: unless-stopped
 
+  searxng:
+    image: searxng/searxng:latest
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./searxng:/etc/searxng
+    restart: unless-stopped
+
   assistant:
     build: .
     depends_on:
       - ollama
+      - searxng
     environment:
       OLLAMA_HOST: http://ollama:11434
+      SEARXNG_URL: http://searxng:8080
       TESSERACT_COMMAND: /usr/bin/tesseract
       OCR_LANGUAGES: nor+eng
     ports:
