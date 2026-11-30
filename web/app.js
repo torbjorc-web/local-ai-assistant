@@ -118,6 +118,16 @@ const conversationInfo =
         "conversation-info"
     );
 
+const webModeToggle =
+    document.getElementById(
+        "web-mode-toggle"
+    );
+
+const modeText =
+    document.getElementById(
+        "mode-text"
+    );
+
 const statusElement =
     document.getElementById(
         "status"
@@ -1459,6 +1469,7 @@ async function sendMessage(
     const payload = {
         message: message,
         conversation_id: conversationId,
+        web_enabled: webModeToggle.checked,
     };
 
     const response = await fetch(
@@ -1954,6 +1965,16 @@ function startNewConversation() {
 newChatButton.addEventListener(
     "click",
     startNewConversation
+);
+
+webModeToggle.addEventListener(
+    "change",
+    () => {
+        modeText.textContent =
+            webModeToggle.checked
+                ? "Web"
+                : "Lokal";
+    }
 );
 
 sidebarNewChatButton.addEventListener(
