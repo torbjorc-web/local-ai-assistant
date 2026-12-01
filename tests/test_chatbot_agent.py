@@ -43,12 +43,61 @@ async def test_agent_chat_uses_configured_agent_model(monkeypatch):
     monkeypatch.setattr(
         chatbot_module,
         "create_default_tool_registry",
-        lambda: object(),
+        lambda *, project_root=None: object(),
     )
 
     Chatbot()
 
     assert observed["model"] == config.AGENT_MODEL
+
+
+def test_chatbot_passes_project_root_to_tool_registry(
+    monkeypatch,
+    tmp_path,
+):
+    observed = {}
+
+    class FakeAgentLoop:
+        def __init__(self, **kwargs):
+            observed.update(kwargs)
+
+    def fake_create_default_tool_registry(
+        *,
+        project_root=None,
+    ):
+        observed["project_root"] = project_root
+        return object()
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "AgentLoop",
+        FakeAgentLoop,
+    )
+
+    for dependency in (
+        "Memory",
+        "EmbeddingService",
+        "DocumentRAG",
+        "WebSearchService",
+        "SearchQueryBuilder",
+        "WebResultRanker",
+        "TemporalConsistencyPass",
+    ):
+        monkeypatch.setattr(
+            chatbot_module,
+            dependency,
+            lambda: object(),
+        )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "create_default_tool_registry",
+        fake_create_default_tool_registry,
+    )
+
+    Chatbot(project_root=tmp_path)
+
+    assert observed["project_root"] == tmp_path
 
 
 @pytest.mark.anyio

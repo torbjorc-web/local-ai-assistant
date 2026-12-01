@@ -28,6 +28,13 @@ EMBEDDING_MODEL = os.environ.get(
     "embeddinggemma",
 )
 
+PROJECT_ROOT = Path(
+    os.environ.get(
+        "PROJECT_ROOT",
+        ".",
+    )
+)
+
 MEMORY_TOP_K = 3
 MEMORY_MIN_SIMILARITY = 0.30
 

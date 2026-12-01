@@ -23,6 +23,7 @@ from src.agent_loop import (
 from src.config import (
     DOCUMENTS_PATH,
     MAX_UPLOAD_SIZE,
+    PROJECT_ROOT,
     SUPPORTED_DOCUMENT_EXTENSIONS,
 )
 from src.chatbot import Chatbot
@@ -86,7 +87,9 @@ def get_chatbot() -> Chatbot:
     A new Chatbot instance is created for each request.
     Persistent state is loaded from SQLite.
     """
-    return Chatbot()
+    return Chatbot(
+        project_root=PROJECT_ROOT,
+    )
 
 
 ChatbotDependency = Annotated[
