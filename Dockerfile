@@ -18,6 +18,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY src ./src
 COPY web ./web
+COPY scripts ./scripts
 
 RUN mkdir -p /app/data/documents
 
