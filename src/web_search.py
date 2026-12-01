@@ -14,6 +14,9 @@ class WebSearchResult:
     title: str
     url: str
     content: str
+    published_date: str | None = None
+    source_score: float = 0.0
+    engines: tuple[str, ...] = ()
 
 
 class WebSearchProvider(Protocol):
@@ -21,6 +24,7 @@ class WebSearchProvider(Protocol):
         self,
         query: str,
         max_results: int,
+        time_range: str | None = None,
     ) -> list[WebSearchResult]:
         """Run a web search and return normalized results."""
 
@@ -46,13 +50,19 @@ class SearXNGWebSearchProvider:
         self,
         query: str,
         max_results: int,
+        time_range: str | None = None,
     ) -> list[WebSearchResult]:
-        parameters = urlencode(
-            {
-                "q": query,
-                "format": "json",
-            }
-        )
+        search_parameters = {
+            "q": query,
+            "format": "json",
+        }
+
+        if time_range is not None:
+            search_parameters["time_range"] = (
+                time_range
+            )
+
+        parameters = urlencode(search_parameters)
 
         search_url = (
             f"{self.base_url}/search?{parameters}"
@@ -77,6 +87,19 @@ class SearXNGWebSearchProvider:
                 content=str(
                     result.get("content", "")
                 ).strip(),
+                published_date=(
+                    str(result["publishedDate"])
+                    if result.get("publishedDate")
+                    else None
+                ),
+                source_score=float(
+                    result.get("score", 0.0)
+                    or 0.0
+                ),
+                engines=tuple(
+                    result.get("engines", [])
+                    or []
+                ),
             )
             for result in raw_results[:max_results]
             if result.get("title")
@@ -89,6 +112,7 @@ class OllamaWebSearchProvider:
         self,
         query: str,
         max_results: int,
+        time_range: str | None = None,
     ) -> list[WebSearchResult]:
         response = ollama.web_search(
             query=query,
@@ -126,6 +150,7 @@ class WebSearchService:
     def search(
         self,
         query: str,
+        time_range: str | None = None,
     ) -> list[WebSearchResult]:
         query = query.strip()
 
@@ -137,4 +162,5 @@ class WebSearchService:
         return self.provider.search(
             query=query,
             max_results=self.max_results,
+            time_range=time_range,
         )
