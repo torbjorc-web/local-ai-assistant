@@ -1,4 +1,6 @@
 from collections.abc import Iterator
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import ollama
 
@@ -14,6 +16,7 @@ from src.config import (
 from src.embeddings import EmbeddingService
 from src.memory import Memory
 from src.rag import DocumentRAG
+from src.search_query import SearchQueryBuilder
 from src.web_search import WebSearchService
 
 
@@ -23,6 +26,7 @@ class Chatbot:
         self.embedding_service = EmbeddingService()
         self.document_rag = DocumentRAG()
         self.web_search_service = WebSearchService()
+        self.search_query_builder = SearchQueryBuilder()
         self.web_enabled = False
 
         # Ny samtale opprettes først ved første melding.
@@ -39,10 +43,25 @@ class Chatbot:
     # ---------------------------------------------------------
 
     def _new_message_list(self):
+        current_date = (
+            datetime.now(
+                ZoneInfo("Europe/Oslo")
+            )
+            .date()
+            .isoformat()
+        )
+
         return [
             {
                 "role": "system",
-                "content": SYSTEM_PROMPT,
+                "content": (
+                    f"{SYSTEM_PROMPT}\n\n"
+                    f"Dagens dato er {current_date}.\n"
+                    "Bruk denne datoen når du tolker ord "
+                    "som i dag, nå, nylig, siste og nyeste. "
+                    "Ikke anta at eldre informasjon fortsatt "
+                    "beskriver dagens situasjon."
+                ),
             }
         ]
 
@@ -227,8 +246,14 @@ class Chatbot:
         if not getattr(self, "web_enabled", False):
             return messages
 
+        search_query = (
+            self.search_query_builder.build(
+                user_input
+            )
+        )
+
         results = self.web_search_service.search(
-            user_input
+            search_query.query
         )
 
         if not results:

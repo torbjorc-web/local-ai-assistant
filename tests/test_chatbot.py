@@ -1,8 +1,46 @@
+from datetime import datetime
 from types import SimpleNamespace
 
 import src.chatbot as chatbot_module
 from src.chatbot import Chatbot
+from src.search_query import SearchQueryBuilder
 from src.web_search import WebSearchResult
+
+
+def test_system_prompt_contains_current_date(
+    monkeypatch,
+):
+    class FakeDateTime:
+        @classmethod
+        def now(cls, tz):
+            assert tz.key == "Europe/Oslo"
+            return datetime(
+                2026,
+                11,
+                30,
+                tzinfo=tz,
+            )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "datetime",
+        FakeDateTime,
+    )
+
+    chatbot = object.__new__(Chatbot)
+
+    messages = chatbot._new_message_list()
+
+    assert len(messages) == 1
+    assert messages[0]["role"] == "system"
+    assert (
+        "Dagens dato er 2026-11-30."
+        in messages[0]["content"]
+    )
+    assert (
+        "nyeste"
+        in messages[0]["content"]
+    )
 
 
 def test_chat_stream_persists_complete_response(
@@ -92,6 +130,9 @@ def _create_test_chatbot():
     chatbot.conversation_id = (
         "test-conversation"
     )
+    chatbot.search_query_builder = (
+        SearchQueryBuilder()
+    )
 
     return chatbot
 
@@ -166,6 +207,33 @@ def test_web_mode_adds_search_results_to_context():
     assert "Official Python documentation." in (
         web_context["content"]
     )
+
+
+def test_web_mode_searches_with_current_information_query():
+    chatbot = _create_test_chatbot()
+    chatbot.search_query_builder._current_year = (
+        lambda: 2026
+    )
+    requested_queries = []
+
+    class FakeWebSearchService:
+        def search(self, query):
+            requested_queries.append(query)
+            return []
+
+    chatbot.web_search_service = (
+        FakeWebSearchService()
+    )
+    chatbot.web_enabled = True
+
+    chatbot._add_web_context(
+        "Hva er siste nytt om GTA 6?",
+        chatbot.messages.copy(),
+    )
+
+    assert requested_queries == [
+        "GTA 6 latest news 2026"
+    ]
 
 
 def test_web_mode_handles_no_results():
