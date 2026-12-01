@@ -6,336 +6,247 @@
 [![RAG](https://img.shields.io/badge/RAG-Document_Retrieval-7A1FA2)](#document-rag)
 [![SQLite](https://img.shields.io/badge/SQLite-Persistent_Memory-003B57?logo=sqlite&logoColor=white)](https://sqlite.org/)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests](https://github.com/torbjorc-web/local-ai-assistant/actions/workflows/tests.yml/badge.svg)](https://github.com/torbjorc-web/local-ai-assistant/actions/workflows/tests.yml)
+[![Tests](https://img.shields.io/badge/tests-111_passing-brightgreen)](#tests-and-ci)
 
-A privacy-focused local AI assistant built with Python, Ollama, Gemma, SQLite, embeddings, hybrid retrieval, persistent memory, document RAG, PDF processing, and OCR.
+A modular local AI system built with Python, Ollama, Gemma, SQLite, hybrid retrieval, document RAG, and date-aware web search.
 
-The project explores how the main building blocks behind modern AI assistants can be implemented locally and combined into one understandable Python application.
+It combines local chat, persistent memory, document retrieval, configurable web search, source ranking, and temporal consistency checks in a single application.
 
----
+## What it includes
 
-## Highlights
+- CLI and browser-based chat, backed by FastAPI
+- Local and Web chat modes
+- Gemma 3 4B for chat and EmbeddingGemma for embeddings
+- SQLite conversation history, long-term memory, and document index
+- Hybrid semantic and keyword memory retrieval
+- RAG for TXT, Markdown, and PDF documents
+- PDF text extraction and OCR for scanned pages
+- Drag-and-drop document uploads with progress reporting
+- SearXNG web search with current-information query handling
+- Source ranking by authority, relevance, freshness, and provider metadata
+- Temporal grounding and a consistency review for current web answers
+- Docker Compose services for the assistant, Ollama, and SearXNG
+- 111 automated tests and GitHub Actions CI
 
-- CLI and browser-based interfaces
-- FastAPI backend
-- Streaming AI responses
-- Persistent conversations and long-term memory
-- Hybrid semantic + keyword retrieval
-- Local document RAG
-- TXT, Markdown, and PDF support
-- OCR support for scanned PDFs
-- Drag-and-drop document upload
-- Upload progress and automatic indexing
-- Source-aware responses
-- Docker support
-- Automated pytest suite and GitHub Actions CI
-
-## Current Release
-
-**v0.1.0**
-
-The first public release includes the CLI, FastAPI backend, web interface,
-persistent memory, document RAG, PDF/OCR support, automated testing,
-GitHub Actions CI, and Docker configuration.
-
----
-
-## Why this project?
-
-The goal is not simply to create another chatbot.
-
-The project is designed to explore the engineering components behind a modern AI assistant:
+## Architecture
 
 ```text
-Local LLM
-+
-Conversation history
-+
-Persistent memory
-+
-Embeddings
-+
-Semantic search
-+
-Hybrid retrieval
-+
-Document processing
-+
-RAG
-+
-PDF extraction
-+
-OCR
-+
-SQLite
+                         User
+                    /           \
+                   v             v
+              Python CLI      Web UI
+                                  |
+                                  v
+                               FastAPI
+                                  |
+                                  v
+                               Chatbot
+                   +--------------+---------------+
+                   |              |               |
+                   v              v               v
+            Local Ollama    SQLite memory     Document RAG
+             Gemma 3 4B     conversations     TXT/MD/PDF
+            EmbeddingGemma  long-term memory   PDF + OCR
+                   |                              |
+                   |                       embeddings/search
+                   |                              |
+                   +---------------+--------------+
+                                   |
+                                   v
+                             Chat response
+
+       Optional Web mode:
+       Query builder -> SearXNG -> source ranker
+                                  -> temporal grounding
+                                  -> consistency review
 ```
 
-The architecture is deliberately modular so that individual components can be understood, tested, replaced, and improved independently.
+The application and language models run locally. Web mode additionally sends
+the search query to the configured SearXNG instance, which uses its configured
+search engines to retrieve results.
 
----
+## Local and Web modes
 
-# Architecture
+### Local mode
 
-```text
-                   User
-                 /      \
-                v        v
-          Python CLI   Web UI
-                \        |
-                 \       v
-                  \  FastAPI API
-                   \    /
-                    Chatbot
-                           |
-             +-------------+-------------+
-             |                           |
-             v                           v
-      Long-term memory              Document RAG
-             |                           |
-             v                           v
-          SQLite                 TXT / Markdown / PDF
-             |                           |
-             v                           v
-      Hybrid retrieval               Extraction
-             |                           |
-             |                      +----+----+
-             |                      |         |
-             |                      v         v
-             |                    Text       OCR
-             |                      |         |
-             |                      +----+----+
-             |                           |
-             |                           v
-             |                        Chunking
-             |                           |
-             +-------------+-------------+
-                           |
-                           v
-                    EmbeddingGemma
-                           |
-                           v
-                     Vector search
-                           |
-                           v
-                       Gemma 3 4B
-                           |
-                           v
-                  Grounded AI response
-```
+Local mode does not run web search. The assistant can use conversation context,
+stored memories, and locally indexed documents. Chat responses stream as they
+are generated.
 
----
+### Web mode
 
-# Technology stack
+Web mode adds a date-aware search and review pipeline:
 
-## AI
+1. `CurrentInformationDetector` identifies Norwegian and English requests for
+   recent or current information.
+2. `SearchQueryBuilder` prepares the search query and adds the current year
+   where appropriate.
+3. Current-information searches request the SearXNG `year` time range.
+4. `WebResultRanker` removes invalid and duplicate URLs, then ranks results
+   using topic authority, query relevance, freshness, source score, and the
+   number of search engines reporting a result.
+5. The web context includes the question, search query, sources, and temporal
+   grounding based on the current date in `Europe/Oslo`.
+6. Current answers with web sources receive an additional local Ollama
+   consistency review. In streaming mode, the answer is buffered until review
+   completes so the displayed and saved response match.
 
-- Ollama
-- Gemma 3 4B
-- EmbeddingGemma
+Default authority rules prioritize official Rockstar Games sources for GTA
+topics and Nintendo sources for Zelda topics. `.gov` and `.edu` hosts also
+receive an authority score. These rules are configurable through
+`AuthorityRule`.
 
-## Backend
+The web-mode toggle is available in the browser interface and through the
+`web_enabled` field on chat API requests.
 
-- Python
-- SQLite
+The browser UI also supports conversation and memory management, document
+upload and indexing, and source links in the shared **Kilder** panel.
 
-## Retrieval
+## Models and data
 
-- vector embeddings
-- semantic similarity
-- keyword matching
-- hybrid ranking
-- similarity thresholds
-- Top-K retrieval
-- Retrieval-Augmented Generation
+| Purpose | Model or location |
+| --- | --- |
+| Chat | `gemma3:4b` |
+| Embeddings | `embeddinggemma` |
+| SQLite database | `data/assistant.db` |
+| Indexed source documents | `data/documents/` |
 
-## Documents
+Conversation history, long-term memories, and document knowledge are separate
+forms of context. Clearing a conversation does not remove stored memories or
+the document index.
 
-- Markdown
-- text files
-- PDF
-- PyMuPDF
-- Tesseract OCR
-- pytesseract
-- Pillow
+## Run locally
 
-## Development
+### Requirements
 
-- Visual Studio Code
+- Python 3.13
+- [Ollama](https://ollama.com/)
 - Git
-- GitHub
-- Python virtual environments
+- Optional: Tesseract OCR for scanned PDFs
 
----
+### Install
 
-# Features
-
-## Local AI
-
-The assistant runs Gemma 3 locally through Ollama.
-
-Current chat model:
-
-```text
-gemma3:4b
+```powershell
+git clone https://github.com/torbjorc-web/local-ai-assistant.git
+cd local-ai-assistant
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+ollama pull gemma3:4b
+ollama pull embeddinggemma
 ```
 
-Embedding model:
+Ensure Ollama is running, then start the CLI:
 
-```text
-embeddinggemma
+```powershell
+python -m src.main
 ```
 
-The architecture keeps the core LLM workflow local.
+To run the browser interface locally, make Ollama reachable at
+`http://localhost:11434` and start the Compose SearXNG service:
 
----
-
-## Web interface
-
-The project includes a local web interface built on top of the FastAPI backend.
-
-![Local AI Assistant web interface](docs/images/web-interface.png)
-
-The interface provides:
-
-- AI chat with streaming responses
-- persistent conversation history
-- long-term memory management
-- document RAG management
-- TXT, Markdown, and PDF support
-- drag-and-drop document upload
-- upload progress
-- document indexing and source-aware responses
-
----
-
-# Conversation management
-
-Each conversation receives a unique UUID.
-
-Example:
-
-```text
-Conversation ID:
-4673292a-5551-4796-974e-eb8e75c1baff
+```powershell
+docker compose up -d searxng
 ```
 
-Conversation messages are stored in SQLite.
+Then run the API and web UI:
 
-The assistant can:
-
-- start conversations
-- store messages
-- list previous conversations
-- load previous conversations
-- resume previous conversations
-- remove empty conversations
-
-A conversation is created lazily when the first real message is sent, avoiding empty database records.
-
----
-
-# Persistent long-term memory
-
-Conversation history and long-term memory are intentionally separate.
-
-For example:
-
-```text
-remember Favorittspillet mitt er Zelda.
+```powershell
+python -m uvicorn src.api:app --reload
 ```
 
-stores a persistent memory.
+Open [http://127.0.0.1:8000](http://127.0.0.1:8000). FastAPI's interactive
+API documentation is available at [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs).
 
-Later:
+When running the app outside Compose, the defaults are `OLLAMA_HOST` at
+`http://localhost:11434` and `SEARXNG_URL` at `http://localhost:8080`.
+Set either environment variable to use a different service address.
 
-```text
-clear
-```
+### OCR on Windows
 
-followed by:
-
-```text
-Hva er favorittspillet mitt?
-```
-
-can still produce:
+Install Tesseract and make sure it is available at:
 
 ```text
-AI: Zelda.
+C:\Program Files\Tesseract-OCR\tesseract.exe
 ```
 
-The memory persists even if the application is closed and restarted.
+Configure `TESSERACT_COMMAND` if it is installed elsewhere. OCR languages are
+controlled by `OCR_LANGUAGES`; the default is `nor+eng`.
 
----
+## Docker Compose
 
-# Semantic memory search
+Compose runs three services on one Docker network:
 
-Long-term memories are embedded using EmbeddingGemma.
+| Service | Purpose | Host address |
+| --- | --- | --- |
+| `assistant` | FastAPI application and web UI | `http://127.0.0.1:8000` |
+| `ollama` | Local chat and embedding models | `http://127.0.0.1:11434` |
+| `searxng` | Web search | `http://127.0.0.1:8080` |
 
-The current embedding vectors contain:
+The assistant connects to `http://ollama:11434` and `http://searxng:8080` over
+the Compose network. It does not depend on `host.docker.internal`.
 
-```text
-768 dimensions
+Start the services:
+
+```powershell
+docker compose up --build -d
 ```
 
-This allows retrieval by meaning rather than only exact string matching.
+Download the models into the Compose-managed Ollama service:
 
-Example:
-
-```text
-search-memory Hva vet du om programmeringsinteressene mine?
+```powershell
+docker compose exec ollama ollama pull gemma3:4b
+docker compose exec ollama ollama pull embeddinggemma
 ```
 
----
+Open [http://127.0.0.1:8000](http://127.0.0.1:8000). SearXNG is available at
+[http://127.0.0.1:8080](http://127.0.0.1:8080). The configuration is in
+`searxng/settings.yml`.
 
-# Hybrid memory retrieval
+The Compose file persists Ollama models in a named volume and application data
+under `./data`. The assistant image installs Tesseract with Norwegian and
+English language data.
 
-Semantic similarity alone is not always enough.
+Useful commands:
 
-The assistant therefore combines:
+```powershell
+docker compose logs -f assistant
+docker compose ps
+docker compose down
+```
+
+## Web search and API
+
+`WebSearchService` uses `SearXNGWebSearchProvider` by default. Search requests
+can include a `time_range`; ordinary queries omit it, while current-information
+queries use `year`. `OllamaWebSearchProvider` can also be injected as an alternate provider.
+
+The API includes:
+
+- `GET /health`
+- `POST /chat`
+- `POST /chat/stream`
+- Conversation history and message endpoints
+- Memory list, create, and delete endpoints
+- Document list, upload, index, search, details, and delete endpoints
+
+The browser UI displays clickable web sources and document sources in the
+shared **Kilder** panel.
+
+## Memory and retrieval
+
+Long-term memories use EmbeddingGemma embeddings and hybrid retrieval:
 
 ```text
 70% semantic similarity
 30% keyword similarity
 ```
 
-This gives direct textual matches additional influence while preserving semantic retrieval.
+Documents are split into overlapping chunks before embedding. Defaults are 700
+characters per chunk and 100 characters of overlap. Document retrieval returns
+up to four relevant chunks by default.
 
-Example:
-
-```text
-search-memory Hvilke spill liker jeg?
-```
-
-Example output:
-
-```text
-Hybride minner:
-
-ID: 7
-Kategori: general
-Semantisk: 0.746
-Nøkkelord: 1.000
-Hybrid: 0.822
-Minne: Jeg liker Zelda-spillene.
-
-ID: 8
-Kategori: general
-Semantisk: 0.703
-Nøkkelord: 1.000
-Hybrid: 0.792
-Minne: Jeg liker strategispillet Civilization.
-```
-
-This provides a simple hybrid retrieval system that combines conceptual similarity with direct term matching.
-
----
-
-# Document RAG
-
-The assistant includes a local Retrieval-Augmented Generation pipeline.
-
-Supported formats:
+Supported file extensions:
 
 ```text
 .txt
@@ -343,874 +254,111 @@ Supported formats:
 .pdf
 ```
 
-Documents are placed in:
-
-```text
-data/documents/
-```
-
-Example:
-
-```text
-data/
-└── documents/
-    ├── python_notes.md
-    ├── azure_notes.txt
-    ├── powerbi_notes.md
-    └── machine_learning.pdf
-```
-
----
-
-# RAG pipeline
-
-```text
-Document
-   |
-   v
-Text extraction
-   |
-   v
-Chunking
-   |
-   v
-EmbeddingGemma
-   |
-   v
-Vector embeddings
-   |
-   v
-SQLite
-   |
-   v
-Semantic retrieval
-   |
-   v
-Relevant chunks
-   |
-   v
-Gemma 3
-   |
-   v
-Grounded response
-```
-
-Instead of sending an entire document to the language model, the system retrieves the document chunks that are most relevant to the current question.
-
----
-
-# Document chunking
-
-Documents are divided into overlapping chunks before embeddings are generated.
-
-Default configuration:
-
-```text
-Chunk size:    700 characters
-Chunk overlap: 100 characters
-```
-
-Overlap helps preserve information around chunk boundaries.
-
----
-
-# Document indexing
-
-Documents can be indexed from the CLI:
-
-```text
-index-documents
-```
-
-Example:
-
-```text
-Indeksering ferdig:
-- python_notes.md: 1 chunks
-- azure_notes.txt: 2 chunks
-- machine_learning.pdf: 8 chunks
-```
-
-The generated embeddings and chunk metadata are stored locally in SQLite.
-
----
-
-# Document search
-
-Retrieval can be tested without invoking the chat model.
-
-Example:
-
-```text
-search-docs Hva bruker jeg Python til?
-```
-
-Example result:
-
-```text
-Dokumenttreff:
-
-Fil: python_notes.md
-Del: 0
-Likhet: 0.708
-
-Tekst:
-Python er et programmeringsspråk ...
-Jeg bruker Python til dataanalyse,
-automatisering, maskinlæring og AI.
-```
-
-This makes the retrieval layer independently testable.
-
----
-
-# RAG chat
-
-Normal chat automatically searches indexed documents before generating the response.
-
-Example:
-
-```text
-Du: Hva bruker jeg Python til?
-```
-
-Example response:
-
-```text
-AI: Basert på konteksten jeg har, bruker du Python
-til dataanalyse, automatisering, maskinlæring og AI.
-
-Dokumentkilder:
-- python_notes.md (del 0, likhet 0.708)
-```
-
-This means the final response is grounded using retrieved local document content.
-
----
-
-# PDF support
-
-PDF files can be indexed together with Markdown and plain text files.
-
-PDF text is extracted page by page.
-
-Metadata associated with a PDF retrieval result can include:
-
-```text
-file name
-page number
-chunk number
-similarity score
-```
-
-A source can therefore be displayed as:
-
-```text
-architecture.pdf
-side 4
-del 7
-likhet 0.742
-```
-
-This makes retrieved PDF information traceable back to its source page.
-
----
-
-# OCR support
-
-Scanned PDFs may contain images rather than directly extractable text.
-
-The OCR pipeline uses Tesseract as a fallback:
-
-```text
-PDF page
-   |
-   v
-Normal text extraction
-   |
-   v
-Text found?
-   |
-   +------ Yes ------> Chunking
-   |
-   No
-   |
-   v
-Render page
-   |
-   v
-Tesseract OCR
-   |
-   v
-OCR text
-   |
-   v
-Chunking
-   |
-   v
-EmbeddingGemma
-   |
-   v
-RAG index
-```
-
-OCR is run for PDF pages where normal text extraction returns no text. Its use,
-the affected pages, and the extraction method are persisted with the document.
-
-OCR languages and the Tesseract executable can be configured through the
-`OCR_LANGUAGES` and `TESSERACT_COMMAND` environment variables.
-
-Example:
-
-```python
-OCR_LANGUAGES = "eng"
-```
-
-With Norwegian language data installed:
-
-```python
-OCR_LANGUAGES = "nor+eng"
-```
-
----
-
-# CLI commands
-
-## General
-
-### Help
-
-```text
-help
-```
-
-Displays available commands.
-
-### Exit
-
-```text
-exit
-```
-
-Exits the assistant.
-
----
-
-## Conversations
-
-### List conversations
-
-```text
-list
-```
-
-### Load a previous conversation
-
-```text
-load <conversation-id>
-```
-
-### Start a new conversation
-
-```text
-clear
-```
-
-### Remove empty conversations
-
-```text
-cleanup
-```
-
----
-
-## Long-term memory
-
-### Save memory
-
-```text
-remember <text>
-```
-
-Example:
-
-```text
-remember Jeg liker Python.
-```
-
-### List memories
-
-```text
-memories
-```
-
-### Delete memory
-
-```text
-forget <id>
-```
-
-Example:
-
-```text
-forget 3
-```
-
-### Hybrid memory search
-
-```text
-search-memory <query>
-```
-
-Example:
-
-```text
-search-memory Hvilke spill liker jeg?
-```
-
-### Reindex older memories
-
-```text
-reindex-memory
-```
-
-Generates embeddings for memories created before embedding support was enabled.
-
----
-
-## Documents
-
-### List indexed documents
-
-```text
-documents
-```
-
-### Index documents
-
-```text
-index-documents
-```
-
-Indexes supported files under:
-
-```text
-data/documents/
-```
-
-### Search documents
-
-```text
-search-docs <query>
-```
-
-Example:
-
-```text
-search-docs Hva bruker jeg Python til?
-```
-
-### Delete a document from the RAG index
-
-```text
-delete-document <id>
-```
-
-This removes the document and associated chunks from SQLite.
-
-It does not delete the original document file.
-
----
-
-# Project structure
+PDF text is extracted page by page. If a page contains no extractable text,
+Tesseract OCR can be used as a fallback. Uploaded files are limited to 25 MB.
+
+## CLI commands
+
+| Command | Action |
+| --- | --- |
+| `help` | Show available commands |
+| `list` | List conversations |
+| `load <id>` | Load a conversation |
+| `clear` | Start a new conversation |
+| `cleanup` | Remove empty conversations |
+| `remember <text>` | Save a long-term memory |
+| `memories` | List long-term memories |
+| `forget <id>` | Delete a memory |
+| `search-memory <query>` | Search memories |
+| `reindex-memory` | Add embeddings to older memories |
+| `documents` | List indexed documents |
+| `index-documents` | Index files in `data/documents/` |
+| `search-docs <query>` | Search indexed documents |
+| `delete-document <id>` | Remove a document from the RAG index |
+| `exit` | Exit the assistant |
+
+## Project structure
 
 ```text
 local-ai-assistant/
-│
-├── data/
-│   ├── assistant.db
-│   └── documents/
-│       └── .gitkeep
-│
 ├── src/
-│   ├── __init__.py
 │   ├── api.py
-│   ├── schemas.py
-│   ├── main.py
 │   ├── chatbot.py
 │   ├── config.py
-│   ├── memory.py
-│   ├── embeddings.py
 │   ├── document_store.py
-│   └── rag.py
-│
+│   ├── embeddings.py
+│   ├── main.py
+│   ├── memory.py
+│   ├── rag.py
+│   ├── search_query.py
+│   ├── temporal_consistency.py
+│   ├── web_result_ranker.py
+│   └── web_search.py
 ├── web/
 │   ├── app.js
 │   ├── index.html
 │   └── styles.css
-│
 ├── tests/
-│
-├── models/
-│
-├── .dockerignore
-├── .gitignore
+├── data/
+│   └── documents/
+├── searxng/
+│   └── settings.yml
 ├── Dockerfile
-├── LICENSE
-├── README.md
 ├── compose.yaml
 └── requirements.txt
 ```
 
----
+## Tests and CI
 
-# Database design
-
-The project uses SQLite for persistence.
-
-## `conversations`
-
-Stores:
-
-```text
-conversation ID
-creation timestamp
-```
-
-## `messages`
-
-Stores:
-
-```text
-message ID
-conversation ID
-role
-content
-creation timestamp
-```
-
-## `memories`
-
-Stores:
-
-```text
-memory ID
-category
-content
-embedding
-embedding model
-creation timestamp
-```
-
-## `documents`
-
-Stores the file path and name, page count, file size, extraction method, OCR
-usage and page numbers, and last indexing timestamp.
-
-## `document_chunks`
-
-Stores:
-
-```text
-document ID
-chunk index
-page number
-content
-embedding
-embedding model
-creation timestamp
-```
-
----
-
-# Design principles
-
-The project keeps three forms of context separate:
-
-```text
-Conversation history
-       !=
-Long-term memory
-       !=
-Document knowledge
-```
-
-### Conversation history
-
-Represents what happened during a specific conversation.
-
-### Long-term memory
-
-Represents persistent information explicitly stored for use across conversations.
-
-### Document knowledge
-
-Represents retrievable knowledge from indexed local files.
-
-This separation makes the architecture easier to understand, debug, test, and extend.
-
----
-
-# Installation
-
-## Requirements
-
-- Python 3.13
-- Ollama
-- Git
-- Optional: Tesseract OCR for scanned PDFs
-
----
-
-## 1. Clone the repository
-
-```bash
-git clone https://github.com/torbjorc-web/local-ai-assistant.git
-cd local-ai-assistant
-```
-
----
-
-## 2. Create a Python virtual environment
-
-### Windows PowerShell
+Run the test suite from the repository root:
 
 ```powershell
-python -m venv .venv
+python -m pytest -v
 ```
 
-If PowerShell blocks activation scripts for the current process:
+The current suite contains **111 tests**, covering the API, chatbot, memory,
+document RAG, search-query detection, temporal consistency, result ranking,
+SearXNG/Ollama providers, and SQLite persistence.
 
-```powershell
-Set-ExecutionPolicy -ExecutionPolicy Bypass -Scope Process
-```
+GitHub Actions runs the tests on pushes and pull requests targeting `main`,
+using Python 3.13 and the dependencies in `requirements.txt`.
 
-Activate:
+## Privacy and security
 
-```powershell
-.\.venv\Scripts\Activate.ps1
-```
+- In Local mode, model inference, conversation storage, memory, and document
+  retrieval run locally.
+- In Web mode, the search query is sent to the configured SearXNG instance.
+  SearXNG may forward that query to its configured search engines.
+- The project does not provide authentication or multi-user access control.
+- Compose publishes its service ports on the host. Do not expose this setup to
+  an untrusted network without adding appropriate access controls.
+- Do not commit `.env` files, API keys, private documents, local databases, or
+  other sensitive data.
 
-Verify:
+## Current limitations and roadmap
 
-```powershell
-python -c "import sys; print(sys.executable)"
-```
+Current limitations include SQLite-backed vector storage, in-process vector
+comparison, OCR quality variation, and limited extraction for complex PDF
+layouts. The application is intended for local development and does not
+include authentication or production hardening.
 
----
+Completed engineering work includes local LLM inference, persistent memory,
+hybrid retrieval, document RAG, OCR fallback, Docker Compose, the pytest suite,
+and GitHub Actions.
 
-## 3. Install Python dependencies
+Potential next steps:
 
-```powershell
-pip install -r requirements.txt
-```
+- Evaluate retrieval against a larger regression dataset.
+- Improve layout-aware PDF extraction and OCR validation.
+- Add automatic memory extraction, categories, and evaluation.
+- Add structured logging, configuration validation, and access controls.
+- Explore separate future agents for **Timeplan** and
+  **Lokal-Booking-Drammen**; these are not part of the current application.
 
----
+## License
 
-## 4. Install Ollama
+This project is licensed under the MIT License. See [LICENSE](LICENSE).
 
-After installing Ollama, verify:
+## Author
 
-```powershell
-ollama --version
-```
-
----
-
-## 5. Download the models
-
-Chat model:
-
-```powershell
-ollama pull gemma3:4b
-```
-
-Embedding model:
-
-```powershell
-ollama pull embeddinggemma
-```
-
-Verify:
-
-```powershell
-ollama list
-```
-
----
-
-# OCR installation
-
-OCR is optional and only required for scanned PDFs.
-
-The current Windows configuration expects Tesseract at:
-
-```text
-C:\Program Files\Tesseract-OCR\tesseract.exe
-```
-
-Verify installation:
-
-```powershell
-tesseract --version
-```
-
-List available OCR languages:
-
-```powershell
-tesseract --list-langs
-```
-
-Example:
-
-```text
-eng
-nor
-osd
-```
-
-The default languages are configured in:
-
-```text
-src/config.py
-```
-
-For English:
-
-```python
-OCR_LANGUAGES = "eng"
-```
-
-For Norwegian and English:
-
-```python
-OCR_LANGUAGES = "nor+eng"
-```
-
----
-
-# Running
-
-From the repository root:
-
-```powershell
-python -m src.main
-```
-
-Example:
-
-```text
-Local AI Assistant
-Model: gemma3:4b
-Conversation ID: ingen aktiv samtale
-Skriv 'help' for å vise kommandoene.
-
-Du:
-```
-
----
-
-# Docker deployment
-
-Docker Compose runs the web app in a container and connects to Ollama running on
-the host. Install and start Ollama, then download the required models:
-
-```powershell
-ollama pull gemma3:4b
-ollama pull embeddinggemma
-docker compose up --build -d
-```
-
-The Compose setup uses `host.docker.internal:11434` to reach Ollama and publishes
-the web app at [http://127.0.0.1:8000](http://127.0.0.1:8000). Indexed documents
-and SQLite data persist under `./data`. Set `OLLAMA_HOST` in the environment to
-override the Ollama URL. This setup is intended for local use and does not add
-authentication or production hardening.
-
----
-
-# Privacy
-
-The project is designed around local processing.
-
-Sensitive local data should never be committed to Git.
-
-This includes:
-
-- conversation databases
-- personal documents
-- `.env` files
-- API keys
-- passwords
-- locally downloaded models
-- personal RAG data
-
-Recommended `.gitignore` rules:
-
-```gitignore
-# Python
-.venv/
-__pycache__/
-*.py[cod]
-
-# Secrets
-.env
-.env.*
-
-# VS Code
-.vscode/
-
-# Local databases
-data/*.db
-*.db
-
-# Private RAG documents
-*ata/doc*ments/*
-
-# Preserve directory
-!data/documents/.gitkeep
-
-# Local models
-models/
-
-# Test output
-.pytest_cache/
-.coverage
-
-# OS files
-Thumbs.db
-.DS_Store
-```
-
----
-
-# Current limitations
-
-- SQLite-based vector storage
-- Vector comparison runs in Python
-- No dedicated vector database
-- OCR quality depends on installed Tesseract language models
-- Complex PDF layouts may require improved layout-aware extraction
-- OCR has not yet been fully evaluated against a larger scanned-document test set
-- No authentication or multi-user support
-- Embedding and retrieval settings are currently configured in Python
-
----
-
-# Roadmap
-
-## AI and memory
-
-- [x] Local LLM
-- [x] Conversation context
-- [x] SQLite conversation storage
-- [x] Conversation IDs
-- [x] Conversation resume
-- [x] Persistent long-term memory
-- [x] Semantic memory search
-- [x] Hybrid semantic + keyword retrieval
-- [ ] Automatic memory extraction
-- [ ] Memory categories and filters
-- [ ] Memory evaluation
-
-## RAG
-
-- [x] Markdown indexing
-- [x] Text indexing
-- [x] PDF text extraction
-- [x] Chunking
-- [x] Embeddings
-- [x] Semantic document retrieval
-- [x] Source-aware responses
-- [x] PDF page metadata
-- [ ] Complete OCR validation with scanned PDFs
-- [x] Persist OCR and document metadata
-- [x] Show document details, including pages and chunks
-- [ ] Improved PDF layout processing
-- [ ] Smarter chunking strategies
-- [ ] Automatic document change detection
-- [ ] Retrieval evaluation dataset
-
-## Application
-
-- [x] CLI
-- [x] FastAPI backend
-- [x] Web interface
-- [x] Improve web layout and navigation as functionality grows
-- [x] Stream AI responses
-- [x] Docker deployment
-- [ ] Environment-based configuration
-- [ ] Structured logging
-
-## Quality
-
-- [ ] pytest test suite
-- [ ] GitHub Actions
-- [ ] Type checking
-- [ ] Retrieval regression tests
-- [ ] Error logging
-- [ ] Configuration validation
-
-## Machine Learning
-
-Future development will include a traditional machine-learning component using scikit-learn.
-
-Possible areas include:
-
-- text classification
-- relevance prediction
-- job-description analysis
-- similarity evaluation
-- model training and validation
-- comparison between classical ML and LLM-assisted analysis
-
-The long-term goal is to demonstrate how three different approaches can work together:
-
-```text
-Traditional Machine Learning
-          +
-Embeddings / Retrieval
-          +
-Generative AI
-```
-
----
-
-# Security
-
-Never commit sensitive information.
-
-Before making the repository public, verify that Git does not track:
-
-```text
-.env
-assistant.db
-data/documents/*
-.venv/
-private credentials
-API keys
-```
-
-Use:
-
-```powershell
-git status
-```
-
-before every public commit containing significant changes.
-
----
-
-# License
-
-This project is licensed under the MIT License.
-
-See [LICENSE](LICENSE) for details.
-
----
-
-# Author
-
-**Torbjørn Carlsen**
-
-GitHub: [torbjorc-web](https://github.com/torbjorc-web)
+**Torbjørn Carlsen** · [torbjorc-web](https://github.com/torbjorc-web)
