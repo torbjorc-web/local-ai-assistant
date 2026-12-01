@@ -14,6 +14,12 @@ from fastapi import (
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from src.agent_loop import (
+    AgentLoopError,
+    AgentModelError,
+    AgentPermissionError,
+    AgentToolError,
+)
 from src.config import (
     DOCUMENTS_PATH,
     MAX_UPLOAD_SIZE,
@@ -21,6 +27,9 @@ from src.config import (
 )
 from src.chatbot import Chatbot
 from src.schemas import (
+    AgentChatRequest,
+    AgentChatResponse,
+    AgentToolExecutionResponse,
     ChatRequest,
     ChatResponse,
     ConversationResponse,
@@ -213,6 +222,48 @@ def chat(
         conversation_id=chatbot.conversation_id,
         sources=sources,
         web_sources=web_sources,
+    )
+
+
+@app.post(
+    "/agent/chat",
+    response_model=AgentChatResponse,
+    tags=["Agent"],
+)
+async def agent_chat(
+    request: AgentChatRequest,
+    chatbot: ChatbotDependency,
+) -> AgentChatResponse:
+    try:
+        result = await chatbot.agent_chat(request.message)
+    except AgentModelError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Agent model is unavailable.",
+        ) from exc
+    except AgentToolError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Agent tool execution failed.",
+        ) from exc
+    except AgentPermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Agent tool is not permitted.",
+        ) from exc
+    except AgentLoopError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Agent request could not be completed.",
+        ) from exc
+
+    return AgentChatResponse(
+        content=result.content,
+        rounds=result.rounds,
+        tools=[
+            AgentToolExecutionResponse(name=item.name)
+            for item in result.tool_executions
+        ],
     )
 
 

@@ -4,7 +4,9 @@ from zoneinfo import ZoneInfo
 
 import ollama
 
+from src.agent_loop import AgentLoop, AgentLoopResult
 from src.config import (
+    AGENT_MODEL,
     EMBEDDING_MODEL,
     KEYWORD_WEIGHT,
     MEMORY_MIN_SIMILARITY,
@@ -22,6 +24,7 @@ from src.web_result_ranker import WebResultRanker
 from src.temporal_consistency import (
     TemporalConsistencyPass,
 )
+from src.tools import create_default_tool_registry
 
 
 class Chatbot:
@@ -34,6 +37,11 @@ class Chatbot:
         self.web_result_ranker = WebResultRanker()
         self.temporal_consistency = (
             TemporalConsistencyPass()
+        )
+        self.agent_loop = AgentLoop(
+            model=AGENT_MODEL,
+            registry=create_default_tool_registry(),
+            chat_model=ollama,
         )
         self.web_enabled = False
 
@@ -509,6 +517,35 @@ class Chatbot:
         )
 
         return assistant_message
+
+    async def agent_chat(
+        self,
+        user_input: str,
+    ) -> AgentLoopResult:
+        messages_with_context = (
+            self._begin_chat_turn(user_input)
+        )
+
+        result = await self.agent_loop.run(
+            messages_with_context
+        )
+
+        assistant_message = (
+            self._apply_temporal_consistency(
+                result.content
+            )
+        )
+
+        self._save_assistant_message(
+            assistant_message
+        )
+
+        return AgentLoopResult(
+            content=assistant_message,
+            messages=result.messages,
+            tool_executions=result.tool_executions,
+            rounds=result.rounds,
+        )
 
     def chat_stream(
         self,

@@ -16,6 +16,13 @@ class ChatRequest(BaseModel):
     web_enabled: bool = False
 
 
+class AgentChatRequest(BaseModel):
+    message: str = Field(
+        min_length=1,
+        max_length=10_000,
+    )
+
+
 class DocumentSourceResponse(BaseModel):
     file_name: str
     chunk_index: int
@@ -33,6 +40,16 @@ class ChatResponse(BaseModel):
     conversation_id: str
     sources: list[DocumentSourceResponse]
     web_sources: list[WebSourceResponse]
+
+
+class AgentToolExecutionResponse(BaseModel):
+    name: str
+
+
+class AgentChatResponse(BaseModel):
+    content: str
+    rounds: int
+    tools: list[AgentToolExecutionResponse]
 
 
 class ConversationResponse(BaseModel):
