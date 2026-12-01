@@ -123,6 +123,16 @@ const webModeToggle =
         "web-mode-toggle"
     );
 
+const normalModeButton =
+    document.getElementById(
+        "normal-mode-button"
+    );
+
+const agentModeButton =
+    document.getElementById(
+        "agent-mode-button"
+    );
+
 const modeText =
     document.getElementById(
         "mode-text"
@@ -152,6 +162,12 @@ let selectedDocumentFile = null;
 
 
 let conversationId = null;
+
+let agentModeEnabled = false;
+
+const agentToolLabels = {
+    ego_read_page: "Nettleser",
+};
 
 
 function addMessage(
@@ -1551,7 +1567,7 @@ async function loadConversation(
 }
 
 
-async function sendMessage(
+async function sendStreamingMessage(
     message,
     onChunk
 ) {
@@ -1673,6 +1689,98 @@ async function sendMessage(
     return result;
 }
 
+async function sendAgentMessage(message) {
+    const response = await fetch(
+        "/agent/chat",
+        {
+            method: "POST",
+
+            headers: {
+                "Content-Type":
+                    "application/json",
+            },
+
+            body: JSON.stringify({
+                message: message,
+            }),
+        }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+        throw new Error(
+            data.detail || "Ukjent API-feil."
+        );
+    }
+
+    return data;
+}
+
+function showAgentMetadata(
+    assistantBody,
+    rounds,
+    tools
+) {
+    const metadata =
+        document.createElement("div");
+
+    metadata.className = "agent-metadata";
+
+    const roundLabel =
+        rounds === 1 ? "runde" : "runder";
+
+    const toolLabels = [
+        ...new Set(
+            tools.map(
+                (tool) =>
+                    agentToolLabels[tool.name]
+                    || tool.name
+            )
+        ),
+    ];
+
+    metadata.textContent =
+        `Agent · ${rounds} ${roundLabel}`
+        + (
+            toolLabels.length
+                ? ` · ${toolLabels.join(", ")}`
+                : ""
+        );
+
+    assistantBody.parentElement.appendChild(
+        metadata
+    );
+}
+
+function setAgentMode(enabled) {
+    agentModeEnabled = enabled;
+
+    if (enabled) {
+        showSources([], []);
+    }
+
+    normalModeButton.setAttribute(
+        "aria-pressed",
+        String(!enabled)
+    );
+    agentModeButton.setAttribute(
+        "aria-pressed",
+        String(enabled)
+    );
+
+    webModeToggle.disabled = enabled;
+    webModeToggle
+        .closest(".mode-switch")
+        .classList.toggle("disabled", enabled);
+
+    modeText.textContent = enabled
+        ? "Agent"
+        : webModeToggle.checked
+            ? "Web"
+            : "Lokal";
+}
+
 
 form.addEventListener(
     "submit",
@@ -1695,47 +1803,83 @@ form.addEventListener(
 
         sendButton.disabled = true;
         input.disabled = true;
+        normalModeButton.disabled = true;
+        agentModeButton.disabled = true;
 
+        let assistantBody = null;
+        const usingAgentMode = agentModeEnabled;
         try {
-            const assistantBody = addMessage(
-                "assistant",
-                ""
-            );
-            const result =
-                await sendMessage(
-                    message,
-                    (content) => {
-                        assistantBody.textContent +=
-                            content;
-                        assistantBody.scrollIntoView({
-                            behavior: "smooth",
-                            block: "end",
-                        });
-                    }
+            if (usingAgentMode) {
+                assistantBody = addMessage(
+                    "assistant",
+                    "Agenten arbeider ..."
                 );
 
-            conversationId =
-                result.conversation_id;
+                const result =
+                    await sendAgentMessage(message);
 
-            updateConversationInfo();
+                assistantBody.textContent =
+                    result.content;
 
-            await loadConversations();
+                showAgentMetadata(
+                    assistantBody,
+                    result.rounds,
+                    result.tools
+                );
 
-            showSources(
-                result.sources,
-                result.web_sources
-            );
+                await loadConversations();
+                showSources([], []);
+            } else {
+                assistantBody = addMessage(
+                    "assistant",
+                    ""
+                );
+                const result =
+                    await sendStreamingMessage(
+                        message,
+                        (content) => {
+                            assistantBody.textContent +=
+                                content;
+                            assistantBody.scrollIntoView({
+                                behavior: "smooth",
+                                block: "end",
+                            });
+                        }
+                    );
+
+                conversationId =
+                    result.conversation_id;
+
+                updateConversationInfo();
+
+                await loadConversations();
+
+                showSources(
+                    result.sources,
+                    result.web_sources
+                );
+            }
 
         } catch (error) {
-            addMessage(
-                "assistant",
-                `Feil: ${error.message}`,
-                true
-            );
+            if (usingAgentMode && assistantBody) {
+                assistantBody.textContent =
+                    `Feil: ${error.message}`;
+                assistantBody.parentElement.classList.add(
+                    "error"
+                );
+            } else {
+                addMessage(
+                    "assistant",
+                    `Feil: ${error.message}`,
+                    true
+                );
+            }
 
         } finally {
             sendButton.disabled = false;
             input.disabled = false;
+            normalModeButton.disabled = false;
+            agentModeButton.disabled = false;
 
             input.focus();
         }
@@ -2060,11 +2204,23 @@ newChatButton.addEventListener(
 webModeToggle.addEventListener(
     "change",
     () => {
-        modeText.textContent =
-            webModeToggle.checked
-                ? "Web"
-                : "Lokal";
+        if (!agentModeEnabled) {
+            modeText.textContent =
+                webModeToggle.checked
+                    ? "Web"
+                    : "Lokal";
+        }
     }
+);
+
+normalModeButton.addEventListener(
+    "click",
+    () => setAgentMode(false)
+);
+
+agentModeButton.addEventListener(
+    "click",
+    () => setAgentMode(true)
 );
 
 sidebarNewChatButton.addEventListener(

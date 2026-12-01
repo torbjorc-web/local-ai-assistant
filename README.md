@@ -99,6 +99,11 @@ receive an authority score. These rules are configurable through
 The web-mode toggle is available in the browser interface and through the
 `web_enabled` field on chat API requests.
 
+The browser composer also has separate **Vanlig** and **Agent** response modes.
+Vanlig mode preserves local/Web streaming. Agent mode uses `POST /agent/chat`,
+does not stream, and displays the rounds and friendly labels for tools used.
+The agent response does not expose tool arguments or browser snapshots.
+
 The browser UI also supports conversation and memory management, document
 upload and indexing, and source links in the shared **Kilder** panel.
 
@@ -226,6 +231,7 @@ The API includes:
 - `GET /health`
 - `POST /chat`
 - `POST /chat/stream`
+- `POST /agent/chat`
 - Conversation history and message endpoints
 - Memory list, create, and delete endpoints
 - Document list, upload, index, search, details, and delete endpoints

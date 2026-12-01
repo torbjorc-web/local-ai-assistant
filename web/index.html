@@ -272,24 +272,55 @@
                 ></textarea>
 
                 <div class="composer-actions">
-                    <div class="mode-control">
-                        <span class="mode-label">
-                            Modus
-                        </span>
-
-                        <label class="mode-switch">
-                            <input
-                                id="web-mode-toggle"
-                                type="checkbox"
-                            >
-                            <span
-                                class="mode-slider"
-                                aria-hidden="true"
-                            ></span>
-                            <span id="mode-text">
-                                Lokal
+                    <div class="composer-mode-controls">
+                        <div class="response-mode-control">
+                            <span class="mode-label">
+                                Svarmodus
                             </span>
-                        </label>
+
+                            <div
+                                class="response-mode-options"
+                                role="group"
+                                aria-label="Svarmodus"
+                            >
+                                <button
+                                    id="normal-mode-button"
+                                    type="button"
+                                    class="mode-option"
+                                    aria-pressed="true"
+                                >
+                                    Vanlig
+                                </button>
+                                <button
+                                    id="agent-mode-button"
+                                    type="button"
+                                    class="mode-option"
+                                    aria-pressed="false"
+                                >
+                                    Agent
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="mode-control">
+                            <span class="mode-label">
+                                Nettilgang
+                            </span>
+
+                            <label class="mode-switch">
+                                <input
+                                    id="web-mode-toggle"
+                                    type="checkbox"
+                                >
+                                <span
+                                    class="mode-slider"
+                                    aria-hidden="true"
+                                ></span>
+                                <span id="mode-text">
+                                    Lokal
+                                </span>
+                            </label>
+                        </div>
                     </div>
 
                     <div
