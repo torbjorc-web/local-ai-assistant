@@ -13,9 +13,20 @@ OCR_LANGUAGES = os.environ.get(
     "nor+eng",
 )
 
-MODEL = "gemma3:4b"
+MODEL = os.environ.get(
+    "MODEL",
+    "gemma3:4b",
+)
 
-EMBEDDING_MODEL = "embeddinggemma"
+AGENT_MODEL = os.environ.get(
+    "AGENT_MODEL",
+    "qwen3:8b-q4_K_M",
+)
+
+EMBEDDING_MODEL = os.environ.get(
+    "EMBEDDING_MODEL",
+    "embeddinggemma",
+)
 
 MEMORY_TOP_K = 3
 MEMORY_MIN_SIMILARITY = 0.30
