@@ -1,5 +1,6 @@
 # Local AI
 ollama==0.6.3
+tzdata
 
 # PDF processing
 PyMuPDF>=1.24

@@ -1,4 +1,6 @@
 from collections.abc import Iterator
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import ollama
 
@@ -14,7 +16,12 @@ from src.config import (
 from src.embeddings import EmbeddingService
 from src.memory import Memory
 from src.rag import DocumentRAG
+from src.search_query import SearchQueryBuilder
 from src.web_search import WebSearchService
+from src.web_result_ranker import WebResultRanker
+from src.temporal_consistency import (
+    TemporalConsistencyPass,
+)
 
 
 class Chatbot:
@@ -23,6 +30,11 @@ class Chatbot:
         self.embedding_service = EmbeddingService()
         self.document_rag = DocumentRAG()
         self.web_search_service = WebSearchService()
+        self.search_query_builder = SearchQueryBuilder()
+        self.web_result_ranker = WebResultRanker()
+        self.temporal_consistency = (
+            TemporalConsistencyPass()
+        )
         self.web_enabled = False
 
         # Ny samtale opprettes først ved første melding.
@@ -33,16 +45,33 @@ class Chatbot:
         # Oppdateres etter hvert dokumentbaserte svar.
         self.last_document_sources = []
         self.last_web_sources = []
+        self.last_web_current_information = False
+        self.last_web_context = ""
 
     # ---------------------------------------------------------
     # Base conversation setup
     # ---------------------------------------------------------
 
     def _new_message_list(self):
+        current_date = (
+            datetime.now(
+                ZoneInfo("Europe/Oslo")
+            )
+            .date()
+            .isoformat()
+        )
+
         return [
             {
                 "role": "system",
-                "content": SYSTEM_PROMPT,
+                "content": (
+                    f"{SYSTEM_PROMPT}\n\n"
+                    f"Dagens dato er {current_date}.\n"
+                    "Bruk denne datoen når du tolker ord "
+                    "som i dag, nå, nylig, siste og nyeste. "
+                    "Ikke anta at eldre informasjon fortsatt "
+                    "beskriver dagens situasjon."
+                ),
             }
         ]
 
@@ -217,18 +246,96 @@ class Chatbot:
             messages_with_context,
         )
 
+    def _build_temporal_grounding(
+        self,
+        current_information: bool,
+    ) -> str:
+        if not current_information:
+            return ""
+
+        current_date = (
+            datetime.now(
+                ZoneInfo("Europe/Oslo")
+            )
+            .date()
+            .isoformat()
+        )
+
+        return (
+            "TEMPORAL GROUNDING\n"
+            f"Dagens dato i Europe/Oslo er "
+            f"{current_date}.\n"
+            "Dette er et spørsmål om aktuell "
+            "informasjon.\n"
+            "Sammenlign alle datoer i kildene "
+            "med dagens dato.\n"
+            "- Datoer før dagens dato beskriver "
+            "fortiden.\n"
+            "- Datoer etter dagens dato beskriver "
+            "framtiden.\n"
+            "- Ikke si at noe kommer, skal lanseres "
+            "eller forventes dersom den oppgitte "
+            "datoen allerede har passert.\n"
+            "- Ikke bruk uttrykket «i dag» om en "
+            "hendelse eller kilde fra en annen dato.\n"
+            "- Bruk konkrete datoer når tidspunktet "
+            "er viktig.\n"
+            "- Hvis eldre og nyere kilder motsier "
+            "hverandre, prioriter den nyere "
+            "informasjonen og beskriv motsetningen.\n"
+            "- Ikke bruk modellens eldre kunnskap "
+            "til å overstyre nyere søkeresultater.\n"
+            "- Før du skriver det endelige svaret, "
+            "kontroller alle konkrete datoer mot "
+            "dagens dato.\n"
+            "- Hvis en dato allerede har passert, "
+            "bruk fortidsform som «ble utgitt», "
+            "«ble lansert» eller «fant sted».\n"
+            "- For en passert dato skal du ikke bruke "
+            "framtidsform som «kommer», «vil bli "
+            "tilgjengelig», «skal lanseres» eller "
+            "«forventes».\n"
+            "- Hvis en kilde ble skrevet før en hendelse "
+            "og derfor omtaler hendelsen i framtid, må du "
+            "oppdatere tidsformen ut fra dagens dato.\n"
+        )
+
     def _add_web_context(
         self,
         user_input: str,
         messages: list[dict[str, str]],
     ) -> list[dict[str, str]]:
+        self.last_web_current_information = False
+        self.last_web_context = ""
         self.last_web_sources = []
 
         if not getattr(self, "web_enabled", False):
             return messages
 
+        search_query = (
+            self.search_query_builder.build(
+                user_input
+            )
+        )
+
         results = self.web_search_service.search(
-            user_input
+            search_query.query,
+            time_range=(
+                "year"
+                if search_query.current_information
+                else None
+            ),
+        )
+
+        results = self.web_result_ranker.rank(
+            results=results,
+            query=search_query.query,
+            current_information=(
+                search_query.current_information
+            ),
+            max_results=(
+                self.web_search_service.max_results
+            ),
         )
 
         if not results:
@@ -250,13 +357,36 @@ class Chatbot:
             )
             for result in results
         ]
+        temporal_grounding = (
+            self._build_temporal_grounding(
+                search_query.current_information
+            )
+        )
+
         web_context = {
             "role": "system",
             "content": (
-                "WEB SEARCH RESULTS\n\n"
+                temporal_grounding
+                + "\n"
+                + "WEB SEARCH RESULTS\n"
+                + f"Original question: "
+                + f"{search_query.original_query}\n"
+                + f"Search query used: "
+                + f"{search_query.query}\n"
+                + f"Current-information request: "
+                + f"{search_query.current_information}"
+                + "\n\n"
                 + "\n\n".join(result_sections)
             ),
         }
+
+        self.last_web_current_information = (
+            search_query.current_information
+        )
+
+        self.last_web_context = (
+            web_context["content"]
+        )
 
         messages.append(web_context)
         return messages
@@ -313,6 +443,48 @@ class Chatbot:
             assistant_message,
         )
 
+    def _apply_temporal_consistency(
+        self,
+        assistant_message: str,
+    ) -> str:
+        if not getattr(
+            self,
+            "last_web_current_information",
+            False,
+        ):
+            return assistant_message
+
+        source_context = getattr(
+            self,
+            "last_web_context",
+            "",
+        )
+
+        if not source_context:
+            return assistant_message
+
+        review_messages = (
+            self.temporal_consistency.build_messages(
+                draft=assistant_message,
+                source_context=source_context,
+            )
+        )
+
+        response = ollama.chat(
+            model=MODEL,
+            messages=review_messages,
+        )
+
+        reviewed_message = (
+            response.message.content.strip()
+        )
+
+        return (
+            reviewed_message
+            if reviewed_message
+            else assistant_message
+        )
+
     def chat(self, user_input: str) -> str:
         messages_with_context = (
             self._begin_chat_turn(user_input)
@@ -324,6 +496,12 @@ class Chatbot:
 
         assistant_message = (
             response.message.content
+        )
+
+        assistant_message = (
+            self._apply_temporal_consistency(
+                assistant_message
+            )
         )
 
         self._save_assistant_message(
@@ -346,16 +524,39 @@ class Chatbot:
         )
 
         response_parts = []
+        is_current_web_response = getattr(
+            self,
+            "last_web_current_information",
+            False,
+        )
 
         for response_chunk in response_stream:
             content = response_chunk.message.content
 
-            if content:
-                response_parts.append(content)
+            if not content:
+                continue
+
+            response_parts.append(content)
+
+            if not is_current_web_response:
                 yield content
 
+        assistant_message = "".join(
+            response_parts
+        )
+
+        if is_current_web_response:
+            assistant_message = (
+                self._apply_temporal_consistency(
+                    assistant_message
+                )
+            )
+
+            if assistant_message:
+                yield assistant_message
+
         self._save_assistant_message(
-            "".join(response_parts)
+            assistant_message
         )
 
     # ---------------------------------------------------------
@@ -367,6 +568,8 @@ class Chatbot:
         self.messages = self._new_message_list()
         self.last_document_sources = []
         self.last_web_sources = []
+        self.last_web_current_information = False
+        self.last_web_context = ""
 
     def list_conversations(self):
         return self.memory.list_conversations()
@@ -400,6 +603,8 @@ class Chatbot:
 
         self.last_document_sources = []
         self.last_web_sources = []
+        self.last_web_current_information = False
+        self.last_web_context = ""
 
         return True
 
