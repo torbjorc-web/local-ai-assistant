@@ -116,3 +116,23 @@ class DocumentUploadResponse(BaseModel):
     file_size: int
     chunk_count: int
     status: str
+
+class EgoReadRequest(BaseModel):
+    url: str = Field(
+        min_length=8,
+        max_length=2_048,
+    )
+    full_page: bool = False
+    task_name: str = Field(
+        default="Local AI browser read",
+        min_length=1,
+        max_length=80,
+    )
+
+
+class EgoReadResponse(BaseModel):
+    task_space_id: int
+    page: str
+    title: str
+    url: str
+    snapshot: str

@@ -31,6 +31,8 @@ from src.schemas import (
     DocumentSearchResponse,
     DocumentSourceResponse,
     DocumentUploadResponse,
+    EgoReadRequest,
+    EgoReadResponse,
     HealthResponse,
     MemoryCreateRequest,
     MemoryResponse,
@@ -38,6 +40,12 @@ from src.schemas import (
     WebSourceResponse,
 )
 
+
+from src.services import (
+    EgoBrowserError,
+    EgoBrowserService,
+    EgoBrowserUnavailableError,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = PROJECT_ROOT / "web"
@@ -98,6 +106,44 @@ def health():
         "status": "ok",
         "application": "Local AI Assistant",
     }
+
+
+@app.post(
+    "/ego/read",
+    response_model=EgoReadResponse,
+    tags=["Ego Browser"],
+)
+async def ego_read(request: EgoReadRequest) -> EgoReadResponse:
+    try:
+        async with EgoBrowserService() as ego:
+            result = await ego.read_page(
+                request.url,
+                full_page=request.full_page,
+                task_name=request.task_name,
+            )
+    except EgoBrowserUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except EgoBrowserError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    return EgoReadResponse(
+        task_space_id=result.task_space_id,
+        page=result.page,
+        title=result.title,
+        url=result.url,
+        snapshot=result.snapshot,
+    )
 
 
 @app.post(

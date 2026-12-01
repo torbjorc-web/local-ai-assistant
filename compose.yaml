@@ -25,6 +25,9 @@ services:
       SEARXNG_URL: http://searxng:8080
       TESSERACT_COMMAND: /usr/bin/tesseract
       OCR_LANGUAGES: nor+eng
+      EGO_BRIDGE_URL: ${EGO_BRIDGE_URL:-http://host.docker.internal:8765}
+      EGO_BRIDGE_API_KEY: ${EGO_BRIDGE_API_KEY}
+      EGO_BRIDGE_TIMEOUT_SECONDS: ${EGO_BRIDGE_TIMEOUT_SECONDS:-120}
     ports:
       - "8000:8000"
     volumes:
