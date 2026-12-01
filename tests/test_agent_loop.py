@@ -1,0 +1,419 @@
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+
+from src.agent_loop import (
+    MAX_TOOL_RESULT_CHARS,
+    AgentEmptyResponseError,
+    AgentLoop,
+    AgentModelError,
+    AgentMaxRoundsError,
+    AgentPermissionError,
+    AgentToolError,
+)
+from src.tools.registry import ToolDefinition, ToolRegistry
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+class FakeModel:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def chat(self, *, model, messages, tools):
+        self.calls.append(
+            {
+                "model": model,
+                "messages": deepcopy(messages),
+                "tools": deepcopy(tools),
+            }
+        )
+        return self.responses.pop(0)
+
+
+def model_response(content="", tool_calls=None):
+    return SimpleNamespace(
+        message=SimpleNamespace(
+            role="assistant",
+            content=content,
+            tool_calls=tool_calls or [],
+        )
+    )
+
+
+def tool_call(name, arguments):
+    return {
+        "function": {
+            "name": name,
+            "arguments": arguments,
+        }
+    }
+
+
+def register_tool(
+    registry,
+    *,
+    name="read_demo",
+    handler=None,
+    read_only=True,
+    required=("value",),
+):
+    registry.register(
+        ToolDefinition(
+            name=name,
+            description="Read demo data.",
+            parameters={
+                "type": "object",
+                "additionalProperties": False,
+                "required": list(required),
+                "properties": {
+                    "value": {"type": "string"},
+                },
+            },
+            handler=handler or (lambda value: {"value": value}),
+            read_only=read_only,
+        )
+    )
+
+
+@pytest.mark.anyio
+async def test_direct_answer_returns_without_executing_tools():
+    model = FakeModel([model_response("  Hello.  ")])
+    loop = AgentLoop(
+        model="test-model",
+        registry=ToolRegistry(),
+        chat_model=model,
+    )
+
+    result = await loop.run([{"role": "user", "content": "Hi"}])
+
+    assert result.content == "Hello."
+    assert result.rounds == 1
+    assert result.tool_executions == []
+    assert model.calls[0]["tools"] == []
+
+
+@pytest.mark.anyio
+async def test_tool_call_result_is_returned_to_model_before_final_answer():
+    registry = ToolRegistry()
+    register_tool(registry)
+    model = FakeModel(
+        [
+            model_response(
+                tool_calls=[tool_call("read_demo", {"value": "hello"})]
+            ),
+            model_response("The value is hello."),
+        ]
+    )
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+    )
+
+    result = await loop.run([{"role": "user", "content": "Read it"}])
+
+    assert result.content == "The value is hello."
+    assert result.rounds == 2
+    assert len(result.tool_executions) == 1
+    assert result.tool_executions[0].result == {"value": "hello"}
+    second_messages = model.calls[1]["messages"]
+    assert second_messages[-2]["role"] == "assistant"
+    assert second_messages[-2]["tool_calls"][0]["function"]["name"] == "read_demo"
+    assert second_messages[-1] == {
+        "role": "tool",
+        "tool_name": "read_demo",
+        "content": '{"value": "hello"}',
+    }
+
+
+@pytest.mark.anyio
+async def test_unknown_tool_stops_with_agent_tool_error():
+    model = FakeModel(
+        [model_response(tool_calls=[tool_call("missing", {})])]
+    )
+    loop = AgentLoop(
+        model="test-model",
+        registry=ToolRegistry(),
+        chat_model=model,
+    )
+
+    with pytest.raises(AgentToolError, match="Unknown tool: missing"):
+        await loop.run([{"role": "user", "content": "Use a tool"}])
+
+
+@pytest.mark.anyio
+async def test_invalid_tool_arguments_stop_with_agent_tool_error():
+    registry = ToolRegistry()
+    register_tool(registry)
+    model = FakeModel(
+        [model_response(tool_calls=[tool_call("read_demo", {})])]
+    )
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+    )
+
+    with pytest.raises(AgentToolError, match="Tool call failed: read_demo"):
+        await loop.run([{"role": "user", "content": "Use a tool"}])
+
+
+@pytest.mark.anyio
+async def test_writing_tool_is_blocked_before_execution():
+    executed = False
+
+    def write_tool(value):
+        nonlocal executed
+        executed = True
+        return {"value": value}
+
+    registry = ToolRegistry()
+    register_tool(registry, handler=write_tool, read_only=False)
+    model = FakeModel(
+        [
+            model_response(
+                tool_calls=[tool_call("read_demo", {"value": "unsafe"})]
+            )
+        ]
+    )
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+    )
+
+    with pytest.raises(AgentPermissionError, match="not permitted"):
+        await loop.run([{"role": "user", "content": "Use a tool"}])
+    assert executed is False
+
+
+@pytest.mark.anyio
+async def test_maximum_rounds_stops_repeated_tool_calls():
+    registry = ToolRegistry()
+    executions = []
+    register_tool(
+        registry,
+        handler=lambda value: executions.append(value) or {"value": value},
+    )
+    call = model_response(
+        tool_calls=[tool_call("read_demo", {"value": "again"})]
+    )
+    model = FakeModel([call, call])
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+        max_rounds=2,
+    )
+
+    with pytest.raises(AgentMaxRoundsError, match="exceeded 2 rounds"):
+        await loop.run([{"role": "user", "content": "Keep going"}])
+    assert len(model.calls) == 2
+    assert executions == ["again", "again"]
+
+
+@pytest.mark.anyio
+async def test_empty_model_response_is_rejected():
+    model = FakeModel([model_response()])
+    loop = AgentLoop(
+        model="test-model",
+        registry=ToolRegistry(),
+        chat_model=model,
+    )
+
+    with pytest.raises(AgentEmptyResponseError):
+        await loop.run([{"role": "user", "content": "Say something"}])
+
+
+@pytest.mark.anyio
+async def test_model_runtime_error_is_wrapped_without_exposing_details():
+    class FailingModel:
+        def chat(self, **_kwargs):
+            raise RuntimeError("private connection details")
+
+    loop = AgentLoop(
+        model="test-model",
+        registry=ToolRegistry(),
+        chat_model=FailingModel(),
+    )
+
+    with pytest.raises(AgentModelError, match="Model call failed") as error:
+        await loop.run([{"role": "user", "content": "Hello"}])
+    assert str(error.value) == "Model call failed."
+
+
+@pytest.mark.anyio
+async def test_tool_runtime_error_stops_without_exposing_details():
+    def failing_tool(value):
+        raise RuntimeError("private bridge details")
+
+    registry = ToolRegistry()
+    register_tool(registry, handler=failing_tool)
+    model = FakeModel(
+        [
+            model_response(
+                tool_calls=[tool_call("read_demo", {"value": "hello"})]
+            )
+        ]
+    )
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+    )
+
+    with pytest.raises(
+        AgentToolError,
+        match="Tool execution failed: read_demo",
+    ) as error:
+        await loop.run([{"role": "user", "content": "Use a tool"}])
+    assert "private bridge details" not in str(error.value)
+
+
+@pytest.mark.anyio
+async def test_non_json_tool_result_stops_with_agent_tool_error():
+    registry = ToolRegistry()
+    register_tool(
+        registry,
+        handler=lambda value: {"value": object()},
+    )
+    model = FakeModel(
+        [
+            model_response(
+                tool_calls=[tool_call("read_demo", {"value": "hello"})]
+            )
+        ]
+    )
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+    )
+
+    with pytest.raises(
+        AgentToolError,
+        match="Tool execution failed: read_demo",
+    ):
+        await loop.run([{"role": "user", "content": "Use a tool"}])
+
+
+@pytest.mark.anyio
+async def test_tool_result_is_truncated_before_next_model_call():
+    registry = ToolRegistry()
+    register_tool(
+        registry,
+        handler=lambda value: {"value": value * MAX_TOOL_RESULT_CHARS},
+    )
+    model = FakeModel(
+        [
+            model_response(
+                tool_calls=[tool_call("read_demo", {"value": "x"})]
+            ),
+            model_response("Done."),
+        ]
+    )
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+    )
+
+    await loop.run([{"role": "user", "content": "Read a large result"}])
+
+    tool_message = model.calls[1]["messages"][-1]
+    assert len(tool_message["content"]) == MAX_TOOL_RESULT_CHARS
+    assert tool_message["content"].endswith("[Tool result truncated]")
+
+
+@pytest.mark.anyio
+async def test_run_does_not_mutate_original_messages():
+    registry = ToolRegistry()
+    register_tool(registry)
+    model = FakeModel(
+        [
+            model_response(
+                tool_calls=[tool_call("read_demo", {"value": "hello"})]
+            ),
+            model_response("Done."),
+        ]
+    )
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+    )
+    original_messages = [
+        {
+            "role": "user",
+            "content": "Read it",
+            "metadata": {"source": "test"},
+        }
+    ]
+    expected_messages = deepcopy(original_messages)
+
+    result = await loop.run(original_messages)
+
+    assert original_messages == expected_messages
+    assert len(result.messages) == 4
+    assert result.messages is not original_messages
+
+
+@pytest.mark.anyio
+async def test_multiple_tool_calls_execute_sequentially_in_order():
+    registry = ToolRegistry()
+    execution_order = []
+    register_tool(
+        registry,
+        name="read_first",
+        handler=lambda value: execution_order.append("first")
+        or {"value": value},
+        required=("value",),
+    )
+    register_tool(
+        registry,
+        name="read_second",
+        handler=lambda value: execution_order.append("second")
+        or {"value": value},
+        required=("value",),
+    )
+    model = FakeModel(
+        [
+            model_response(
+                tool_calls=[
+                    tool_call("read_first", {"value": "one"}),
+                    tool_call("read_second", {"value": "two"}),
+                ]
+            ),
+            model_response("Both read."),
+        ]
+    )
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+    )
+
+    result = await loop.run([{"role": "user", "content": "Read both"}])
+
+    assert execution_order == ["first", "second"]
+    assert [
+        message["tool_name"]
+        for message in model.calls[1]["messages"]
+        if message["role"] == "tool"
+    ] == ["read_first", "read_second"]
+    assert [execution.name for execution in result.tool_executions] == [
+        "read_first",
+        "read_second",
+    ]
+    assert json.loads(model.calls[1]["messages"][-1]["content"]) == {
+        "value": "two"
+    }
