@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import ollama
@@ -28,7 +29,10 @@ from src.tools import create_default_tool_registry
 
 
 class Chatbot:
-    def __init__(self):
+    def __init__(
+        self,
+        project_root: Path | None = None,
+    ):
         self.memory = Memory()
         self.embedding_service = EmbeddingService()
         self.document_rag = DocumentRAG()
@@ -40,7 +44,9 @@ class Chatbot:
         )
         self.agent_loop = AgentLoop(
             model=AGENT_MODEL,
-            registry=create_default_tool_registry(),
+            registry=create_default_tool_registry(
+                project_root=project_root,
+            ),
             chat_model=ollama,
         )
         self.web_enabled = False

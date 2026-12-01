@@ -7,6 +7,37 @@ import src.api as api_module
 from src.api import app, get_chatbot
 
 
+def test_get_chatbot_uses_configured_project_root(
+    monkeypatch,
+    tmp_path,
+):
+    observed = {}
+
+    class FakeConfiguredChatbot:
+        def __init__(self, *, project_root=None):
+            observed["project_root"] = project_root
+
+    monkeypatch.setattr(
+        api_module,
+        "Chatbot",
+        FakeConfiguredChatbot,
+    )
+    monkeypatch.setattr(
+        api_module,
+        "PROJECT_ROOT",
+        tmp_path,
+        raising=False,
+    )
+
+    chatbot = get_chatbot()
+
+    assert isinstance(
+        chatbot,
+        FakeConfiguredChatbot,
+    )
+    assert observed["project_root"] == tmp_path
+
+
 class FakeMemory:
     def conversation_exists(
         self,

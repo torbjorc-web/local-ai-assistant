@@ -29,3 +29,20 @@ def test_agent_model_can_be_overridden_by_environment(monkeypatch):
     monkeypatch.delenv("AGENT_MODEL")
     monkeypatch.delenv("EMBEDDING_MODEL")
     importlib.reload(config)
+
+
+def test_project_root_can_be_overridden_by_environment(
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setenv(
+        "PROJECT_ROOT",
+        str(tmp_path),
+    )
+
+    importlib.reload(config)
+
+    assert config.PROJECT_ROOT == tmp_path
+
+    monkeypatch.delenv("PROJECT_ROOT")
+    importlib.reload(config)
