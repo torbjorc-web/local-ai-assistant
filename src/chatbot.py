@@ -16,6 +16,7 @@ from src.config import (
     SEMANTIC_WEIGHT,
     SYSTEM_PROMPT,
 )
+from src.project_agents import get_project_agent_root
 from src.embeddings import EmbeddingService
 from src.memory import Memory
 from src.rag import DocumentRAG
@@ -62,6 +63,26 @@ class Chatbot:
             ),
             chat_model=ollama,
         )
+        self.project_agent_loops = {}
+
+        for agent_id in (
+            "timeplan",
+            "lokal-booking-drammen",
+        ):
+            project_agent_root = (
+                get_project_agent_root(agent_id)
+            )
+
+            self.project_agent_loops[agent_id] = (
+                AgentLoop(
+                    model=AGENT_MODEL,
+                    registry=create_default_tool_registry(
+                        project_root=project_agent_root,
+                    ),
+                    chat_model=ollama,
+                )
+            )
+
         self.web_enabled = False
 
         # Ny samtale opprettes først ved første melding.
@@ -575,7 +596,19 @@ class Chatbot:
                     },
                 )
 
-        result = await self.agent_loop.run(
+        agent_loop = self.agent_loop
+
+        if agent_id is not None:
+            agent_loop = getattr(
+                self,
+                "project_agent_loops",
+                {},
+            ).get(
+                agent_id,
+                self.agent_loop,
+            )
+
+        result = await agent_loop.run(
             messages_with_context
         )
 

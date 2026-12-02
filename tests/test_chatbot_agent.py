@@ -14,7 +14,10 @@ def anyio_backend():
 
 
 @pytest.mark.anyio
-async def test_agent_chat_uses_configured_agent_model(monkeypatch):
+async def test_agent_chat_uses_configured_agent_model(
+    monkeypatch,
+    tmp_path,
+):
     observed = {}
 
     class FakeAgentLoop:
@@ -45,6 +48,14 @@ async def test_agent_chat_uses_configured_agent_model(monkeypatch):
         "create_default_tool_registry",
         lambda *, project_root=None: object(),
     )
+    monkeypatch.setenv(
+        "TIMEPLAN_PROJECT_ROOT",
+        str(tmp_path / "timeplan"),
+    )
+    monkeypatch.setenv(
+        "LOKAL_BOOKING_DRAMMEN_PROJECT_ROOT",
+        str(tmp_path / "lokal-booking-drammen"),
+    )
 
     Chatbot()
 
@@ -55,17 +66,17 @@ def test_chatbot_passes_project_root_to_tool_registry(
     monkeypatch,
     tmp_path,
 ):
-    observed = {}
+    project_roots = []
 
     class FakeAgentLoop:
-        def __init__(self, **kwargs):
-            observed.update(kwargs)
+        def __init__(self, **_kwargs):
+            pass
 
     def fake_create_default_tool_registry(
         *,
         project_root=None,
     ):
-        observed["project_root"] = project_root
+        project_roots.append(project_root)
         return object()
 
     monkeypatch.setattr(
@@ -94,10 +105,101 @@ def test_chatbot_passes_project_root_to_tool_registry(
         "create_default_tool_registry",
         fake_create_default_tool_registry,
     )
+    monkeypatch.setenv(
+        "TIMEPLAN_PROJECT_ROOT",
+        str(tmp_path / "timeplan"),
+    )
+    monkeypatch.setenv(
+        "LOKAL_BOOKING_DRAMMEN_PROJECT_ROOT",
+        str(tmp_path / "lokal-booking-drammen"),
+    )
 
     Chatbot(project_root=tmp_path)
 
-    assert observed["project_root"] == tmp_path
+    assert project_roots == [
+        tmp_path,
+        tmp_path / "timeplan",
+        tmp_path / "lokal-booking-drammen",
+    ]
+
+
+def test_chatbot_creates_project_agent_loops_with_separate_roots(
+    monkeypatch,
+    tmp_path,
+):
+    created_roots = []
+    created_loops = []
+
+    timeplan_root = tmp_path / "timeplan"
+    booking_root = tmp_path / "lokal-booking-drammen"
+
+    timeplan_root.mkdir()
+    booking_root.mkdir()
+
+    class FakeAgentLoop:
+        def __init__(self, **kwargs):
+            created_loops.append(kwargs)
+
+    def fake_create_default_tool_registry(
+        *,
+        project_root=None,
+    ):
+        created_roots.append(project_root)
+        return object()
+
+    def fake_get_project_agent_root(agent_id):
+        if agent_id == "timeplan":
+            return timeplan_root
+
+        if agent_id == "lokal-booking-drammen":
+            return booking_root
+
+        raise ValueError(
+            f"Unknown project agent: {agent_id}"
+        )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "AgentLoop",
+        FakeAgentLoop,
+    )
+
+    for dependency in (
+        "Memory",
+        "EmbeddingService",
+        "DocumentRAG",
+        "WebSearchService",
+        "SearchQueryBuilder",
+        "WebResultRanker",
+        "TemporalConsistencyPass",
+    ):
+        monkeypatch.setattr(
+            chatbot_module,
+            dependency,
+            lambda: object(),
+        )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "create_default_tool_registry",
+        fake_create_default_tool_registry,
+    )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "get_project_agent_root",
+        fake_get_project_agent_root,
+    )
+
+    chatbot = Chatbot()
+
+    assert set(chatbot.project_agent_loops) == {
+        "timeplan",
+        "lokal-booking-drammen",
+    }
+
+    assert timeplan_root in created_roots
+    assert booking_root in created_roots
 
 
 @pytest.mark.anyio
@@ -429,3 +531,63 @@ async def test_agent_chat_passes_agent_id_to_begin_chat_turn():
     )
 
     assert observed["agent_id"] == "timeplan"
+
+
+@pytest.mark.anyio
+async def test_timeplan_agent_uses_timeplan_agent_loop():
+    observed = {
+        "default": 0,
+        "timeplan": 0,
+    }
+
+    chatbot = object.__new__(Chatbot)
+
+    chatbot._begin_chat_turn = (
+        lambda _user_input, agent_id=None: [
+            {
+                "role": "user",
+                "content": "Les prosjektet.",
+            }
+        ]
+    )
+
+    async def default_run(messages):
+        observed["default"] += 1
+        return AgentLoopResult(
+            content="Default",
+            messages=messages,
+            rounds=1,
+        )
+
+    async def timeplan_run(messages):
+        observed["timeplan"] += 1
+        return AgentLoopResult(
+            content="Timeplan",
+            messages=messages,
+            rounds=1,
+        )
+
+    chatbot.agent_loop = SimpleNamespace(
+        run=default_run
+    )
+    chatbot.project_agent_loops = {
+        "timeplan": SimpleNamespace(
+            run=timeplan_run
+        )
+    }
+
+    chatbot._apply_temporal_consistency = (
+        lambda content: content
+    )
+    chatbot._save_assistant_message = (
+        lambda _content: None
+    )
+
+    result = await chatbot.agent_chat(
+        "Les prosjektet.",
+        agent_id="timeplan",
+    )
+
+    assert result.content == "Timeplan"
+    assert observed["timeplan"] == 1
+    assert observed["default"] == 0
