@@ -78,6 +78,7 @@ class AgentLoop:
         registry: ToolRegistry,
         chat_model: ChatModel,
         max_rounds: int = 3,
+        allow_controlled_execution: bool = False,
     ) -> None:
         if isinstance(max_rounds, bool) or not isinstance(max_rounds, int):
             raise TypeError("max_rounds must be an integer.")
@@ -88,6 +89,9 @@ class AgentLoop:
         self._registry = registry
         self._chat_model = chat_model
         self._max_rounds = max_rounds
+        self._allow_controlled_execution = (
+            allow_controlled_execution
+        )
 
     async def run(
         self,
@@ -135,7 +139,15 @@ class AgentLoop:
                         f"Unknown tool: {name}"
                     ) from exc
 
-                if not tool.read_only:
+                controlled_execution_allowed = (
+                    tool.controlled_execution
+                    and self._allow_controlled_execution
+                )
+
+                if (
+                    not tool.read_only
+                    and not controlled_execution_allowed
+                ):
                     raise AgentPermissionError(
                         f"Tool is not permitted in v1: {name}"
                     )
@@ -144,6 +156,9 @@ class AgentLoop:
                     result = await self._registry.execute(
                         name,
                         arguments,
+                        allow_controlled_execution=(
+                            controlled_execution_allowed
+                        ),
                     )
                     serialized_result = _serialize_tool_result(result)
                 except (ToolArgumentsError, ToolRegistryError) as exc:

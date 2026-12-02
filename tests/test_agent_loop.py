@@ -64,6 +64,7 @@ def register_tool(
     name="read_demo",
     handler=None,
     read_only=True,
+    controlled_execution=False,
     required=("value",),
 ):
     registry.register(
@@ -80,6 +81,7 @@ def register_tool(
             },
             handler=handler or (lambda value: {"value": value}),
             read_only=read_only,
+            controlled_execution=controlled_execution,
         )
     )
 
@@ -194,6 +196,219 @@ async def test_writing_tool_is_blocked_before_execution():
     with pytest.raises(AgentPermissionError, match="not permitted"):
         await loop.run([{"role": "user", "content": "Use a tool"}])
     assert executed is False
+
+
+@pytest.mark.anyio
+async def test_controlled_execution_tool_is_blocked_by_default():
+    executed = False
+
+    def controlled_tool(value):
+        nonlocal executed
+        executed = True
+        return {"value": value}
+
+    registry = ToolRegistry()
+    register_tool(
+        registry,
+        handler=controlled_tool,
+        read_only=False,
+        controlled_execution=True,
+    )
+
+    model = FakeModel(
+        [
+            model_response(
+                tool_calls=[
+                    tool_call(
+                        "read_demo",
+                        {"value": "test"},
+                    )
+                ]
+            )
+        ]
+    )
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+    )
+
+    with pytest.raises(
+        AgentPermissionError,
+        match="not permitted",
+    ):
+        await loop.run(
+            [{"role": "user", "content": "Run tests"}]
+        )
+
+    assert executed is False
+
+
+@pytest.mark.anyio
+async def test_controlled_execution_tool_runs_when_explicitly_allowed():
+    executed = []
+
+    def controlled_tool(value):
+        executed.append(value)
+        return {"value": value}
+
+    registry = ToolRegistry()
+    register_tool(
+        registry,
+        handler=controlled_tool,
+        read_only=False,
+        controlled_execution=True,
+    )
+
+    model = FakeModel(
+        [
+            model_response(
+                tool_calls=[
+                    tool_call(
+                        "read_demo",
+                        {"value": "run-tests"},
+                    )
+                ]
+            ),
+            model_response(
+                content="Tests completed."
+            ),
+        ]
+    )
+
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+        allow_controlled_execution=True,
+    )
+
+    result = await loop.run(
+        [{"role": "user", "content": "Run tests"}]
+    )
+
+    assert executed == ["run-tests"]
+    assert result.content == "Tests completed."
+
+
+@pytest.mark.anyio
+async def test_write_tool_remains_blocked_when_controlled_execution_allowed():
+    executed = False
+
+    def write_tool(value):
+        nonlocal executed
+        executed = True
+        return {"value": value}
+
+    registry = ToolRegistry()
+    register_tool(
+        registry,
+        handler=write_tool,
+        read_only=False,
+        controlled_execution=False,
+    )
+
+    model = FakeModel(
+        [
+            model_response(
+                tool_calls=[
+                    tool_call(
+                        "read_demo",
+                        {"value": "unsafe"},
+                    )
+                ]
+            )
+        ]
+    )
+
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+        allow_controlled_execution=True,
+    )
+
+    with pytest.raises(
+        AgentPermissionError,
+        match="not permitted",
+    ):
+        await loop.run(
+            [{"role": "user", "content": "Write something"}]
+        )
+
+    assert executed is False
+
+
+@pytest.mark.anyio
+async def test_multiple_controlled_test_commands_run_in_order():
+    executions = []
+
+    def controlled_tool(command_id):
+        executions.append(command_id)
+        return {
+            "command_id": command_id,
+            "success": True,
+        }
+
+    registry = ToolRegistry()
+    registry.register(
+        ToolDefinition(
+            name="project_run_tests",
+            description="Run predefined tests.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "command_id": {
+                        "type": "string",
+                    },
+                },
+                "required": ["command_id"],
+            },
+            handler=controlled_tool,
+            read_only=False,
+            controlled_execution=True,
+        )
+    )
+
+    model = FakeModel(
+        [
+            model_response(
+                tool_calls=[
+                    tool_call(
+                        "project_run_tests",
+                        {"command_id": "frontend_tests"},
+                    ),
+                    tool_call(
+                        "project_run_tests",
+                        {"command_id": "backend_tests"},
+                    ),
+                ]
+            ),
+            model_response(
+                content="Both test suites passed."
+            ),
+        ]
+    )
+
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+        allow_controlled_execution=True,
+    )
+
+    result = await loop.run(
+        [{
+            "role": "user",
+            "content": "Run frontend and backend tests",
+        }]
+    )
+
+    assert executions == [
+        "frontend_tests",
+        "backend_tests",
+    ]
+    assert result.content == "Both test suites passed."
 
 
 @pytest.mark.anyio

@@ -47,7 +47,11 @@ services:
       - ./data:/app/data
       - ../timeplan:/projects/timeplan:ro
       - ../lokal-booking-drammen:/projects/lokal-booking-drammen:ro
+      - timeplan_frontend_node_modules:/projects/timeplan/node_modules
+      - timeplan_backend_node_modules:/projects/timeplan/server/node_modules
     restart: unless-stopped
 
 volumes:
   ollama:
+  timeplan_frontend_node_modules:
+  timeplan_backend_node_modules:

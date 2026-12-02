@@ -12,6 +12,10 @@ from src.tools.project_git_tool import (
     create_project_git_diff_tool,
     create_project_git_status_tool,
 )
+from src.tools.project_command_tool import (
+    PROJECT_RUN_TESTS_TOOL_NAME,
+    create_project_run_tests_tool,
+)
 from src.tools.project_file_tool import (
     PROJECT_LIST_FILES_TOOL_NAME,
     PROJECT_READ_FILE_TOOL_NAME,
@@ -62,6 +66,11 @@ def create_default_tool_registry(
                 project_root
             )
         )
+        registry.register(
+            create_project_run_tests_tool(
+                project_root
+            )
+        )
 
     return registry
 
@@ -72,6 +81,7 @@ __all__ = [
     "PROJECT_GIT_STATUS_TOOL_NAME",
     "PROJECT_LIST_FILES_TOOL_NAME",
     "PROJECT_READ_FILE_TOOL_NAME",
+    "PROJECT_RUN_TESTS_TOOL_NAME",
     "PROJECT_SEARCH_CODE_TOOL_NAME",
     "ProjectGitError",
     "ToolAlreadyRegisteredError",
@@ -85,6 +95,7 @@ __all__ = [
     "create_project_git_status_tool",
     "create_project_list_files_tool",
     "create_project_read_file_tool",
+    "create_project_run_tests_tool",
     "create_project_search_code_tool",
     "ego_read_page",
     "register_ego_browser_tools",
