@@ -5,9 +5,20 @@ from src.tools.ego_browser_tool import (
     ego_read_page,
     register_ego_browser_tools,
 )
+from src.tools.project_git_tool import (
+    PROJECT_GIT_DIFF_TOOL_NAME,
+    PROJECT_GIT_STATUS_TOOL_NAME,
+    ProjectGitError,
+    create_project_git_diff_tool,
+    create_project_git_status_tool,
+)
 from src.tools.project_file_tool import (
+    PROJECT_LIST_FILES_TOOL_NAME,
     PROJECT_READ_FILE_TOOL_NAME,
+    PROJECT_SEARCH_CODE_TOOL_NAME,
+    create_project_list_files_tool,
     create_project_read_file_tool,
+    create_project_search_code_tool,
 )
 from src.tools.registry import (
     ToolAlreadyRegisteredError,
@@ -27,7 +38,27 @@ def create_default_tool_registry(
 
     if project_root is not None:
         registry.register(
+            create_project_list_files_tool(
+                project_root
+            )
+        )
+        registry.register(
             create_project_read_file_tool(
+                project_root
+            )
+        )
+        registry.register(
+            create_project_search_code_tool(
+                project_root
+            )
+        )
+        registry.register(
+            create_project_git_status_tool(
+                project_root
+            )
+        )
+        registry.register(
+            create_project_git_diff_tool(
                 project_root
             )
         )
@@ -37,7 +68,12 @@ def create_default_tool_registry(
 
 __all__ = [
     "EGO_READ_PAGE_TOOL_NAME",
+    "PROJECT_GIT_DIFF_TOOL_NAME",
+    "PROJECT_GIT_STATUS_TOOL_NAME",
+    "PROJECT_LIST_FILES_TOOL_NAME",
     "PROJECT_READ_FILE_TOOL_NAME",
+    "PROJECT_SEARCH_CODE_TOOL_NAME",
+    "ProjectGitError",
     "ToolAlreadyRegisteredError",
     "ToolArgumentsError",
     "ToolDefinition",
@@ -45,7 +81,11 @@ __all__ = [
     "ToolRegistry",
     "ToolRegistryError",
     "create_default_tool_registry",
+    "create_project_git_diff_tool",
+    "create_project_git_status_tool",
+    "create_project_list_files_tool",
     "create_project_read_file_tool",
+    "create_project_search_code_tool",
     "ego_read_page",
     "register_ego_browser_tools",
 ]
