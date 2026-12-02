@@ -61,6 +61,7 @@ class Memory:
                     content TEXT NOT NULL UNIQUE,
                     embedding TEXT,
                     embedding_model TEXT,
+                    agent_id TEXT,
                     created_at DATETIME
                         DEFAULT CURRENT_TIMESTAMP
                 )
@@ -93,6 +94,14 @@ class Memory:
                     """
                     ALTER TABLE memories
                     ADD COLUMN embedding_model TEXT
+                    """
+                )
+
+            if "agent_id" not in column_names:
+                connection.execute(
+                    """
+                    ALTER TABLE memories
+                    ADD COLUMN agent_id TEXT
                     """
                 )
 
@@ -247,6 +256,7 @@ class Memory:
         content: str,
         embedding: list[float],
         embedding_model: str,
+        agent_id: str | None = None,
     ) -> bool:
         embedding_json = json.dumps(embedding)
 
@@ -258,15 +268,17 @@ class Memory:
                         category,
                         content,
                         embedding,
-                        embedding_model
+                        embedding_model,
+                        agent_id
                     )
-                    VALUES (?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?)
                     """,
                     (
                         category,
                         content,
                         embedding_json,
                         embedding_model,
+                        agent_id,
                     ),
                 )
 
@@ -433,24 +445,47 @@ class Memory:
         min_similarity: float = 0.30,
         semantic_weight: float = 0.70,
         keyword_weight: float = 0.30,
+        agent_id: str | None = None,
     ):
         with self._connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT
-                    id,
-                    category,
-                    content,
-                    embedding
+            if agent_id is None:
+                rows = connection.execute(
+                    """
+                    SELECT
+                        id,
+                        category,
+                        content,
+                        embedding
 
-                FROM memories
+                    FROM memories
 
-                WHERE embedding IS NOT NULL
-                  AND embedding != ''
-                  AND embedding_model = ?
-                """,
-                (embedding_model,),
-            ).fetchall()
+                    WHERE embedding IS NOT NULL
+                      AND embedding != ''
+                      AND embedding_model = ?
+                    """,
+                    (embedding_model,),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """
+                    SELECT
+                        id,
+                        category,
+                        content,
+                        embedding
+
+                    FROM memories
+
+                    WHERE embedding IS NOT NULL
+                      AND embedding != ''
+                      AND embedding_model = ?
+                      AND agent_id = ?
+                    """,
+                    (
+                        embedding_model,
+                        agent_id,
+                    ),
+                ).fetchall()
 
         scored_memories = []
 

@@ -44,6 +44,167 @@ def test_database_tables_are_created(
     assert "memories" in table_names
 
 
+def test_memories_table_has_agent_id_column(
+    memory,
+):
+    with memory._connect() as connection:
+        columns = {
+            row[1]
+            for row in connection.execute(
+                """
+                PRAGMA table_info(memories)
+                """
+            )
+        }
+
+    assert "agent_id" in columns
+
+
+def test_memory_migrates_agent_id_without_losing_existing_memories(
+    tmp_path,
+    monkeypatch,
+):
+    database_path = tmp_path / "legacy-memory.db"
+
+    monkeypatch.setattr(
+        memory_module,
+        "DB_PATH",
+        database_path,
+    )
+
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE memories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                category TEXT NOT NULL,
+                content TEXT NOT NULL UNIQUE,
+                embedding TEXT,
+                embedding_model TEXT,
+                created_at DATETIME
+                    DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO memories (
+                category,
+                content,
+                embedding,
+                embedding_model
+            )
+            VALUES (?, ?, ?, ?)
+            """,
+            (
+                "general",
+                "Eksisterende minne",
+                "[0.1, 0.2]",
+                "test-model",
+            ),
+        )
+
+    Memory()
+
+    with sqlite3.connect(database_path) as connection:
+        columns = {
+            row[1]
+            for row in connection.execute(
+                "PRAGMA table_info(memories)"
+            )
+        }
+
+        row = connection.execute(
+            """
+            SELECT
+                category,
+                content,
+                agent_id
+            FROM memories
+            WHERE content = ?
+            """,
+            ("Eksisterende minne",),
+        ).fetchone()
+
+    assert "agent_id" in columns
+    assert row == (
+        "general",
+        "Eksisterende minne",
+        None,
+    )
+
+
+def test_save_memory_with_agent_id(
+    memory,
+):
+    saved = memory.save_memory(
+        category="project",
+        content="Timeplan bruker React.",
+        embedding=[0.1, 0.2],
+        embedding_model="test-model",
+        agent_id="timeplan",
+    )
+
+    assert saved is True
+
+    with memory._connect() as connection:
+        row = connection.execute(
+            """
+            SELECT
+                category,
+                content,
+                agent_id
+            FROM memories
+            WHERE content = ?
+            """,
+            ("Timeplan bruker React.",),
+        ).fetchone()
+
+    assert row == (
+        "project",
+        "Timeplan bruker React.",
+        "timeplan",
+    )
+
+
+def test_search_memories_filters_by_agent_id(
+    memory,
+):
+    memory.save_memory(
+        category="project",
+        content="Timeplan prosjektminne",
+        embedding=[1.0, 0.0],
+        embedding_model="test-model",
+        agent_id="timeplan",
+    )
+
+    memory.save_memory(
+        category="project",
+        content="Lokal Booking Drammen prosjektminne",
+        embedding=[1.0, 0.0],
+        embedding_model="test-model",
+        agent_id="lokal-booking-drammen",
+    )
+
+    results = memory.search_memories(
+        query="prosjektminne",
+        query_embedding=[1.0, 0.0],
+        embedding_model="test-model",
+        agent_id="timeplan",
+        min_similarity=0.0,
+        semantic_weight=1.0,
+        keyword_weight=0.0,
+    )
+
+    assert [
+        result["content"]
+        for result in results
+    ] == [
+        "Timeplan prosjektminne"
+    ]
+
+
 def test_document_store_migrates_existing_database(
     tmp_path,
     monkeypatch,

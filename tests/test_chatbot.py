@@ -124,7 +124,7 @@ def test_chat_stream_persists_complete_response(
         }
     ]
     chatbot._get_messages_with_context = (
-        lambda _message: chatbot.messages
+        lambda _message, agent_id=None: chatbot.messages
     )
 
     def fake_chat(**kwargs):
@@ -187,7 +187,7 @@ def test_current_chat_stream_yields_and_saves_reviewed_response(
         }
     ]
     chatbot._get_messages_with_context = (
-        lambda _message: chatbot.messages
+        lambda _message, agent_id=None: chatbot.messages
     )
     chatbot.last_web_current_information = True
     chatbot.last_web_context = (

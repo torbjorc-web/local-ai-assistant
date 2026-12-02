@@ -28,6 +28,19 @@ from src.temporal_consistency import (
 from src.tools import create_default_tool_registry
 
 
+PROJECT_AGENT_INSTRUCTIONS = {
+    "timeplan": (
+        "Du er prosjektagent for Timeplan. "
+        "Du skal hjelpe med utvikling og videreutvikling av Timeplan."
+    ),
+    "lokal-booking-drammen": (
+        "Du er prosjektagent for Lokal-Booking-Drammen. "
+        "Du skal hjelpe med utvikling og videreutvikling av "
+        "Lokal-Booking-Drammen."
+    ),
+}
+
+
 class Chatbot:
     def __init__(
         self,
@@ -102,6 +115,8 @@ class Chatbot:
     def _get_relevant_memories(
         self,
         user_input: str,
+        *,
+        agent_id: str | None = None,
     ):
         query_embedding = (
             self.embedding_service.create_embedding(
@@ -117,6 +132,7 @@ class Chatbot:
             min_similarity=MEMORY_MIN_SIMILARITY,
             semantic_weight=SEMANTIC_WEIGHT,
             keyword_weight=KEYWORD_WEIGHT,
+            agent_id=agent_id,
         )
 
     # ---------------------------------------------------------
@@ -219,6 +235,8 @@ class Chatbot:
     def _get_messages_with_context(
         self,
         user_input: str,
+        *,
+        agent_id: str | None = None,
     ):
         messages_with_context = (
             self.messages.copy()
@@ -226,7 +244,8 @@ class Chatbot:
 
         relevant_memories = (
             self._get_relevant_memories(
-                user_input
+                user_input,
+                agent_id=agent_id,
             )
         )
 
@@ -415,7 +434,12 @@ class Chatbot:
     # Chat
     # ---------------------------------------------------------
 
-    def _begin_chat_turn(self, user_input: str):
+    def _begin_chat_turn(
+        self,
+        user_input: str,
+        *,
+        agent_id: str | None = None,
+    ):
         self._ensure_conversation()
 
         user_message = {
@@ -435,7 +459,8 @@ class Chatbot:
 
         messages_with_context = (
             self._get_messages_with_context(
-                user_input
+                user_input,
+                agent_id=agent_id,
             )
         )
         return messages_with_context
@@ -527,10 +552,28 @@ class Chatbot:
     async def agent_chat(
         self,
         user_input: str,
+        *,
+        agent_id: str | None = None,
     ) -> AgentLoopResult:
         messages_with_context = (
-            self._begin_chat_turn(user_input)
+            self._begin_chat_turn(
+                user_input,
+                agent_id=agent_id,
+            )
         )
+
+        if agent_id is not None:
+            instruction = PROJECT_AGENT_INSTRUCTIONS.get(
+                agent_id
+            )
+            if instruction is not None:
+                messages_with_context.insert(
+                    1,
+                    {
+                        "role": "system",
+                        "content": instruction,
+                    },
+                )
 
         result = await self.agent_loop.run(
             messages_with_context
