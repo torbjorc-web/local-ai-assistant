@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -21,6 +23,11 @@ class AgentChatRequest(BaseModel):
         min_length=1,
         max_length=10_000,
     )
+
+    agent_id: Literal[
+        "timeplan",
+        "lokal-booking-drammen",
+    ] | None = None
 
 
 class DocumentSourceResponse(BaseModel):

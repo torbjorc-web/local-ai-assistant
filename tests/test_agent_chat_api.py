@@ -56,6 +56,37 @@ def test_agent_chat_route_returns_agent_result(client, monkeypatch):
     chatbot.agent_chat.assert_awaited_once_with("Les example.com")
 
 
+def test_agent_chat_route_passes_agent_id(client, monkeypatch):
+    chatbot = SimpleNamespace(
+        agent_chat=AsyncMock(
+            return_value=AgentLoopResult(
+                content="Timeplan-agenten svarer.",
+                messages=[],
+                rounds=1,
+            )
+        )
+    )
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_chatbot,
+        lambda: chatbot,
+    )
+
+    response = client.post(
+        "/agent/chat",
+        json={
+            "message": "Hva bør vi jobbe med?",
+            "agent_id": "timeplan",
+        },
+    )
+
+    assert response.status_code == 200
+    chatbot.agent_chat.assert_awaited_once_with(
+        "Hva bør vi jobbe med?",
+        agent_id="timeplan",
+    )
+
+
 def test_agent_chat_route_rejects_empty_message(client, monkeypatch):
     agent_chat = AsyncMock()
     chatbot = SimpleNamespace(agent_chat=agent_chat)
@@ -128,3 +159,26 @@ def test_agent_chat_route_maps_permission_error_to_403(client, monkeypatch):
 
     assert response.status_code == 403
     assert "private permission details" not in response.text
+
+
+def test_agent_chat_route_rejects_unknown_agent_id(client, monkeypatch):
+    agent_chat = AsyncMock()
+
+    chatbot = SimpleNamespace(agent_chat=agent_chat)
+
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_chatbot,
+        lambda: chatbot,
+    )
+
+    response = client.post(
+        "/agent/chat",
+        json={
+            "message": "Hva bør vi jobbe med?",
+            "agent_id": "ukjent-agent",
+        },
+    )
+
+    assert response.status_code == 422
+    agent_chat.assert_not_awaited()

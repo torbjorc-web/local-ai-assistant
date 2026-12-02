@@ -101,6 +101,49 @@ def test_chatbot_passes_project_root_to_tool_registry(
 
 
 @pytest.mark.anyio
+async def test_timeplan_agent_adds_project_system_instruction():
+    captured_messages = []
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.messages = [
+        {"role": "system", "content": "Base system prompt"}
+    ]
+
+    chatbot._begin_chat_turn = lambda _user_input, agent_id=None: [
+        {"role": "system", "content": "Base system prompt"},
+        {"role": "user", "content": "Hva bør vi jobbe med?"},
+    ]
+
+    async def fake_run(messages):
+        captured_messages.extend(messages)
+        return AgentLoopResult(
+            content="Timeplan-agenten svarer.",
+            messages=messages,
+            rounds=1,
+        )
+
+    chatbot.agent_loop = SimpleNamespace(run=fake_run)
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda _content: None
+
+    await chatbot.agent_chat(
+        "Hva bør vi jobbe med?",
+        agent_id="timeplan",
+    )
+
+    system_messages = [
+        message["content"]
+        for message in captured_messages
+        if message["role"] == "system"
+    ]
+
+    assert any(
+        "Timeplan" in content
+        for content in system_messages
+    )
+
+
+@pytest.mark.anyio
 async def test_agent_chat_saves_final_assistant_answer(monkeypatch):
     saved_messages = []
 
@@ -112,7 +155,7 @@ async def test_agent_chat_saves_final_assistant_answer(monkeypatch):
     chatbot.memory = FakeMemory()
     chatbot.conversation_id = "conversation-1"
     chatbot.messages = [{"role": "system", "content": "System prompt"}]
-    chatbot._begin_chat_turn = lambda _user_input: [
+    chatbot._begin_chat_turn = lambda _user_input, agent_id=None: [
         {"role": "user", "content": "Read example.com"}
     ]
 
@@ -174,7 +217,9 @@ async def test_agent_chat_does_not_persist_internal_tool_messages(monkeypatch):
     chatbot.conversation_id = None
     chatbot.messages = [{"role": "system", "content": "System prompt"}]
     chatbot._get_messages_with_context = (
-        lambda _user_input: chatbot.messages.copy()
+        lambda _user_input, *, agent_id=None: (
+            chatbot.messages.copy()
+        )
     )
 
     async def fake_run(_messages):
@@ -206,3 +251,181 @@ async def test_agent_chat_does_not_persist_internal_tool_messages(monkeypatch):
     ]
     assert snapshot not in str(saved_messages)
     assert snapshot not in str(chatbot.messages)
+
+
+@pytest.mark.anyio
+async def test_lokal_booking_agent_adds_project_system_instruction():
+    captured_messages = []
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.messages = [
+        {"role": "system", "content": "Base system prompt"}
+    ]
+
+    chatbot._begin_chat_turn = lambda _user_input, agent_id=None: [
+        {"role": "system", "content": "Base system prompt"},
+        {
+            "role": "user",
+            "content": "Hva bør vi jobbe med?",
+        },
+    ]
+
+    async def fake_run(messages):
+        captured_messages.extend(messages)
+        return AgentLoopResult(
+            content="Lokal-Booking-Drammen-agenten svarer.",
+            messages=messages,
+            rounds=1,
+        )
+
+    chatbot.agent_loop = SimpleNamespace(run=fake_run)
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda _content: None
+
+    await chatbot.agent_chat(
+        "Hva bør vi jobbe med?",
+        agent_id="lokal-booking-drammen",
+    )
+
+    system_messages = [
+        message["content"]
+        for message in captured_messages
+        if message["role"] == "system"
+    ]
+
+    assert any(
+        "Lokal-Booking-Drammen" in content
+        for content in system_messages
+    )
+
+
+def test_get_relevant_memories_passes_agent_id():
+    observed = {}
+
+    class FakeEmbeddingService:
+        def create_embedding(self, _text):
+            return [1.0, 0.0]
+
+    class FakeMemory:
+        def search_memories(self, **kwargs):
+            observed.update(kwargs)
+            return []
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.embedding_service = FakeEmbeddingService()
+    chatbot.memory = FakeMemory()
+
+    chatbot._get_relevant_memories(
+        "Hva vet du om Timeplan?",
+        agent_id="timeplan",
+    )
+
+    assert observed["agent_id"] == "timeplan"
+
+
+def test_get_messages_with_context_passes_agent_id_to_memory_lookup():
+    observed = {}
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.messages = [
+        {"role": "system", "content": "Base system prompt"}
+    ]
+
+    def fake_get_relevant_memories(
+        _user_input,
+        *,
+        agent_id=None,
+    ):
+        observed["agent_id"] = agent_id
+        return []
+
+    chatbot._get_relevant_memories = (
+        fake_get_relevant_memories
+    )
+    chatbot._get_relevant_documents = (
+        lambda _user_input: []
+    )
+
+    chatbot._get_messages_with_context(
+        "Hva vet du om Timeplan?",
+        agent_id="timeplan",
+    )
+
+    assert observed["agent_id"] == "timeplan"
+
+
+def test_begin_chat_turn_passes_agent_id_to_context():
+    observed = {}
+
+    class FakeMemory:
+        def save_message(
+            self,
+            conversation_id,
+            role,
+            content,
+        ):
+            pass
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.memory = FakeMemory()
+    chatbot.conversation_id = "conversation-1"
+    chatbot.messages = [
+        {"role": "system", "content": "Base system prompt"}
+    ]
+    chatbot._ensure_conversation = lambda: None
+
+    def fake_get_messages_with_context(
+        _user_input,
+        *,
+        agent_id=None,
+    ):
+        observed["agent_id"] = agent_id
+        return chatbot.messages.copy()
+
+    chatbot._get_messages_with_context = (
+        fake_get_messages_with_context
+    )
+
+    chatbot._begin_chat_turn(
+        "Hva vet du om Timeplan?",
+        agent_id="timeplan",
+    )
+
+    assert observed["agent_id"] == "timeplan"
+
+
+@pytest.mark.anyio
+async def test_agent_chat_passes_agent_id_to_begin_chat_turn():
+    observed = {}
+
+    chatbot = object.__new__(Chatbot)
+
+    def fake_begin_chat_turn(
+        _user_input,
+        *,
+        agent_id=None,
+    ):
+        observed["agent_id"] = agent_id
+        return [
+            {"role": "user", "content": "Hva vet du om Timeplan?"}
+        ]
+
+    chatbot._begin_chat_turn = fake_begin_chat_turn
+
+    async def fake_run(messages):
+        return AgentLoopResult(
+            content="Timeplan-agenten svarer.",
+            messages=messages,
+            rounds=1,
+        )
+
+    chatbot.agent_loop = SimpleNamespace(run=fake_run)
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda _content: None
+
+    await chatbot.agent_chat(
+        "Hva vet du om Timeplan?",
+        agent_id="timeplan",
+    )
+
+    assert observed["agent_id"] == "timeplan"

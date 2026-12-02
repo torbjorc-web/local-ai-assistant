@@ -238,7 +238,13 @@ async def agent_chat(
     chatbot: ChatbotDependency,
 ) -> AgentChatResponse:
     try:
-        result = await chatbot.agent_chat(request.message)
+        if request.agent_id is None:
+            result = await chatbot.agent_chat(request.message)
+        else:
+            result = await chatbot.agent_chat(
+                request.message,
+                agent_id=request.agent_id,
+            )
     except AgentModelError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
