@@ -133,6 +133,16 @@ const agentModeButton =
         "agent-mode-button"
     );
 
+const projectAgentControl =
+    document.getElementById(
+        "project-agent-control"
+    );
+
+const projectAgentSelect =
+    document.getElementById(
+        "project-agent-select"
+    );
+
 const modeText =
     document.getElementById(
         "mode-text"
@@ -1689,7 +1699,10 @@ async function sendStreamingMessage(
     return result;
 }
 
-async function sendAgentMessage(message) {
+async function sendAgentMessage(
+    message,
+    agentId = null
+) {
     const response = await fetch(
         "/agent/chat",
         {
@@ -1702,6 +1715,9 @@ async function sendAgentMessage(message) {
 
             body: JSON.stringify({
                 message: message,
+                ...(agentId
+                    ? { agent_id: agentId }
+                    : {}),
             }),
         }
     );
@@ -1755,6 +1771,9 @@ function showAgentMetadata(
 
 function setAgentMode(enabled) {
     agentModeEnabled = enabled;
+
+    projectAgentControl.hidden = !enabled;
+    projectAgentSelect.disabled = !enabled;
 
     if (enabled) {
         showSources([], []);
@@ -1816,7 +1835,10 @@ form.addEventListener(
                 );
 
                 const result =
-                    await sendAgentMessage(message);
+                    await sendAgentMessage(
+                        message,
+                        projectAgentSelect.value
+                    );
 
                 assistantBody.textContent =
                     result.content;
