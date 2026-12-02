@@ -32,6 +32,8 @@ services:
       MODEL: ${MODEL:-gemma3:4b}
       AGENT_MODEL: ${AGENT_MODEL:-qwen3:8b-q4_K_M}
       PROJECT_ROOT: /app
+      TIMEPLAN_PROJECT_ROOT: /projects/timeplan
+      LOKAL_BOOKING_DRAMMEN_PROJECT_ROOT: /projects/lokal-booking-drammen
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-embeddinggemma}
       SEARXNG_URL: http://searxng:8080
       TESSERACT_COMMAND: /usr/bin/tesseract
@@ -43,6 +45,8 @@ services:
       - "8000:8000"
     volumes:
       - ./data:/app/data
+      - ../timeplan:/projects/timeplan:ro
+      - ../lokal-booking-drammen:/projects/lokal-booking-drammen:ro
     restart: unless-stopped
 
 volumes:
