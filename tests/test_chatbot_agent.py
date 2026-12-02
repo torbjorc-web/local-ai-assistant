@@ -5,12 +5,25 @@ import pytest
 import src.chatbot as chatbot_module
 from src import config
 from src.agent_loop import AgentLoopResult, AgentToolExecution
-from src.chatbot import Chatbot
+from src.chatbot import (
+    PROJECT_AGENT_INSTRUCTIONS,
+    Chatbot,
+)
 
 
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+def test_timeplan_instruction_requires_both_test_commands():
+    instruction = PROJECT_AGENT_INSTRUCTIONS[
+        "timeplan"
+    ]
+
+    assert "frontend_tests" in instruction
+    assert "backend_tests" in instruction
+    assert "all_tests" in instruction
 
 
 @pytest.mark.anyio
@@ -200,6 +213,83 @@ def test_chatbot_creates_project_agent_loops_with_separate_roots(
 
     assert timeplan_root in created_roots
     assert booking_root in created_roots
+
+
+def test_timeplan_agent_loop_allows_controlled_execution(
+    monkeypatch,
+    tmp_path,
+):
+    created_loops = []
+
+    timeplan_root = tmp_path / "timeplan"
+    booking_root = tmp_path / "lokal-booking-drammen"
+
+    timeplan_root.mkdir()
+    booking_root.mkdir()
+
+    class FakeAgentLoop:
+        def __init__(self, **kwargs):
+            created_loops.append(kwargs)
+
+    def fake_get_project_agent_root(agent_id):
+        if agent_id == "timeplan":
+            return timeplan_root
+
+        if agent_id == "lokal-booking-drammen":
+            return booking_root
+
+        raise ValueError(
+            f"Unknown project agent: {agent_id}"
+        )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "AgentLoop",
+        FakeAgentLoop,
+    )
+
+    for dependency in (
+        "Memory",
+        "EmbeddingService",
+        "DocumentRAG",
+        "WebSearchService",
+        "SearchQueryBuilder",
+        "WebResultRanker",
+        "TemporalConsistencyPass",
+    ):
+        monkeypatch.setattr(
+            chatbot_module,
+            dependency,
+            lambda: object(),
+        )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "get_project_agent_root",
+        fake_get_project_agent_root,
+    )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "create_default_tool_registry",
+        lambda *, project_root=None: object(),
+    )
+
+    Chatbot()
+
+    controlled_flags = [
+        loop.get(
+            "allow_controlled_execution",
+            False,
+        )
+        for loop in created_loops
+    ]
+
+    assert controlled_flags == [
+        False,
+        True,
+        False,
+    ]
 
 
 @pytest.mark.anyio

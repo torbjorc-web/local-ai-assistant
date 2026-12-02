@@ -31,6 +31,7 @@ class ToolDefinition:
     parameters: dict[str, Any]
     handler: ToolHandler
     read_only: bool = True
+    controlled_execution: bool = False
 
     def as_ollama_tool(self) -> dict[str, Any]:
         """Return the JSON schema expected by Ollama tool calling."""
@@ -76,9 +77,19 @@ class ToolRegistry:
         arguments: Mapping[str, Any] | None = None,
         *,
         allow_write: bool = False,
+        allow_controlled_execution: bool = False,
     ) -> dict[str, Any]:
         tool = self.get(name)
-        if not tool.read_only and not allow_write:
+        controlled_execution_allowed = (
+            tool.controlled_execution
+            and allow_controlled_execution
+        )
+
+        if (
+            not tool.read_only
+            and not controlled_execution_allowed
+            and not allow_write
+        ):
             raise ToolRegistryError(f"Tool requires write approval: {name}")
 
         supplied = dict(arguments or {})

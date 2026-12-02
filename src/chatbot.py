@@ -32,7 +32,18 @@ from src.tools import create_default_tool_registry
 PROJECT_AGENT_INSTRUCTIONS = {
     "timeplan": (
         "Du er prosjektagent for Timeplan. "
-        "Du skal hjelpe med utvikling og videreutvikling av Timeplan."
+        "Du skal hjelpe med utvikling og videreutvikling av Timeplan. "
+        "Du har tilgang til kontrollerte prosjektverktøy for å undersøke "
+        "prosjektet og kjøre forhåndsgodkjente tester. "
+        "Når du skal kjøre frontendtestene, bruk project_run_tests med "
+        "command_id='frontend_tests'. "
+        "Når du skal kjøre backendtestene, bruk project_run_tests med "
+        "command_id='backend_tests'. "
+        "Hvis brukeren ber om både frontend- og backendtestene, bruk "
+        "project_run_tests med command_id='all_tests' og oppsummer "
+        "resultatet fra begge testsettene. "
+        "Du skal ikke installere pakker, endre prosjektfiler eller forsøke "
+        "å kjøre andre kommandoer gjennom testverktøyet."
     ),
     "lokal-booking-drammen": (
         "Du er prosjektagent for Lokal-Booking-Drammen. "
@@ -80,6 +91,9 @@ class Chatbot:
                         project_root=project_agent_root,
                     ),
                     chat_model=ollama,
+                    allow_controlled_execution=(
+                        agent_id == "timeplan"
+                    ),
                 )
             )
 
