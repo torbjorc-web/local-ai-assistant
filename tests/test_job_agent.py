@@ -1,0 +1,925 @@
+﻿import pytest
+
+from src.job_agent import get_job_profile
+
+
+def test_job_profile_contains_preferred_roles():
+    profile = get_job_profile()
+
+    assert "systemforvalter" in profile["preferred_roles"]
+    assert "applikasjonsforvalter" in profile["preferred_roles"]
+    assert "power_bi" in profile["preferred_roles"]
+    assert "microsoft_365" in profile["preferred_roles"]
+    assert "azure" in profile["preferred_roles"]
+
+
+def test_job_profile_contains_location_preferences():
+    profile = get_job_profile()
+
+    assert profile["preferred_locations"] == [
+        "Drammen",
+        "Asker",
+        "Oslo",
+    ]
+    assert profile["excluded_locations"] == [
+        "Østfold",
+    ]
+    assert profile["max_commute_minutes"] == 60
+
+
+def test_job_agent_rejects_clearly_senior_role():
+    from src.job_agent import should_reject_job
+
+    job = {
+        "position": "Senior Systemforvalter",
+        "location": "Drammen",
+    }
+
+    assert should_reject_job(job) is True
+
+
+def test_job_agent_does_not_reject_non_senior_role():
+    from src.job_agent import should_reject_job
+
+    job = {
+        "position": "Systemforvalter",
+        "location": "Drammen",
+    }
+
+    assert should_reject_job(job) is False
+
+
+def test_job_agent_rejects_excluded_location():
+    from src.job_agent import should_reject_job
+
+    job = {
+        "position": "Systemforvalter",
+        "location": "Østfold",
+    }
+
+    assert should_reject_job(job) is True
+
+
+def test_job_agent_rejects_expired_deadline():
+    from datetime import date
+
+    from src.job_agent import should_reject_job
+
+    job = {
+        "position": "Systemforvalter",
+        "location": "Drammen",
+        "deadline": date(2026, 12, 1),
+    }
+
+    assert should_reject_job(
+        job,
+        today=date(2026, 12, 3),
+    ) is True
+
+
+def test_job_agent_does_not_reject_missing_deadline():
+    from datetime import date
+
+    from src.job_agent import should_reject_job
+
+    job = {
+        "position": "Systemforvalter",
+        "location": "Drammen",
+    }
+
+    assert should_reject_job(
+        job,
+        today=date(2026, 12, 3),
+    ) is False
+
+
+def test_job_agent_does_not_reject_deadline_today():
+    from datetime import date
+
+    from src.job_agent import should_reject_job
+
+    job = {
+        "position": "Systemforvalter",
+        "location": "Drammen",
+        "deadline": date(2026, 12, 3),
+    }
+
+    assert should_reject_job(
+        job,
+        today=date(2026, 12, 3),
+    ) is False
+
+
+def test_job_score_weights_total_100():
+    from src.job_agent import get_job_score_weights
+
+    weights = get_job_score_weights()
+
+    assert weights == {
+        "professional_match": 30,
+        "requirements_match": 15,
+        "energy_match": 15,
+        "accommodation_potential": 10,
+        "commute": 10,
+        "career_value": 10,
+        "technology_communication": 5,
+        "deadline_priority": 5,
+    }
+
+    assert sum(weights.values()) == 100
+
+
+def test_calculate_job_score_returns_100_for_full_scores():
+    from src.job_agent import calculate_job_score
+
+    scores = {
+        "professional_match": 30,
+        "requirements_match": 15,
+        "energy_match": 15,
+        "accommodation_potential": 10,
+        "commute": 10,
+        "career_value": 10,
+        "technology_communication": 5,
+        "deadline_priority": 5,
+    }
+
+    assert calculate_job_score(scores) == 100
+
+
+def test_calculate_job_score_rejects_score_above_weight():
+    from src.job_agent import calculate_job_score
+
+    scores = {
+        "professional_match": 31,
+    }
+
+    with pytest.raises(
+        ValueError,
+        match="professional_match",
+    ):
+        calculate_job_score(scores)
+
+
+def test_calculate_job_score_rejects_negative_score():
+    from src.job_agent import calculate_job_score
+
+    scores = {
+        "professional_match": -1,
+    }
+
+    with pytest.raises(
+        ValueError,
+        match="professional_match",
+    ):
+        calculate_job_score(scores)
+
+
+def test_calculate_confidence_score_returns_100_when_all_known():
+    from src.job_agent import calculate_confidence_score
+
+    known_fields = {
+        "professional_match": True,
+        "requirements_match": True,
+        "energy_match": True,
+        "accommodation_potential": True,
+        "commute": True,
+        "career_value": True,
+        "technology_communication": True,
+        "deadline_priority": True,
+    }
+
+    assert calculate_confidence_score(known_fields) == 100
+
+
+def test_calculate_confidence_score_uses_weights():
+    from src.job_agent import calculate_confidence_score
+
+    known_fields = {
+        "professional_match": False,
+        "requirements_match": True,
+        "energy_match": True,
+        "accommodation_potential": True,
+        "commute": True,
+        "career_value": True,
+        "technology_communication": True,
+        "deadline_priority": True,
+    }
+
+    assert calculate_confidence_score(known_fields) == 70
+
+
+def test_calculate_confidence_score_returns_zero_when_none_known():
+    from src.job_agent import calculate_confidence_score
+
+    known_fields = {
+        "professional_match": False,
+        "requirements_match": False,
+        "energy_match": False,
+        "accommodation_potential": False,
+        "commute": False,
+        "career_value": False,
+        "technology_communication": False,
+        "deadline_priority": False,
+    }
+
+    assert calculate_confidence_score(known_fields) == 0
+
+
+def test_find_job_by_url_returns_existing_job(tmp_path):
+    import sqlite3
+
+    from src.services.job_database import find_job_by_url
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT,
+            Applied INTEGER DEFAULT 0,
+            Status TEXT DEFAULT 'Vurderes'
+        )
+        """
+    )
+    db.execute(
+        """
+        INSERT INTO Jobs (
+            Position,
+            CompanyName,
+            JobURL
+        )
+        VALUES (?, ?, ?)
+        """,
+        (
+            "Systemforvalter IT",
+            "Lindum AS",
+            "job-105",
+        ),
+    )
+    db.commit()
+    db.close()
+
+    job = find_job_by_url(
+        db_path,
+        "job-105",
+    )
+
+    assert job is not None
+    assert job["Position"] == "Systemforvalter IT"
+    assert job["CompanyName"] == "Lindum AS"
+
+
+def test_find_job_by_url_returns_none_when_missing(tmp_path):
+    import sqlite3
+
+    from src.services.job_database import find_job_by_url
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    job = find_job_by_url(
+        db_path,
+        "missing-job",
+    )
+
+    assert job is None
+
+
+def test_find_job_by_company_and_position_returns_existing_job(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_database import find_job_by_company_and_position
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.execute(
+        """
+        INSERT INTO Jobs (
+            Position,
+            CompanyName,
+            JobURL
+        )
+        VALUES (?, ?, ?)
+        """,
+        (
+            "Systemforvalter IT",
+            "Lindum AS",
+            "job-105",
+        ),
+    )
+    db.commit()
+    db.close()
+
+    job = find_job_by_company_and_position(
+        db_path,
+        company_name="Lindum AS",
+        position="Systemforvalter IT",
+    )
+
+    assert job is not None
+    assert job["Position"] == "Systemforvalter IT"
+    assert job["CompanyName"] == "Lindum AS"
+
+
+def test_find_existing_job_matches_by_url_first(tmp_path):
+    import sqlite3
+
+    from src.services.job_database import find_existing_job
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.execute(
+        """
+        INSERT INTO Jobs (
+            Position,
+            CompanyName,
+            JobURL
+        )
+        VALUES (?, ?, ?)
+        """,
+        (
+            "Systemforvalter IT",
+            "Lindum AS",
+            "job-105",
+        ),
+    )
+    db.commit()
+    db.close()
+
+    result = find_existing_job(
+        db_path,
+        job_url="job-105",
+        company_name="Annet selskap",
+        position="Annen stilling",
+    )
+
+    assert result is not None
+    assert result["match_type"] == "url"
+    assert result["job"]["JobID"] == 1
+
+
+def test_find_existing_job_falls_back_to_company_and_position(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_database import find_existing_job
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.execute(
+        """
+        INSERT INTO Jobs (
+            Position,
+            CompanyName,
+            JobURL
+        )
+        VALUES (?, ?, ?)
+        """,
+        (
+            "Systemforvalter IT",
+            "Lindum AS",
+            "old-url",
+        ),
+    )
+    db.commit()
+    db.close()
+
+    result = find_existing_job(
+        db_path,
+        job_url="new-url",
+        company_name="Lindum AS",
+        position="Systemforvalter IT",
+    )
+
+    assert result is not None
+    assert result["match_type"] == "company_position"
+    assert result["job"]["JobID"] == 1
+
+
+def test_find_existing_job_returns_none_when_no_match(tmp_path):
+    import sqlite3
+
+    from src.services.job_database import find_existing_job
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    result = find_existing_job(
+        db_path,
+        job_url="new-job",
+        company_name="Nytt selskap",
+        position="Systemforvalter",
+    )
+
+    assert result is None
+
+
+def test_candidate_cv_path_uses_configured_path(
+    monkeypatch,
+):
+    from pathlib import Path
+
+    from src.job_agent import get_candidate_cv_path
+
+    monkeypatch.setenv(
+        "JOB_AGENT_CV_PATH",
+        r"C:\test\candidate_cv.docx",
+    )
+
+    cv_path = get_candidate_cv_path()
+
+    assert cv_path == Path(
+        r"C:\test\candidate_cv.docx"
+    )
+
+
+def test_candidate_cv_path_rejects_missing_configuration(
+    monkeypatch,
+):
+    import pytest
+
+    from src.job_agent import get_candidate_cv_path
+
+    monkeypatch.delenv(
+        "JOB_AGENT_CV_PATH",
+        raising=False,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="Candidate CV path is not configured",
+    ):
+        get_candidate_cv_path()
+
+
+def test_read_cv_text_reads_docx_content(tmp_path):
+    import zipfile
+
+    from src.services.candidate_profile import read_cv_text
+
+    cv_path = tmp_path / "candidate.docx"
+
+    document_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <w:document
+        xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+            <w:p>
+                <w:r>
+                    <w:t>Python og Power BI</w:t>
+                </w:r>
+            </w:p>
+            <w:p>
+                <w:r>
+                    <w:t>Erfaring med systemforvaltning</w:t>
+                </w:r>
+            </w:p>
+        </w:body>
+    </w:document>
+    """
+
+    with zipfile.ZipFile(cv_path, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            document_xml,
+        )
+
+    text = read_cv_text(cv_path)
+
+    assert "Python og Power BI" in text
+    assert "Erfaring med systemforvaltning" in text
+
+
+def test_find_skill_evidence_returns_documented_skill():
+    from src.services.candidate_profile import (
+        find_skill_evidence,
+    )
+
+    cv_text = (
+        "Data og BI: Power BI, DAX, Power Query, datamodellering og SQL.\n"
+        "Rapportering i Power BI for ledergruppen."
+    )
+
+    evidence = find_skill_evidence(
+        cv_text,
+        "Power BI",
+    )
+
+    assert evidence is not None
+    assert evidence["skill"] == "Power BI"
+    assert evidence["status"] == "documented"
+    assert evidence["evidence"] == [
+        "Data og BI: Power BI, DAX, Power Query, datamodellering og SQL.",
+        "Rapportering i Power BI for ledergruppen.",
+    ]
+
+
+def test_find_skill_evidence_returns_none_for_unknown_skill():
+    from src.services.candidate_profile import (
+        find_skill_evidence,
+    )
+
+    cv_text = (
+        "Data og BI: Power BI, DAX, Power Query, "
+        "datamodellering og SQL."
+    )
+
+    evidence = find_skill_evidence(
+        cv_text,
+        "Kubernetes",
+    )
+
+    assert evidence is None
+
+
+def test_build_candidate_profile_classifies_skills():
+    from src.services.candidate_profile import (
+        build_candidate_profile,
+    )
+
+    cv_text = (
+        "Kjernekompetanse\n"
+        "Data og BI: Power BI, DAX og SQL.\n"
+        "Utvikling: Python og Django.\n"
+    )
+
+    profile = build_candidate_profile(
+        cv_text,
+        skills=[
+            "Power BI",
+            "Python",
+            "Kubernetes",
+        ],
+    )
+
+    assert profile["skills"]["Power BI"]["status"] == "documented"
+    assert "Data og BI: Power BI, DAX og SQL." in (
+        profile["skills"]["Power BI"]["evidence"]
+    )
+
+    assert profile["skills"]["Python"]["status"] == "documented"
+    assert "Utvikling: Python og Django." in (
+        profile["skills"]["Python"]["evidence"]
+    )
+
+    assert profile["skills"]["Kubernetes"]["status"] == "unknown"
+    assert profile["skills"]["Kubernetes"]["evidence"] is None
+
+
+def test_find_skill_evidence_does_not_match_git_inside_github():
+    from src.services.candidate_profile import (
+        find_skill_evidence,
+    )
+
+    cv_text = (
+        "github.com/example\n"
+        "Databaser og verktoy: SQLite, Git, GitHub og testing."
+    )
+
+    evidence = find_skill_evidence(
+        cv_text,
+        "Git",
+    )
+
+    assert evidence is not None
+    assert evidence["status"] == "documented"
+    assert evidence["evidence"] == [
+        "Databaser og verktoy: SQLite, Git, GitHub og testing."
+    ]
+
+
+
+
+def test_find_skill_evidence_returns_multiple_matches():
+    from src.services.candidate_profile import (
+        find_skill_evidence,
+    )
+
+    cv_text = (
+        "Profil: Erfaring med Power BI og dataanalyse.\n"
+        "Data og BI: Power BI, DAX og Power Query.\n"
+        "Utvikling: Python og Django.\n"
+        "Prosjekt: Dashboard utviklet i Power BI."
+    )
+
+    evidence = find_skill_evidence(
+        cv_text,
+        "Power BI",
+    )
+
+    assert evidence is not None
+    assert evidence["status"] == "documented"
+    assert evidence["evidence"] == [
+        "Profil: Erfaring med Power BI og dataanalyse.",
+        "Data og BI: Power BI, DAX og Power Query.",
+        "Prosjekt: Dashboard utviklet i Power BI.",
+    ]
+
+
+def test_classify_skill_evidence_detects_project_evidence():
+    from src.services.candidate_profile import (
+        classify_skill_evidence,
+    )
+
+    evidence = (
+        "Prosjekt: Dashboard utviklet i Power BI."
+    )
+
+    evidence_type = classify_skill_evidence(
+        evidence,
+    )
+
+    assert evidence_type == "project"
+
+
+def test_classify_skill_evidence_detects_training_evidence():
+    from src.services.candidate_profile import (
+        classify_skill_evidence,
+    )
+
+    evidence = (
+        "Microsoft Learn-opplæring innen Azure, "
+        "Microsoft Entra ID og Microsoft 365."
+    )
+
+    evidence_type = classify_skill_evidence(
+        evidence,
+    )
+
+    assert evidence_type == "training"
+
+
+def test_classify_skill_evidence_detects_competence_evidence():
+    from src.services.candidate_profile import (
+        classify_skill_evidence,
+    )
+
+    evidence = (
+        "Data og BI: Power BI, DAX, "
+        "Power Query og SQL."
+    )
+
+    evidence_type = classify_skill_evidence(
+        evidence,
+    )
+
+    assert evidence_type == "competence"
+
+
+def test_build_candidate_profile_classifies_evidence_types():
+    from src.services.candidate_profile import (
+        build_candidate_profile,
+    )
+
+    cv_text = (
+        "Data og BI: Power BI, DAX og Power Query.\n"
+        "Prosjekt: Dashboard utviklet i Power BI."
+    )
+
+    profile = build_candidate_profile(
+        cv_text,
+        skills=[
+            "Power BI",
+        ],
+    )
+
+    power_bi = profile["skills"]["Power BI"]
+
+    assert power_bi["status"] == "documented"
+    assert power_bi["evidence_types"] == [
+        "competence",
+        "project",
+    ]
+
+
+def test_match_job_requirements_uses_candidate_profile():
+    from src.services.candidate_profile import (
+        match_job_requirements,
+    )
+
+    candidate_profile = {
+        "skills": {
+            "Power BI": {
+                "status": "documented",
+                "evidence": ["Data og BI: Power BI."],
+                "evidence_types": ["competence"],
+            },
+            "Python": {
+                "status": "documented",
+                "evidence": ["Utvikling: Python og Django."],
+                "evidence_types": ["mention"],
+            },
+            "Kubernetes": {
+                "status": "unknown",
+                "evidence": None,
+                "evidence_types": [],
+            },
+        },
+    }
+
+    requirements = [
+        "Power BI",
+        "Python",
+        "Kubernetes",
+    ]
+
+    result = match_job_requirements(
+        candidate_profile,
+        requirements,
+    )
+
+    assert result == {
+        "matched": [
+            "Power BI",
+            "Python",
+        ],
+        "unknown": [
+            "Kubernetes",
+        ],
+    }
+
+
+def test_calculate_professional_match_returns_full_score_when_all_matched():
+    from src.job_agent import calculate_professional_match
+
+    requirement_match = {
+        "matched": [
+            "Power BI",
+            "Python",
+            "SQL",
+        ],
+        "unknown": [],
+    }
+
+    score = calculate_professional_match(
+        requirement_match,
+    )
+
+    assert score == 30
+
+
+def test_professional_match_does_not_penalize_unknown_requirements():
+    from src.job_agent import calculate_professional_match
+
+    requirement_match = {
+        "matched": [
+            "Power BI",
+            "Python",
+        ],
+        "unknown": [
+            "Kubernetes",
+        ],
+    }
+
+    score = calculate_professional_match(
+        requirement_match,
+    )
+
+    assert score == 30
+
+
+def test_professional_match_returns_none_when_all_unknown():
+    from src.job_agent import calculate_professional_match
+
+    requirement_match = {
+        "matched": [],
+        "unknown": [
+            "Kubernetes",
+            "Terraform",
+            "Ansible",
+        ],
+    }
+
+    score = calculate_professional_match(
+        requirement_match,
+    )
+
+    assert score is None
+
+
+def test_professional_match_is_not_fully_known_with_unknown_requirements():
+    from src.job_agent import (
+        is_professional_match_known,
+    )
+
+    requirement_match = {
+        "matched": [
+            "Power BI",
+            "Python",
+        ],
+        "unknown": [
+            "Kubernetes",
+        ],
+    }
+
+    is_known = is_professional_match_known(
+        requirement_match,
+    )
+
+    assert is_known is False
+
+
+def test_professional_match_is_known_when_no_unknown_requirements():
+    from src.job_agent import (
+        is_professional_match_known,
+    )
+
+    requirement_match = {
+        "matched": [
+            "Power BI",
+            "Python",
+        ],
+        "unknown": [],
+    }
+
+    is_known = is_professional_match_known(
+        requirement_match,
+    )
+
+    assert is_known is True
+
+
+def test_confidence_excludes_unknown_professional_match_weight():
+    from src.job_agent import calculate_confidence_score
+
+    known_fields = {
+        "professional_match": False,
+        "requirements_match": True,
+        "energy_match": True,
+        "accommodation_potential": True,
+        "commute": True,
+        "career_value": True,
+        "technology_communication": True,
+        "deadline_priority": True,
+    }
+
+    confidence = calculate_confidence_score(
+        known_fields,
+    )
+
+    assert confidence == 70

@@ -1,0 +1,134 @@
+from __future__ import annotations
+
+
+def get_job_profile() -> dict:
+    return {
+        "preferred_roles": [
+            "systemforvalter",
+            "applikasjonsforvalter",
+            "power_bi",
+            "microsoft_365",
+            "azure",
+        ],
+        "preferred_locations": [
+            "Drammen",
+            "Asker",
+            "Oslo",
+        ],
+        "excluded_locations": [
+            "Østfold",
+        ],
+        "max_commute_minutes": 60,
+    }
+
+
+def should_reject_job(
+    job: dict,
+    today=None,
+) -> bool:
+    profile = get_job_profile()
+
+    position = str(job.get("position", "")).lower()
+    location = str(job.get("location", "")).lower()
+
+    if "senior" in position:
+        return True
+
+    excluded_locations = [
+        item.lower()
+        for item in profile["excluded_locations"]
+    ]
+
+    if location in excluded_locations:
+        return True
+
+    deadline = job.get("deadline")
+
+    if deadline is not None and today is not None:
+        if deadline < today:
+            return True
+
+    return False
+
+
+def get_job_score_weights() -> dict[str, int]:
+    return {
+        "professional_match": 30,
+        "requirements_match": 15,
+        "energy_match": 15,
+        "accommodation_potential": 10,
+        "commute": 10,
+        "career_value": 10,
+        "technology_communication": 5,
+        "deadline_priority": 5,
+    }
+
+
+def calculate_job_score(scores: dict[str, int]) -> int:
+    weights = get_job_score_weights()
+
+    for name, score in scores.items():
+        max_score = weights[name]
+
+        if score < 0:
+            raise ValueError(
+                f"{name} cannot be negative"
+            )
+
+        if score > max_score:
+            raise ValueError(
+                f"{name} cannot exceed {max_score}"
+            )
+
+    return sum(scores.values())
+
+
+def calculate_confidence_score(
+    known_fields: dict[str, bool],
+) -> int:
+    weights = get_job_score_weights()
+
+    known_weight = sum(
+        weights[name]
+        for name, is_known in known_fields.items()
+        if is_known
+    )
+
+    return known_weight
+
+
+
+
+def get_candidate_cv_path():
+    import os
+    from pathlib import Path
+
+    try:
+        cv_path = os.environ["JOB_AGENT_CV_PATH"]
+    except KeyError as exc:
+        raise ValueError(
+            "Candidate CV path is not configured"
+        ) from exc
+
+    return Path(cv_path)
+
+
+def calculate_professional_match(
+    requirement_match: dict,
+) -> int | None:
+    matched = requirement_match["matched"]
+    unknown = requirement_match["unknown"]
+
+    if matched:
+        return 30
+
+    if unknown:
+        return None
+
+    return None
+
+
+def is_professional_match_known(
+    requirement_match: dict,
+) -> bool:
+    return not bool(requirement_match["unknown"])
