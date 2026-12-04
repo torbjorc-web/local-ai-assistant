@@ -518,6 +518,43 @@ def test_candidate_cv_path_rejects_missing_configuration(
         get_candidate_cv_path()
 
 
+def test_job_database_path_uses_configured_path(
+    monkeypatch,
+    tmp_path,
+):
+    from src.job_agent import get_job_database_path
+
+    db_path = tmp_path / "jobs.db"
+
+    monkeypatch.setenv(
+        "JOB_AGENT_DB_PATH",
+        str(db_path),
+    )
+
+    result = get_job_database_path()
+
+    assert result == db_path
+
+
+def test_job_database_path_rejects_missing_configuration(
+    monkeypatch,
+):
+    import pytest
+
+    from src.job_agent import get_job_database_path
+
+    monkeypatch.delenv(
+        "JOB_AGENT_DB_PATH",
+        raising=False,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="Job database path is not configured",
+    ):
+        get_job_database_path()
+
+
 def test_read_cv_text_reads_docx_content(tmp_path):
     import zipfile
 
@@ -1700,3 +1737,152 @@ def test_evaluate_job_ad_recommends_search_from_job_score(
 
     assert result["job_score"] == 93
     assert result["recommendation"] == "SØK"
+
+
+def test_create_job_evaluate_tool_is_read_only(
+    monkeypatch,
+    tmp_path,
+):
+    import src.tools.job_agent_tool as job_tool_module
+
+    observed = {}
+
+    def fake_evaluate_job_ad(
+        job_ad,
+        db_path,
+        candidate_profile=None,
+        known_fields=None,
+        scores=None,
+    ):
+        observed["job_ad"] = job_ad
+        observed["db_path"] = db_path
+        observed["candidate_profile"] = candidate_profile
+
+        return {
+            "duplicate": False,
+            "job_score": 93,
+            "confidence_score": 100,
+            "recommendation": "SØK",
+        }
+
+    monkeypatch.setattr(
+        job_tool_module,
+        "evaluate_job_ad",
+        fake_evaluate_job_ad,
+    )
+
+    tool = job_tool_module.create_job_evaluate_tool(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    assert tool.name == "job_evaluate"
+    assert tool.read_only is True
+    assert tool.controlled_execution is False
+
+
+@pytest.mark.anyio
+async def test_job_evaluate_tool_executes_through_registry(
+    monkeypatch,
+    tmp_path,
+):
+    import src.tools.job_agent_tool as job_tool_module
+    from src.tools.registry import ToolRegistry
+
+    observed = {}
+
+    def fake_evaluate_job_ad(
+        job_ad,
+        db_path,
+        candidate_profile=None,
+        known_fields=None,
+        scores=None,
+    ):
+        observed["job_ad"] = job_ad
+        observed["db_path"] = db_path
+        observed["candidate_profile"] = candidate_profile
+
+        return {
+            "duplicate": False,
+            "job_score": 93,
+            "confidence_score": 100,
+            "recommendation": "SØK",
+        }
+
+    monkeypatch.setattr(
+        job_tool_module,
+        "evaluate_job_ad",
+        fake_evaluate_job_ad,
+    )
+
+    db_path = tmp_path / "jobs.db"
+
+    tool = job_tool_module.create_job_evaluate_tool(
+        db_path=db_path,
+    )
+
+    registry = ToolRegistry()
+    registry.register(tool)
+
+    job_ad = {
+        "position": "Dataanalytiker",
+        "company": "Eksempel AS",
+        "url": "https://example.com/jobs/123",
+        "requirements": [
+            {
+                "skill": "Power BI",
+                "required": True,
+            }
+        ],
+    }
+
+    candidate_profile = {
+        "skills": {
+            "Power BI": {
+                "status": "documented",
+                "evidence": [
+                    "Data og BI: Power BI, DAX og Power Query."
+                ],
+                "evidence_types": [
+                    "competence"
+                ],
+            }
+        }
+    }
+
+    result = await registry.execute(
+        "job_evaluate",
+        {
+            "job_ad": job_ad,
+            "candidate_profile": candidate_profile,
+        },
+    )
+
+    assert observed["job_ad"] == job_ad
+    assert observed["db_path"] == db_path
+    assert observed["candidate_profile"] == candidate_profile
+
+    assert result == {
+        "duplicate": False,
+        "job_score": 93,
+        "confidence_score": 100,
+        "recommendation": "SØK",
+    }
+
+
+def test_job_agent_registry_is_isolated_from_project_tools(
+    tmp_path,
+):
+    from src.tools import create_job_agent_tool_registry
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    assert "job_evaluate" in registry.names()
+
+    assert "project_read_file" not in registry.names()
+    assert "project_list_files" not in registry.names()
+    assert "project_search_code" not in registry.names()
+    assert "project_git_status" not in registry.names()
+    assert "project_git_diff" not in registry.names()
+    assert "project_run_tests" not in registry.names()

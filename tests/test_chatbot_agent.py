@@ -681,3 +681,379 @@ async def test_timeplan_agent_uses_timeplan_agent_loop():
     assert result.content == "Timeplan"
     assert observed["timeplan"] == 1
     assert observed["default"] == 0
+
+
+def test_job_agent_has_dedicated_agent_instruction():
+    from src.chatbot import PROJECT_AGENT_INSTRUCTIONS
+
+    assert "job-agent" in PROJECT_AGENT_INSTRUCTIONS
+
+    instruction = PROJECT_AGENT_INSTRUCTIONS["job-agent"]
+
+    assert "jobb" in instruction.lower()
+    assert "cv" in instruction.lower()
+    assert "jobs.db" in instruction.lower()
+
+
+def test_job_agent_does_not_use_project_root(
+    monkeypatch,
+):
+    import src.chatbot as chatbot_module
+    from src.chatbot import Chatbot
+
+    requested_project_agents = []
+
+    class FakeAgentLoop:
+        def __init__(self, **kwargs):
+            pass
+
+    def fake_get_project_agent_root(agent_id):
+        requested_project_agents.append(agent_id)
+
+        if agent_id == "timeplan":
+            return "C:/projects/timeplan"
+
+        if agent_id == "lokal-booking-drammen":
+            return "C:/projects/lokal-booking-drammen"
+
+        raise AssertionError(
+            f"Unexpected project agent: {agent_id}"
+        )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "AgentLoop",
+        FakeAgentLoop,
+    )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "get_project_agent_root",
+        fake_get_project_agent_root,
+    )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "get_job_database_path",
+        lambda: "C:/data/jobs.db",
+    )
+
+    for dependency in (
+        "Memory",
+        "EmbeddingService",
+        "DocumentRAG",
+        "WebSearchService",
+        "SearchQueryBuilder",
+        "WebResultRanker",
+        "TemporalConsistencyPass",
+    ):
+        monkeypatch.setattr(
+            chatbot_module,
+            dependency,
+            lambda: object(),
+        )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "create_default_tool_registry",
+        lambda **kwargs: object(),
+    )
+
+    chatbot = Chatbot()
+
+    assert requested_project_agents == [
+        "timeplan",
+        "lokal-booking-drammen",
+    ]
+
+    assert "job-agent" not in chatbot.project_agent_loops
+
+
+@pytest.mark.anyio
+async def test_agent_chat_routes_job_agent_without_project_loop():
+    from src.agent_loop import AgentLoopResult
+    from src.chatbot import (
+        Chatbot,
+        PROJECT_AGENT_INSTRUCTIONS,
+    )
+
+    observed = {}
+
+    class FakeAgentLoop:
+        async def run(self, messages):
+            observed["messages"] = messages
+
+            return AgentLoopResult(
+                content="JobAgent response",
+                messages=messages,
+                tool_executions=[],
+                rounds=1,
+            )
+
+    chatbot = object.__new__(Chatbot)
+
+    chatbot.agent_loop = FakeAgentLoop()
+    chatbot.project_agent_loops = {}
+
+    chatbot._begin_chat_turn = (
+        lambda user_input, *, agent_id=None: [
+            {
+                "role": "user",
+                "content": user_input,
+            }
+        ]
+    )
+
+    chatbot._apply_temporal_consistency = (
+        lambda content: content
+    )
+
+    chatbot._save_assistant_message = (
+        lambda content: None
+    )
+
+    result = await chatbot.agent_chat(
+        "Finn relevante jobber",
+        agent_id="job-agent",
+    )
+
+    assert result.content == "JobAgent response"
+
+    assert observed["messages"][1] == {
+        "role": "system",
+        "content": PROJECT_AGENT_INSTRUCTIONS[
+            "job-agent"
+        ],
+    }
+
+    assert "job-agent" not in chatbot.project_agent_loops
+
+
+def test_chatbot_creates_separate_job_agent_loop(
+    monkeypatch,
+    tmp_path,
+):
+    import src.chatbot as chatbot_module
+    from src.chatbot import Chatbot
+
+    created_registries = []
+    created_loops = []
+
+    db_path = tmp_path / "jobs.db"
+
+    class FakeAgentLoop:
+        def __init__(self, **kwargs):
+            created_loops.append(kwargs)
+
+    def fake_create_job_agent_tool_registry(
+        *,
+        db_path,
+    ):
+        registry = object()
+
+        created_registries.append(
+            {
+                "db_path": db_path,
+                "registry": registry,
+            }
+        )
+
+        return registry
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "AgentLoop",
+        FakeAgentLoop,
+    )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "get_job_database_path",
+        lambda: db_path,
+        raising=False,
+    )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "create_job_agent_tool_registry",
+        fake_create_job_agent_tool_registry,
+        raising=False,
+    )
+
+    for dependency in (
+        "Memory",
+        "EmbeddingService",
+        "DocumentRAG",
+        "WebSearchService",
+        "SearchQueryBuilder",
+        "WebResultRanker",
+        "TemporalConsistencyPass",
+    ):
+        monkeypatch.setattr(
+            chatbot_module,
+            dependency,
+            lambda: object(),
+        )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "create_default_tool_registry",
+        lambda **kwargs: object(),
+    )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "get_project_agent_root",
+        lambda agent_id: tmp_path / agent_id,
+    )
+
+    chatbot = Chatbot()
+
+    assert len(created_registries) == 1
+    assert created_registries[0]["db_path"] == db_path
+
+    assert hasattr(
+        chatbot,
+        "job_agent_loop",
+    )
+
+    job_registry = created_registries[0]["registry"]
+
+    assert any(
+        loop["registry"] is job_registry
+        for loop in created_loops
+    )
+
+    assert "job-agent" not in chatbot.project_agent_loops
+
+
+def test_chatbot_starts_without_job_agent_configuration(
+    monkeypatch,
+    tmp_path,
+):
+    import src.chatbot as chatbot_module
+    from src.chatbot import Chatbot
+
+    class FakeAgentLoop:
+        def __init__(self, **kwargs):
+            pass
+
+    monkeypatch.delenv(
+        "JOB_AGENT_DB_PATH",
+        raising=False,
+    )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "AgentLoop",
+        FakeAgentLoop,
+    )
+
+    for dependency in (
+        "Memory",
+        "EmbeddingService",
+        "DocumentRAG",
+        "WebSearchService",
+        "SearchQueryBuilder",
+        "WebResultRanker",
+        "TemporalConsistencyPass",
+    ):
+        monkeypatch.setattr(
+            chatbot_module,
+            dependency,
+            lambda: object(),
+        )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "create_default_tool_registry",
+        lambda **kwargs: object(),
+    )
+
+    monkeypatch.setattr(
+        chatbot_module,
+        "get_project_agent_root",
+        lambda agent_id: tmp_path / agent_id,
+    )
+
+    chatbot = Chatbot()
+
+    assert chatbot.agent_loop is not None
+    assert chatbot.job_agent_loop is None
+
+    assert set(chatbot.project_agent_loops) == {
+        "timeplan",
+        "lokal-booking-drammen",
+    }
+
+
+@pytest.mark.anyio
+async def test_job_agent_uses_dedicated_job_agent_loop():
+    from src.agent_loop import AgentLoopResult
+    from src.chatbot import Chatbot
+
+    calls = []
+
+    class FakeLoop:
+        def __init__(self, name):
+            self.name = name
+
+        async def run(self, messages):
+            calls.append(self.name)
+
+            return AgentLoopResult(
+                content=f"{self.name} response",
+                messages=messages,
+                tool_executions=[],
+                rounds=1,
+            )
+
+    chatbot = object.__new__(Chatbot)
+
+    chatbot.agent_loop = FakeLoop("default")
+    chatbot.job_agent_loop = FakeLoop("job-agent")
+
+    chatbot.project_agent_loops = {
+        "timeplan": FakeLoop("timeplan"),
+        "lokal-booking-drammen": FakeLoop(
+            "lokal-booking-drammen"
+        ),
+    }
+
+    chatbot._begin_chat_turn = (
+        lambda user_input, *, agent_id=None: [
+            {
+                "role": "user",
+                "content": user_input,
+            }
+        ]
+    )
+
+    chatbot._apply_temporal_consistency = (
+        lambda content: content
+    )
+
+    chatbot._save_assistant_message = (
+        lambda content: None
+    )
+
+    result = await chatbot.agent_chat(
+        "Finn relevante jobber",
+        agent_id="job-agent",
+    )
+
+    assert result.content == "job-agent response"
+    assert calls == ["job-agent"]
+
+
+def test_agent_selector_includes_job_agent():
+    from pathlib import Path
+
+    html = Path("web/index.html").read_text(
+        encoding="utf-8"
+    )
+
+    assert 'value="timeplan"' in html
+    assert 'value="lokal-booking-drammen"' in html
+    assert 'value="job-agent"' in html
+    assert ">JobAgent<" in html

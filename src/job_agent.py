@@ -109,6 +109,20 @@ def calculate_confidence_score(
 
 
 
+def get_job_database_path():
+    import os
+    from pathlib import Path
+
+    try:
+        db_path = os.environ["JOB_AGENT_DB_PATH"]
+    except KeyError as exc:
+        raise ValueError(
+            "Job database path is not configured"
+        ) from exc
+
+    return Path(db_path)
+
+
 def get_candidate_cv_path():
     import os
     from pathlib import Path
