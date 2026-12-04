@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 import ollama
 
+from src.job_agent import get_job_database_path
 from src.agent_loop import AgentLoop, AgentLoopResult
 from src.config import (
     AGENT_MODEL,
@@ -26,7 +27,10 @@ from src.web_result_ranker import WebResultRanker
 from src.temporal_consistency import (
     TemporalConsistencyPass,
 )
-from src.tools import create_default_tool_registry
+from src.tools import (
+    create_default_tool_registry,
+    create_job_agent_tool_registry,
+)
 
 
 PROJECT_AGENT_INSTRUCTIONS = {
@@ -49,6 +53,14 @@ PROJECT_AGENT_INSTRUCTIONS = {
         "Du er prosjektagent for Lokal-Booking-Drammen. "
         "Du skal hjelpe med utvikling og videreutvikling av "
         "Lokal-Booking-Drammen."
+    ),
+    "job-agent": (
+        "Du er JobAgent. "
+        "Du skal hjelpe med å finne, analysere og vurdere jobbannonser. "
+        "Vurderinger skal bygge på kandidatens CV, jobs.db og "
+        "dokumentert informasjon. "
+        "Ukjent informasjon skal ikke behandles som manglende kompetanse. "
+        "Du skal ikke endre CV, jobs.db eller sende jobbsøknader."
     ),
 }
 
@@ -74,6 +86,20 @@ class Chatbot:
             ),
             chat_model=ollama,
         )
+        self.job_agent_loop = None
+
+        try:
+            job_database_path = get_job_database_path()
+        except ValueError:
+            pass
+        else:
+            self.job_agent_loop = AgentLoop(
+                model=AGENT_MODEL,
+                registry=create_job_agent_tool_registry(
+                    db_path=job_database_path,
+                ),
+                chat_model=ollama,
+            )
         self.project_agent_loops = {}
 
         for agent_id in (
@@ -612,7 +638,17 @@ class Chatbot:
 
         agent_loop = self.agent_loop
 
-        if agent_id is not None:
+        if agent_id == "job-agent":
+            job_agent_loop = getattr(
+                self,
+                "job_agent_loop",
+                None,
+            )
+
+            if job_agent_loop is not None:
+                agent_loop = job_agent_loop
+
+        elif agent_id is not None:
             agent_loop = getattr(
                 self,
                 "project_agent_loops",

@@ -34,6 +34,8 @@ services:
       PROJECT_ROOT: /app
       TIMEPLAN_PROJECT_ROOT: /projects/timeplan
       LOKAL_BOOKING_DRAMMEN_PROJECT_ROOT: /projects/lokal-booking-drammen
+      JOB_AGENT_DB_PATH: /job-agent/jobs.db
+      JOB_AGENT_CV_PATH: /job-agent/candidate.docx
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-embeddinggemma}
       SEARXNG_URL: http://searxng:8080
       TESSERACT_COMMAND: /usr/bin/tesseract
@@ -47,6 +49,8 @@ services:
       - ./data:/app/data
       - ../timeplan:/projects/timeplan:ro
       - ../lokal-booking-drammen:/projects/lokal-booking-drammen:ro
+      - C:/Users/torbj/jobs.db:/job-agent/jobs.db:ro
+      - "C:/Users/torbj/OneDrive/Torbjorn_Carlsen_CV ny.docx:/job-agent/candidate.docx:ro"
       - timeplan_frontend_node_modules:/projects/timeplan/node_modules
       - timeplan_backend_node_modules:/projects/timeplan/server/node_modules
     restart: unless-stopped

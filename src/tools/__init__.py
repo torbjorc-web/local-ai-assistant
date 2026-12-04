@@ -1,5 +1,9 @@
 from pathlib import Path
 
+from src.tools.job_agent_tool import (
+    JOB_EVALUATE_TOOL_NAME,
+    create_job_evaluate_tool,
+)
 from src.tools.ego_browser_tool import (
     EGO_READ_PAGE_TOOL_NAME,
     ego_read_page,
@@ -75,8 +79,23 @@ def create_default_tool_registry(
     return registry
 
 
+def create_job_agent_tool_registry(
+    db_path: Path,
+) -> ToolRegistry:
+    registry = ToolRegistry()
+
+    registry.register(
+        create_job_evaluate_tool(
+            db_path=db_path,
+        )
+    )
+
+    return registry
+
+
 __all__ = [
     "EGO_READ_PAGE_TOOL_NAME",
+    "JOB_EVALUATE_TOOL_NAME",
     "PROJECT_GIT_DIFF_TOOL_NAME",
     "PROJECT_GIT_STATUS_TOOL_NAME",
     "PROJECT_LIST_FILES_TOOL_NAME",
@@ -91,6 +110,8 @@ __all__ = [
     "ToolRegistry",
     "ToolRegistryError",
     "create_default_tool_registry",
+    "create_job_agent_tool_registry",
+    "create_job_evaluate_tool",
     "create_project_git_diff_tool",
     "create_project_git_status_tool",
     "create_project_list_files_tool",
