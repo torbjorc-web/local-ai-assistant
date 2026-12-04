@@ -923,3 +923,184 @@ def test_confidence_excludes_unknown_professional_match_weight():
     )
 
     assert confidence == 70
+
+
+def test_structure_job_ad_extracts_basic_requirements():
+    from src.services.job_advertisement import structure_job_advertisement
+
+    advertisement = """
+    Stilling: Systemforvalter IT
+    Arbeidsgiver: Eksempel AS
+    Sted: Drammen
+    Søknadsfrist: 2026-12-10
+
+    Kvalifikasjoner:
+    - Minimum 3 års erfaring med Microsoft Azure
+    - Erfaring med Microsoft 365
+    - God muntlig og skriftlig norsk
+
+    Det er ønskelig med erfaring innen automatisering.
+    """
+
+    result = structure_job_advertisement(advertisement)
+
+    assert result["position"] == "Systemforvalter IT"
+    assert result["company"] == "Eksempel AS"
+    assert result["location"] == "Drammen"
+    assert result["deadline"] == "2026-12-10"
+
+    assert result["required"] == [
+        "Minimum 3 års erfaring med Microsoft Azure",
+        "Erfaring med Microsoft 365",
+        "God muntlig og skriftlig norsk",
+    ]
+
+    assert result["preferred"] == [
+        "erfaring innen automatisering",
+    ]
+
+
+def test_structure_job_ad_extracts_required_years_of_experience():
+    from src.services.job_advertisement import structure_job_advertisement
+
+    advertisement = """
+    Stilling: Systemforvalter IT
+    Arbeidsgiver: Eksempel AS
+
+    Kvalifikasjoner:
+    - Minimum 3 års erfaring med Microsoft Azure
+    """
+
+    result = structure_job_advertisement(advertisement)
+
+    assert result["requirements"] == [
+        {
+            "skill": "Microsoft Azure",
+            "minimum_years": 3,
+            "required": True,
+        }
+    ]
+
+
+def test_structure_job_ad_extracts_required_experience_range():
+    from src.services.job_advertisement import structure_job_advertisement
+
+    advertisement = """
+    Stilling: Systemforvalter IT
+    Arbeidsgiver: Eksempel AS
+
+    Kvalifikasjoner:
+    - Minimum 3-5 års erfaring med Microsoft Azure
+    """
+
+    result = structure_job_advertisement(advertisement)
+
+    assert result["requirements"] == [
+        {
+            "skill": "Microsoft Azure",
+            "minimum_years": 3,
+            "maximum_years": 5,
+            "required": True,
+        }
+    ]
+
+
+def test_match_requirement_does_not_treat_documented_skill_as_years_experience():
+    from src.services.candidate_profile import build_candidate_profile
+    from src.services.job_matching import match_requirement
+
+    cv_text = """
+    Microsoft og sky:
+    Microsoft Learn-opplæring innen Azure, Microsoft Entra ID
+    og Microsoft 365.
+    """
+
+    candidate_profile = build_candidate_profile(
+        cv_text,
+        skills=["Microsoft Azure"],
+    )
+
+    requirement = {
+        "skill": "Microsoft Azure",
+        "minimum_years": 3,
+        "required": True,
+    }
+
+    result = match_requirement(
+        requirement,
+        candidate_profile,
+    )
+
+    assert result["skill"] == "Microsoft Azure"
+    assert result["status"] == "unknown"
+    assert result["required"] is True
+
+
+def test_match_requirement_matches_documented_skill_without_years_requirement():
+    from src.services.candidate_profile import build_candidate_profile
+    from src.services.job_matching import match_requirement
+
+    cv_text = """
+    Data og BI:
+    Power BI, DAX, Power Query, datamodellering og SQL.
+    """
+
+    candidate_profile = build_candidate_profile(
+        cv_text,
+        skills=["Power BI"],
+    )
+
+    requirement = {
+        "skill": "Power BI",
+        "required": True,
+    }
+
+    result = match_requirement(
+        requirement,
+        candidate_profile,
+    )
+
+    assert result["skill"] == "Power BI"
+    assert result["status"] == "matched"
+    assert result["required"] is True
+
+
+def test_job_ad_requirement_chain_matches_against_candidate_profile():
+    from src.services.candidate_profile import build_candidate_profile
+    from src.services.job_advertisement import structure_job_advertisement
+    from src.services.job_matching import match_job_ad_requirements
+
+    advertisement = """
+    Stilling: Systemforvalter IT
+    Arbeidsgiver: Eksempel AS
+    Sted: Drammen
+
+    Kvalifikasjoner:
+    - Minimum 3 års erfaring med Microsoft Azure
+    """
+
+    cv_text = """
+    Microsoft og sky:
+    Microsoft Learn-opplæring innen Azure, Microsoft Entra ID
+    og Microsoft 365.
+    """
+
+    job_ad = structure_job_advertisement(advertisement)
+
+    candidate_profile = build_candidate_profile(
+        cv_text,
+        skills=["Microsoft Azure"],
+    )
+
+    result = match_job_ad_requirements(
+        job_ad,
+        candidate_profile,
+    )
+
+    assert result == [
+        {
+            "skill": "Microsoft Azure",
+            "status": "unknown",
+            "required": True,
+        }
+    ]
