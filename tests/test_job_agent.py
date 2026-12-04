@@ -1104,3 +1104,599 @@ def test_job_ad_requirement_chain_matches_against_candidate_profile():
             "required": True,
         }
     ]
+
+
+def test_summarize_structured_requirement_matches_for_professional_score():
+    from src.services.job_matching import (
+        summarize_requirement_matches,
+    )
+
+    matches = [
+        {
+            "skill": "Power BI",
+            "status": "matched",
+            "required": True,
+        },
+        {
+            "skill": "Microsoft Azure",
+            "status": "unknown",
+            "required": True,
+        },
+    ]
+
+    result = summarize_requirement_matches(matches)
+
+    assert result == {
+        "matched": ["Power BI"],
+        "unknown": ["Microsoft Azure"],
+    }
+
+
+def test_structured_job_ad_uses_existing_professional_match_score():
+    from src.job_agent import (
+        calculate_professional_match,
+        is_professional_match_known,
+    )
+    from src.services.candidate_profile import build_candidate_profile
+    from src.services.job_advertisement import structure_job_advertisement
+    from src.services.job_matching import (
+        match_job_ad_requirements,
+        summarize_requirement_matches,
+    )
+
+    advertisement = """
+    Stilling: Dataanalytiker
+    Arbeidsgiver: Eksempel AS
+
+    Kvalifikasjoner:
+    - Minimum 3 års erfaring med Microsoft Azure
+    """
+
+    cv_text = """
+    Microsoft og sky:
+    Microsoft Learn-opplæring innen Azure og Microsoft 365.
+    """
+
+    job_ad = structure_job_advertisement(advertisement)
+
+    candidate_profile = build_candidate_profile(
+        cv_text,
+        skills=["Microsoft Azure"],
+    )
+
+    matches = match_job_ad_requirements(
+        job_ad,
+        candidate_profile,
+    )
+
+    requirement_match = summarize_requirement_matches(matches)
+
+    score = calculate_professional_match(requirement_match)
+    is_known = is_professional_match_known(requirement_match)
+
+    assert score is None
+    assert is_known is False
+
+
+def test_evaluate_job_ad_detects_existing_job_in_database(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.execute(
+        """
+        INSERT INTO Jobs (
+            Position,
+            CompanyName,
+            JobURL
+        )
+        VALUES (?, ?, ?)
+        """,
+        (
+            "Systemforvalter IT",
+            "Eksempel AS",
+            "https://example.com/jobs/123",
+        ),
+    )
+    db.commit()
+    db.close()
+
+    job_ad = {
+        "position": "Systemforvalter IT",
+        "company": "Eksempel AS",
+        "url": "https://example.com/jobs/123",
+        "requirements": [],
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+    )
+
+    assert result["duplicate"] is True
+    assert result["existing_job"]["match_type"] == "url"
+    assert result["existing_job"]["job"]["Position"] == "Systemforvalter IT"
+    assert result["existing_job"]["job"]["CompanyName"] == "Eksempel AS"
+
+
+def test_evaluate_job_ad_marks_new_job_as_not_duplicate(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    job_ad = {
+        "position": "Dataanalytiker",
+        "company": "Eksempel AS",
+        "url": "https://example.com/jobs/456",
+        "requirements": [],
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+    )
+
+    assert result["duplicate"] is False
+    assert result["existing_job"] is None
+    assert result["continue_evaluation"] is True
+
+
+def test_evaluate_new_job_ad_matches_candidate_profile(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    job_ad = {
+        "position": "Dataanalytiker",
+        "company": "Eksempel AS",
+        "url": "https://example.com/jobs/789",
+        "requirements": [
+            {
+                "skill": "Power BI",
+                "required": True,
+            }
+        ],
+    }
+
+    candidate_profile = {
+        "skills": {
+            "Power BI": {
+                "status": "documented",
+                "evidence": [
+                    "Data og BI: Power BI, DAX og Power Query."
+                ],
+                "evidence_types": [
+                    "competence"
+                ],
+            }
+        }
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+        candidate_profile=candidate_profile,
+    )
+
+    assert result["duplicate"] is False
+    assert result["continue_evaluation"] is True
+    assert result["requirement_matches"] == [
+        {
+            "skill": "Power BI",
+            "status": "matched",
+            "required": True,
+        }
+    ]
+
+
+def test_evaluate_new_job_ad_calculates_professional_match(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    job_ad = {
+        "position": "Dataanalytiker",
+        "company": "Eksempel AS",
+        "url": "https://example.com/jobs/999",
+        "requirements": [
+            {
+                "skill": "Power BI",
+                "required": True,
+            }
+        ],
+    }
+
+    candidate_profile = {
+        "skills": {
+            "Power BI": {
+                "status": "documented",
+                "evidence": [
+                    "Data og BI: Power BI, DAX og Power Query."
+                ],
+                "evidence_types": [
+                    "competence"
+                ],
+            }
+        }
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+        candidate_profile=candidate_profile,
+    )
+
+    assert result["professional_match"] == 30
+    assert result["professional_match_known"] is True
+
+
+def test_evaluate_new_job_ad_keeps_experience_requirement_unknown(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    job_ad = {
+        "position": "Systemforvalter IT",
+        "company": "Eksempel AS",
+        "url": "https://example.com/jobs/azure",
+        "requirements": [
+            {
+                "skill": "Microsoft Azure",
+                "minimum_years": 3,
+                "required": True,
+            }
+        ],
+    }
+
+    candidate_profile = {
+        "skills": {
+            "Microsoft Azure": {
+                "status": "documented",
+                "evidence": [
+                    "Microsoft Learn-opplæring innen Azure."
+                ],
+                "evidence_types": [
+                    "training"
+                ],
+            }
+        }
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+        candidate_profile=candidate_profile,
+    )
+
+    assert result["duplicate"] is False
+    assert result["continue_evaluation"] is True
+
+    assert result["requirement_matches"] == [
+        {
+            "skill": "Microsoft Azure",
+            "status": "unknown",
+            "required": True,
+        }
+    ]
+
+    assert result["professional_match"] is None
+    assert result["professional_match_known"] is False
+
+
+def test_evaluate_job_ad_confidence_excludes_unknown_professional_match(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    job_ad = {
+        "position": "Systemforvalter IT",
+        "company": "Eksempel AS",
+        "url": "https://example.com/jobs/confidence",
+        "requirements": [
+            {
+                "skill": "Microsoft Azure",
+                "minimum_years": 3,
+                "required": True,
+            }
+        ],
+    }
+
+    candidate_profile = {
+        "skills": {
+            "Microsoft Azure": {
+                "status": "documented",
+                "evidence": [
+                    "Microsoft Learn-opplæring innen Azure."
+                ],
+                "evidence_types": [
+                    "training"
+                ],
+            }
+        }
+    }
+
+    known_fields = {
+        "requirements_match": True,
+        "energy_match": True,
+        "accommodation_potential": True,
+        "commute": True,
+        "career_value": True,
+        "technology_communication": True,
+        "deadline_priority": True,
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+        candidate_profile=candidate_profile,
+        known_fields=known_fields,
+    )
+
+    assert result["professional_match"] is None
+    assert result["professional_match_known"] is False
+    assert result["confidence_score"] == 70
+
+
+def test_evaluate_new_job_ad_calculates_job_score(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    job_ad = {
+        "position": "Dataanalytiker",
+        "company": "Eksempel AS",
+        "url": "https://example.com/jobs/score",
+        "requirements": [
+            {
+                "skill": "Power BI",
+                "required": True,
+            }
+        ],
+    }
+
+    candidate_profile = {
+        "skills": {
+            "Power BI": {
+                "status": "documented",
+                "evidence": [
+                    "Data og BI: Power BI, DAX og Power Query."
+                ],
+                "evidence_types": [
+                    "competence"
+                ],
+            }
+        }
+    }
+
+    scores = {
+        "requirements_match": 15,
+        "energy_match": 12,
+        "accommodation_potential": 8,
+        "commute": 10,
+        "career_value": 8,
+        "technology_communication": 5,
+        "deadline_priority": 5,
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+        candidate_profile=candidate_profile,
+        scores=scores,
+    )
+
+    assert result["professional_match"] == 30
+    assert result["job_score"] == 93
+
+
+@pytest.mark.parametrize(
+    ("job_score", "expected_recommendation"),
+    [
+        (80, "SØK"),
+        (79, "VURDER"),
+        (60, "VURDER"),
+        (59, "STYR UNNA"),
+    ],
+)
+def test_recommend_job_from_score(
+    job_score,
+    expected_recommendation,
+):
+    from src.job_agent import recommend_job
+
+    result = recommend_job(job_score)
+
+    assert result == expected_recommendation
+
+
+def test_evaluate_job_ad_recommends_search_from_job_score(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    job_ad = {
+        "position": "Dataanalytiker",
+        "company": "Eksempel AS",
+        "url": "https://example.com/jobs/recommend",
+        "requirements": [
+            {
+                "skill": "Power BI",
+                "required": True,
+            }
+        ],
+    }
+
+    candidate_profile = {
+        "skills": {
+            "Power BI": {
+                "status": "documented",
+                "evidence": [
+                    "Data og BI: Power BI, DAX og Power Query."
+                ],
+                "evidence_types": [
+                    "competence"
+                ],
+            }
+        }
+    }
+
+    scores = {
+        "requirements_match": 15,
+        "energy_match": 12,
+        "accommodation_potential": 8,
+        "commute": 10,
+        "career_value": 8,
+        "technology_communication": 5,
+        "deadline_priority": 5,
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+        candidate_profile=candidate_profile,
+        scores=scores,
+    )
+
+    assert result["job_score"] == 93
+    assert result["recommendation"] == "SØK"

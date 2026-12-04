@@ -1,0 +1,91 @@
+from src.job_agent import (
+    calculate_confidence_score,
+    calculate_job_score,
+    calculate_professional_match,
+    is_professional_match_known,
+    recommend_job,
+)
+from src.services.job_database import find_existing_job
+from src.services.job_matching import (
+    match_job_ad_requirements,
+    summarize_requirement_matches,
+)
+
+
+def evaluate_job_ad(
+    job_ad: dict,
+    db_path,
+    candidate_profile: dict | None = None,
+    known_fields: dict[str, bool] | None = None,
+    scores: dict[str, int] | None = None,
+) -> dict:
+    existing_job = find_existing_job(
+        db_path,
+        job_url=job_ad.get("url"),
+        company_name=job_ad["company"],
+        position=job_ad["position"],
+    )
+
+    continue_evaluation = existing_job is None
+
+    result = {
+        "duplicate": existing_job is not None,
+        "existing_job": existing_job,
+        "continue_evaluation": continue_evaluation,
+    }
+
+    if (
+        continue_evaluation
+        and candidate_profile is not None
+    ):
+        requirement_matches = match_job_ad_requirements(
+            job_ad,
+            candidate_profile,
+        )
+
+        requirement_match = summarize_requirement_matches(
+            requirement_matches
+        )
+
+        result["requirement_matches"] = requirement_matches
+        result["professional_match"] = (
+            calculate_professional_match(
+                requirement_match
+            )
+        )
+
+        if scores is not None:
+            job_scores = dict(scores)
+
+            if result["professional_match"] is not None:
+                job_scores["professional_match"] = (
+                    result["professional_match"]
+                )
+
+                result["job_score"] = calculate_job_score(
+                    job_scores
+                )
+                result["recommendation"] = recommend_job(
+                    result["job_score"]
+                )
+
+        result["professional_match_known"] = (
+            is_professional_match_known(
+                requirement_match
+            )
+        )
+
+        if known_fields is not None:
+            confidence_fields = dict(known_fields)
+
+            confidence_fields["professional_match"] = (
+                result["professional_match_known"]
+            )
+
+            result["confidence_score"] = (
+                calculate_confidence_score(
+                    confidence_fields
+                )
+            )
+
+    return result

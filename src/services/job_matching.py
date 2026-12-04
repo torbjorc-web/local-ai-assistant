@@ -27,3 +27,20 @@ def match_job_ad_requirements(
         match_requirement(requirement, candidate_profile)
         for requirement in job_ad.get("requirements", [])
     ]
+
+
+def summarize_requirement_matches(
+    matches: list[dict],
+) -> dict:
+    return {
+        "matched": [
+            match["skill"]
+            for match in matches
+            if match["status"] == "matched"
+        ],
+        "unknown": [
+            match["skill"]
+            for match in matches
+            if match["status"] == "unknown"
+        ],
+    }

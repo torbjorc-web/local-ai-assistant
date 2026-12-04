@@ -83,6 +83,16 @@ def calculate_job_score(scores: dict[str, int]) -> int:
     return sum(scores.values())
 
 
+def recommend_job(job_score: int) -> str:
+    if job_score >= 80:
+        return "SØK"
+
+    if job_score >= 60:
+        return "VURDER"
+
+    return "STYR UNNA"
+
+
 def calculate_confidence_score(
     known_fields: dict[str, bool],
 ) -> int:
