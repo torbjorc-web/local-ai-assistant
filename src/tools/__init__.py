@@ -28,6 +28,10 @@ from src.tools.project_file_tool import (
     create_project_read_file_tool,
     create_project_search_code_tool,
 )
+from src.tools.web_search_tool import (
+    WEB_SEARCH_TOOL_NAME,
+    create_web_search_tool,
+)
 from src.tools.registry import (
     ToolAlreadyRegisteredError,
     ToolArgumentsError,
@@ -81,12 +85,19 @@ def create_default_tool_registry(
 
 def create_job_agent_tool_registry(
     db_path: Path,
+    search_service=None,
 ) -> ToolRegistry:
     registry = ToolRegistry()
 
     registry.register(
         create_job_evaluate_tool(
             db_path=db_path,
+        )
+    )
+
+    registry.register(
+        create_web_search_tool(
+            search_service=search_service,
         )
     )
 
@@ -109,6 +120,7 @@ __all__ = [
     "ToolNotFoundError",
     "ToolRegistry",
     "ToolRegistryError",
+    "WEB_SEARCH_TOOL_NAME",
     "create_default_tool_registry",
     "create_job_agent_tool_registry",
     "create_job_evaluate_tool",
@@ -118,6 +130,7 @@ __all__ = [
     "create_project_read_file_tool",
     "create_project_run_tests_tool",
     "create_project_search_code_tool",
+    "create_web_search_tool",
     "ego_read_page",
     "register_ego_browser_tools",
 ]

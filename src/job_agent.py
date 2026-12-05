@@ -206,3 +206,20 @@ def calculate_commute_score(
         return 10
 
     return 0
+
+
+def calculate_requirements_match(
+    requirement_match: dict,
+) -> int | None:
+    matched = requirement_match["matched"]
+
+    if matched:
+        return 15
+
+    return None
+
+
+def is_requirements_match_known(
+    requirement_match: dict,
+) -> bool:
+    return not bool(requirement_match["unknown"])

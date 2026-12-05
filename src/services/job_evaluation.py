@@ -6,9 +6,11 @@ from src.job_agent import (
     calculate_deadline_priority,
     calculate_job_score,
     calculate_professional_match,
+    calculate_requirements_match,
     calculate_technology_communication_match,
     get_candidate_cv_path,
     is_professional_match_known,
+    is_requirements_match_known,
     recommend_job,
 )
 from src.services.candidate_profile import (
@@ -85,6 +87,17 @@ def evaluate_job_ad(
             requirement_matches
         )
 
+        result["requirements_match"] = (
+            calculate_requirements_match(
+                requirement_match
+            )
+        )
+        result["requirements_match_known"] = (
+            is_requirements_match_known(
+                requirement_match
+            )
+        )
+
         result["requirement_matches"] = requirement_matches
         result["professional_match"] = (
             calculate_professional_match(
@@ -115,6 +128,10 @@ def evaluate_job_ad(
 
         if known_fields is not None:
             confidence_fields = dict(known_fields)
+
+            confidence_fields["requirements_match"] = (
+                result["requirements_match_known"]
+            )
 
             confidence_fields["professional_match"] = (
                 result["professional_match_known"]
