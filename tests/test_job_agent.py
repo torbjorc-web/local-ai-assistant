@@ -2886,7 +2886,10 @@ def test_search_jobs_runs_profile_query_through_search_service():
             return [
                 WebSearchResult(
                     title="Systemforvalter",
-                    url="https://example.com/jobs/123",
+                    url=(
+                        "https://arbeidsplassen.nav.no/"
+                        "stillinger/stilling/123"
+                    ),
                     content="Systemforvaltning og Microsoft 365",
                 )
             ]
@@ -2919,7 +2922,10 @@ def test_search_jobs_runs_profile_query_through_search_service():
         {
             "query": "systemforvalter Drammen",
             "title": "Systemforvalter",
-            "url": "https://example.com/jobs/123",
+            "url": (
+                "https://arbeidsplassen.nav.no/"
+                "stillinger/stilling/123"
+            ),
             "content": "Systemforvaltning og Microsoft 365",
         }
     ]
@@ -2985,7 +2991,10 @@ def test_search_jobs_deduplicates_results_by_url():
             return [
                 WebSearchResult(
                     title="Systemforvalter",
-                    url="https://example.com/jobs/123",
+                    url=(
+                        "https://arbeidsplassen.nav.no/"
+                        "stillinger/stilling/123"
+                    ),
                     content="Microsoft 365 og Azure",
                 )
             ]
@@ -3013,7 +3022,10 @@ def test_search_jobs_deduplicates_results_by_url():
         {
             "query": "systemforvalter Drammen",
             "title": "Systemforvalter",
-            "url": "https://example.com/jobs/123",
+            "url": (
+                "https://arbeidsplassen.nav.no/"
+                "stillinger/stilling/123"
+            ),
             "content": "Microsoft 365 og Azure",
         }
     ]
@@ -3052,7 +3064,7 @@ def test_search_jobs_filters_urls_already_in_database(
         (
             "Systemforvalter",
             "Eksisterende AS",
-            "https://example.com/jobs/existing",
+            "https://www.finn.no/job/ad/482060093",
         ),
     )
     db.commit()
@@ -3067,12 +3079,15 @@ def test_search_jobs_filters_urls_already_in_database(
             return [
                 WebSearchResult(
                     title="Systemforvalter",
-                    url="https://example.com/jobs/existing",
+                    url="https://www.finn.no/job/ad/482060093",
                     content="Eksisterende stilling",
                 ),
                 WebSearchResult(
                     title="Applikasjonsforvalter",
-                    url="https://example.com/jobs/new",
+                    url=(
+                        "https://arbeidsplassen.nav.no/"
+                        "stillinger/stilling/456"
+                    ),
                     content="Ny stilling",
                 ),
             ]
@@ -3100,7 +3115,10 @@ def test_search_jobs_filters_urls_already_in_database(
         {
             "query": "systemforvalter Drammen",
             "title": "Applikasjonsforvalter",
-            "url": "https://example.com/jobs/new",
+            "url": (
+                "https://arbeidsplassen.nav.no/"
+                "stillinger/stilling/456"
+            ),
             "content": "Ny stilling",
         }
     ]
@@ -3318,7 +3336,10 @@ async def test_run_daily_job_search_searches_and_evaluates_new_candidate(
             return [
                 WebSearchResult(
                     title="BI-konsulent",
-                    url="https://example.com/jobs/bi-123",
+                    url=(
+                        "https://arbeidsplassen.nav.no/"
+                        "stillinger/stilling/bi-123"
+                    ),
                     content="Power BI og analyse",
                 )
             ]
@@ -3386,3 +3407,156 @@ async def test_run_daily_job_search_searches_and_evaluates_new_candidate(
     assert result["continue_evaluation"] is True
     assert result["requirements_match"] == 15
     assert result["professional_match"] == 30
+
+
+def test_is_job_source_url_accepts_supported_job_sources():
+    from src.job_agent import is_job_source_url
+
+    assert is_job_source_url(
+        "https://arbeidsplassen.nav.no/stillinger/stilling/123"
+    ) is True
+
+    assert is_job_source_url(
+        "https://www.finn.no/job/ad/482060094"
+    ) is True
+
+
+def test_is_job_source_url_rejects_unrelated_sources():
+    from src.job_agent import is_job_source_url
+
+    assert is_job_source_url(
+        "https://www.google.com/"
+    ) is False
+
+    assert is_job_source_url(
+        "https://www.facebook.com/"
+    ) is False
+
+
+def test_is_job_source_url_rejects_fake_finn_domains():
+    from src.job_agent import is_job_source_url
+
+    assert is_job_source_url(
+        "https://finn.no.example.com/job/ad/123"
+    ) is False
+
+    assert is_job_source_url(
+        "https://fakefinn.no/job/ad/123"
+    ) is False
+
+    assert is_job_source_url(
+        "https://example.com/finn.no/job/ad/123"
+    ) is False
+
+
+def test_search_jobs_filters_results_to_supported_job_sources():
+    from src.job_agent import search_jobs
+    from src.web_search import WebSearchResult
+
+    class FakeWebSearchService:
+        def search(
+            self,
+            query: str,
+            time_range=None,
+        ):
+            return [
+                WebSearchResult(
+                    title="Systemforvalter",
+                    url=(
+                        "https://arbeidsplassen.nav.no/"
+                        "stillinger/stilling/123"
+                    ),
+                    content="Microsoft 365 og systemforvaltning",
+                ),
+                WebSearchResult(
+                    title="Applikasjonsforvalter",
+                    url="https://www.finn.no/job/ad/482060094",
+                    content="Applikasjonsforvaltning og Azure",
+                ),
+                WebSearchResult(
+                    title="Google",
+                    url="https://www.google.com/",
+                    content="Google",
+                ),
+                WebSearchResult(
+                    title="Facebook",
+                    url="https://www.facebook.com/",
+                    content="Facebook",
+                ),
+            ]
+
+    profile = {
+        "preferred_roles": [
+            "systemforvalter",
+        ],
+        "preferred_locations": [
+            "Drammen",
+        ],
+        "excluded_locations": [
+            "Østfold",
+        ],
+        "max_commute_minutes": 60,
+    }
+
+    results = search_jobs(
+        profile,
+        search_service=FakeWebSearchService(),
+    )
+
+    assert results == [
+        {
+            "query": "systemforvalter Drammen",
+            "title": "Systemforvalter",
+            "url": (
+                "https://arbeidsplassen.nav.no/"
+                "stillinger/stilling/123"
+            ),
+            "content": "Microsoft 365 og systemforvaltning",
+        },
+        {
+            "query": "systemforvalter Drammen",
+            "title": "Applikasjonsforvalter",
+            "url": "https://www.finn.no/job/ad/482060094",
+            "content": "Applikasjonsforvaltning og Azure",
+        },
+    ]
+
+
+def test_is_job_source_url_accepts_direct_job_ad_urls():
+    from src.job_agent import is_job_source_url
+
+    assert is_job_source_url(
+        "https://www.finn.no/job/ad/482060094"
+    ) is True
+
+    assert is_job_source_url(
+        "https://arbeidsplassen.nav.no/stillinger/stilling/123"
+    ) is True
+
+
+def test_is_job_source_url_rejects_finn_non_ad_pages():
+    from src.job_agent import is_job_source_url
+
+    assert is_job_source_url(
+        "https://www.finn.no/job/company/5304"
+    ) is False
+
+    assert is_job_source_url(
+        "https://www.finn.no/job/search"
+    ) is False
+
+    assert is_job_source_url(
+        "https://www.finn.no/job/search?location=drammen"
+    ) is False
+
+
+def test_is_job_source_url_rejects_arbeidsplassen_search_pages():
+    from src.job_agent import is_job_source_url
+
+    assert is_job_source_url(
+        "https://arbeidsplassen.nav.no/stillinger"
+    ) is False
+
+    assert is_job_source_url(
+        "https://arbeidsplassen.nav.no/stillinger?counties=BUSKERUD"
+    ) is False
