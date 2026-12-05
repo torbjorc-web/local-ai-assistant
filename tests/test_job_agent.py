@@ -2235,3 +2235,127 @@ def test_evaluate_job_ad_keeps_deadline_priority_unknown_without_deadline(
     )
 
     assert result["deadline_priority"] is None
+
+
+def test_calculate_commute_score_returns_full_score_for_45_minutes():
+    from src.job_agent import calculate_commute_score
+
+    job = {
+        "commute_minutes": 45,
+    }
+
+    score = calculate_commute_score(job)
+
+    assert score == 10
+
+
+def test_calculate_commute_score_returns_full_score_for_60_minutes():
+    from src.job_agent import calculate_commute_score
+
+    job = {
+        "commute_minutes": 60,
+    }
+
+    score = calculate_commute_score(job)
+
+    assert score == 10
+
+
+def test_calculate_commute_score_returns_zero_for_61_minutes():
+    from src.job_agent import calculate_commute_score
+
+    job = {
+        "commute_minutes": 61,
+    }
+
+    score = calculate_commute_score(job)
+
+    assert score == 0
+
+
+def test_calculate_commute_score_returns_none_without_commute_minutes():
+    from src.job_agent import calculate_commute_score
+
+    job = {}
+
+    score = calculate_commute_score(job)
+
+    assert score is None
+
+
+def test_evaluate_job_ad_calculates_commute_score(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    job_ad = {
+        "position": "Systemforvalter",
+        "company": "Eksempel AS",
+        "url": "https://example.com/systemforvalter-commute",
+        "commute_minutes": 45,
+        "requirements": [],
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+    )
+
+    assert result["duplicate"] is False
+    assert result["commute"] == 10
+
+
+def test_evaluate_job_ad_keeps_commute_unknown_without_commute_minutes(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    job_ad = {
+        "position": "Systemforvalter",
+        "company": "Eksempel AS",
+        "url": "https://example.com/systemforvalter-no-commute",
+        "requirements": [],
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+    )
+
+    assert result["commute"] is None
