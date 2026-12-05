@@ -1,9 +1,16 @@
+import os
+
 from src.job_agent import (
     calculate_confidence_score,
     calculate_job_score,
     calculate_professional_match,
+    get_candidate_cv_path,
     is_professional_match_known,
     recommend_job,
+)
+from src.services.candidate_profile import (
+    build_candidate_profile,
+    read_cv_text,
 )
 from src.services.job_database import find_existing_job
 from src.services.job_matching import (
@@ -33,6 +40,21 @@ def evaluate_job_ad(
         "existing_job": existing_job,
         "continue_evaluation": continue_evaluation,
     }
+
+    if (
+        continue_evaluation
+        and candidate_profile is None
+        and "JOB_AGENT_CV_PATH" in os.environ
+    ):
+        cv_text = read_cv_text(get_candidate_cv_path())
+        skills = [
+            requirement["skill"]
+            for requirement in job_ad.get("requirements", [])
+        ]
+        candidate_profile = build_candidate_profile(
+            cv_text,
+            skills,
+        )
 
     if (
         continue_evaluation

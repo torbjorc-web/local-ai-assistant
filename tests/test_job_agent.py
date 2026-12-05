@@ -1886,3 +1886,85 @@ def test_job_agent_registry_is_isolated_from_project_tools(
     assert "project_git_status" not in registry.names()
     assert "project_git_diff" not in registry.names()
     assert "project_run_tests" not in registry.names()
+
+
+def test_evaluate_new_job_ad_builds_candidate_profile_from_configured_cv(
+    tmp_path,
+    monkeypatch,
+):
+    import sqlite3
+    import zipfile
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    cv_path = tmp_path / "cv.docx"
+
+    document_xml = """\
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document
+    xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+    <w:body>
+        <w:p>
+            <w:r>
+                <w:t>Data og BI: Power BI</w:t>
+            </w:r>
+        </w:p>
+    </w:body>
+</w:document>
+"""
+
+    with zipfile.ZipFile(cv_path, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            document_xml,
+        )
+
+    monkeypatch.setenv(
+        "JOB_AGENT_CV_PATH",
+        str(cv_path),
+    )
+
+    job_ad = {
+        "position": "BI-konsulent",
+        "company": "Eksempel AS",
+        "url": "https://example.com/jobs/bi",
+        "requirements": [
+            {
+                "skill": "Power BI",
+                "required": True,
+            },
+        ],
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+    )
+
+    assert result["duplicate"] is False
+    assert result["continue_evaluation"] is True
+    assert result["requirement_matches"] == [
+        {
+            "skill": "Power BI",
+            "status": "matched",
+            "required": True,
+        },
+    ]
+    assert result["professional_match"] == 30
+    assert result["professional_match_known"] is True
