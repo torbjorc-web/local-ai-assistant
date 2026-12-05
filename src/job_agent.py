@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from src.services.job_database import find_job_by_url
+
 
 def get_job_profile() -> dict:
     return {
@@ -223,3 +225,60 @@ def is_requirements_match_known(
     requirement_match: dict,
 ) -> bool:
     return not bool(requirement_match["unknown"])
+
+
+def build_job_search_queries(
+    profile: dict,
+) -> list[str]:
+    roles = profile.get("preferred_roles", [])
+    locations = profile.get("preferred_locations", [])
+
+    if not roles or not locations:
+        return []
+
+    return [
+        f"{role} {location}"
+        for location in locations
+        for role in roles
+    ]
+
+
+def search_jobs(
+    profile: dict,
+    search_service,
+    db_path=None,
+) -> list:
+    queries = build_job_search_queries(profile)
+
+    results = []
+    seen_urls = set()
+
+    for query in queries:
+        search_results = search_service.search(query)
+
+        for result in search_results:
+            if result.url in seen_urls:
+                continue
+
+            seen_urls.add(result.url)
+
+            if (
+                db_path is not None
+                and find_job_by_url(
+                    db_path,
+                    result.url,
+                )
+                is not None
+            ):
+                continue
+
+            results.append(
+                {
+                    "query": query,
+                    "title": result.title,
+                    "url": result.url,
+                    "content": result.content,
+                }
+            )
+
+    return results
