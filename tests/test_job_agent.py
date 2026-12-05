@@ -3560,3 +3560,164 @@ def test_is_job_source_url_rejects_arbeidsplassen_search_pages():
     assert is_job_source_url(
         "https://arbeidsplassen.nav.no/stillinger?counties=BUSKERUD"
     ) is False
+
+
+def test_structure_job_advertisement_extracts_position_from_finn_snapshot():
+    from src.services.job_advertisement import (
+        structure_job_advertisement,
+    )
+
+    snapshot = """
+    container "Jobbdetaljer"
+      container
+        text "JOTUN"
+      container
+        heading
+          text "Group IT Project Manager"
+        container
+          text "Fast stilling"
+          text "Heltid"
+          text "Sandefjord"
+    """
+
+    result = structure_job_advertisement(snapshot)
+
+    assert result["position"] == "Group IT Project Manager"
+
+
+def test_structure_job_advertisement_extracts_company_from_finn_snapshot():
+    from src.services.job_advertisement import (
+        structure_job_advertisement,
+    )
+
+    snapshot = """
+    container "Jobbdetaljer"
+      container
+        container
+          anchor "JOTUN logo"
+            image
+          text "JOTUN"
+        container
+          button
+            text "Legg til som favoritt"
+      container
+        heading
+          text "Group IT Project Manager"
+    """
+
+    result = structure_job_advertisement(snapshot)
+
+    assert result["company"] == "JOTUN"
+
+
+def test_structure_job_advertisement_extracts_location_from_finn_snapshot():
+    from src.services.job_advertisement import (
+        structure_job_advertisement,
+    )
+
+    snapshot = """
+    container "Jobbdetaljer"
+      container
+        text "JOTUN"
+      container
+        heading
+          text "Group IT Project Manager"
+        container
+          text "Fast stilling"
+          text "∙"
+          text "Heltid"
+          text "∙"
+          text "Sandefjord"
+        unordered_list
+          list_item
+            text "Søknadsfrist"
+    """
+
+    result = structure_job_advertisement(snapshot)
+
+    assert result["location"] == "Sandefjord"
+
+
+def test_structure_job_advertisement_extracts_deadline_from_finn_snapshot():
+    from src.services.job_advertisement import (
+        structure_job_advertisement,
+    )
+
+    snapshot = """
+    container "Jobbdetaljer"
+      container
+        heading
+          text "Group IT Project Manager"
+        container
+          text "Fast stilling"
+          text "Heltid"
+          text "Sandefjord"
+        unordered_list
+          list_item
+            text "Søknadsfrist"
+            container
+              text "3."
+              text "1.2027"
+          list_item
+            text "Arbeidsspråk"
+            container
+              text "Engelsk"
+    """
+
+    result = structure_job_advertisement(snapshot)
+
+    assert result["deadline"] == "3.1.2027"
+
+
+def test_structure_job_advertisement_extracts_qualifications_from_finn_snapshot():
+    from src.services.job_advertisement import (
+        structure_job_advertisement,
+    )
+
+    snapshot = """
+    heading
+    text "Kvalifikasjoner"
+    unordered_list
+    list_item
+    text "BSc degree or higher within IT related subjects"
+    list_item
+    text "Minimum 5 years of experience as an IT project manager"
+    list_item
+    text "Knowledge of AGILE and waterfall methodologies"
+    heading
+    text "Vi tilbyr"
+    """
+
+    result = structure_job_advertisement(snapshot)
+
+    assert result["required"] == [
+        "BSc degree or higher within IT related subjects",
+        "Minimum 5 years of experience as an IT project manager",
+        "Knowledge of AGILE and waterfall methodologies",
+    ]
+
+
+def test_structure_job_advertisement_parses_english_experience_requirement_from_finn_snapshot():
+    from src.services.job_advertisement import (
+        structure_job_advertisement,
+    )
+
+    snapshot = """
+    heading
+      text "Kvalifikasjoner"
+    unordered_list
+      list_item
+        text "Minimum 5 years of experience as an IT project manager"
+    heading
+      text "Vi tilbyr"
+    """
+
+    result = structure_job_advertisement(snapshot)
+
+    assert result["requirements"] == [
+        {
+            "skill": "IT project manager",
+            "minimum_years": 5,
+            "required": True,
+        }
+    ]
