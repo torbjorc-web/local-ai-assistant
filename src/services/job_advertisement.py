@@ -1,6 +1,28 @@
 ﻿import re
 
 
+def _append_english_experience_requirement(
+    result: dict,
+    requirement_text: str,
+) -> None:
+    experience_match = re.match(
+        r"Minimum (\d+) years? of experience as an? (.+)$",
+        requirement_text,
+        flags=re.IGNORECASE,
+    )
+
+    if experience_match:
+        result["requirements"].append(
+            {
+                "skill": experience_match.group(2).strip(),
+                "minimum_years": int(
+                    experience_match.group(1)
+                ),
+                "required": True,
+            }
+        )
+
+
 def structure_job_advertisement(text: str) -> dict:
     result = {
         "position": None,
@@ -27,6 +49,112 @@ def structure_job_advertisement(text: str) -> dict:
             prefix = f"{label}:"
             if line.startswith(prefix):
                 result[field] = line[len(prefix):].strip()
+
+    if result["position"] is None:
+        in_job_details = False
+
+        for index, line in enumerate(lines[:-1]):
+            if line == 'container "Jobbdetaljer"':
+                in_job_details = True
+                continue
+
+            if in_job_details and line == "heading":
+                next_line = lines[index + 1]
+
+                match = re.fullmatch(
+                    r'text "(.+)"',
+                    next_line,
+                )
+
+                if match:
+                    result["position"] = match.group(1)
+                    break
+
+    if result["company"] is None:
+        in_job_details = False
+        company_anchor_found = False
+
+        for line in lines:
+            if line == 'container "Jobbdetaljer"':
+                in_job_details = True
+                continue
+
+            if (
+                in_job_details
+                and line.startswith("anchor ")
+                and " logo" in line
+            ):
+                company_anchor_found = True
+                continue
+
+            if company_anchor_found:
+                match = re.fullmatch(
+                    r'text "(.+)"',
+                    line,
+                )
+
+                if match:
+                    result["company"] = match.group(1)
+                    break
+
+    if result["location"] is None and result["position"] is not None:
+        position_found = False
+        job_details_values = []
+
+        for line in lines:
+            if line == f'text "{result["position"]}"':
+                position_found = True
+                continue
+
+            if not position_found:
+                continue
+
+            if line == "unordered_list":
+                break
+
+            match = re.fullmatch(
+                r'text "(.+)"',
+                line,
+            )
+
+            if match:
+                value = match.group(1)
+
+                if value != "∙":
+                    job_details_values.append(value)
+
+        if job_details_values:
+            result["location"] = job_details_values[-1]
+
+    if result["deadline"] is None:
+        deadline_found = False
+        deadline_parts = []
+
+        for line in lines:
+            if line == 'text "Søknadsfrist"':
+                deadline_found = True
+                continue
+
+            if not deadline_found:
+                continue
+
+            match = re.fullmatch(
+                r'text "(.+)"',
+                line,
+            )
+
+            if match:
+                deadline_parts.append(
+                    match.group(1)
+                )
+
+                if len(deadline_parts) == 2:
+                    break
+
+        if deadline_parts:
+            result["deadline"] = "".join(
+                deadline_parts
+            )
 
     in_qualifications = False
     in_work_tasks = False
@@ -102,6 +230,11 @@ def structure_job_advertisement(text: str) -> dict:
                     }
                 )
 
+            _append_english_experience_requirement(
+                result,
+                requirement_text,
+            )
+
             result["required"].append(requirement_text)
             continue
 
@@ -114,5 +247,41 @@ def structure_job_advertisement(text: str) -> dict:
             result["preferred"].append(
                 preferred_match.group(1)
             )
+
+    if not result["required"]:
+        in_qualifications = False
+        qualification_item = False
+
+        for line in lines:
+            if line == 'text "Kvalifikasjoner"':
+                in_qualifications = True
+                continue
+
+            if not in_qualifications:
+                continue
+
+            if line == "heading":
+                break
+
+            if line == "list_item":
+                qualification_item = True
+                continue
+
+            if qualification_item:
+                match = re.fullmatch(
+                    r'text "(.+)"',
+                    line,
+                )
+
+                if match:
+                    requirement_text = match.group(1)
+                    result["required"].append(
+                        requirement_text
+                    )
+                    _append_english_experience_requirement(
+                        result,
+                        requirement_text,
+                    )
+                    qualification_item = False
 
     return result
