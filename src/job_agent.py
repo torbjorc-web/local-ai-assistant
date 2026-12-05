@@ -188,3 +188,21 @@ def calculate_deadline_priority(
         return 5
 
     return 0
+
+
+def calculate_commute_score(
+    job: dict,
+) -> int | None:
+    commute_minutes = job.get("commute_minutes")
+
+    if commute_minutes is None:
+        return None
+
+    max_commute_minutes = get_job_profile()[
+        "max_commute_minutes"
+    ]
+
+    if commute_minutes <= max_commute_minutes:
+        return 10
+
+    return 0

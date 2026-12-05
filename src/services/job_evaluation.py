@@ -2,6 +2,7 @@ import os
 
 from src.job_agent import (
     calculate_confidence_score,
+    calculate_commute_score,
     calculate_deadline_priority,
     calculate_job_score,
     calculate_professional_match,
@@ -47,6 +48,8 @@ def evaluate_job_ad(
     result["technology_communication"] = (
         calculate_technology_communication_match(job_ad)
     )
+
+    result["commute"] = calculate_commute_score(job_ad)
 
     if today is not None:
         result["deadline_priority"] = calculate_deadline_priority(
