@@ -3104,3 +3104,285 @@ def test_search_jobs_filters_urls_already_in_database(
             "content": "Ny stilling",
         }
     ]
+
+
+@pytest.mark.anyio
+async def test_read_job_page_reads_candidate_url():
+    from src.job_agent import read_job_page
+    from src.services.ego_browser import EgoBrowserReadResult
+
+    class FakePageReader:
+        def __init__(self):
+            self.urls = []
+
+        async def read_page(
+            self,
+            url: str,
+            **kwargs,
+        ):
+            self.urls.append(url)
+
+            return EgoBrowserReadResult(
+                task_space_id=1,
+                page="job-page",
+                title="Junior IT System Engineer",
+                url=url,
+                snapshot=(
+                    "Stilling: Junior IT System Engineer\n"
+                    "Arbeidsgiver: Eksempel AS\n"
+                    "Sted: Oslo\n"
+                    "Kvalifikasjoner:\n"
+                    "- Erfaring med Microsoft 365"
+                ),
+            )
+
+    candidate = {
+        "title": "Junior IT System Engineer",
+        "url": "https://example.com/jobs/123",
+        "content": "Microsoft 365 og Azure",
+    }
+
+    page_reader = FakePageReader()
+
+    result = await read_job_page(
+        candidate,
+        page_reader=page_reader,
+    )
+
+    assert page_reader.urls == [
+        "https://example.com/jobs/123",
+    ]
+
+    assert result == {
+        "title": "Junior IT System Engineer",
+        "url": "https://example.com/jobs/123",
+        "snapshot": (
+            "Stilling: Junior IT System Engineer\n"
+            "Arbeidsgiver: Eksempel AS\n"
+            "Sted: Oslo\n"
+            "Kvalifikasjoner:\n"
+            "- Erfaring med Microsoft 365"
+        ),
+    }
+
+
+def test_structure_job_page_creates_job_ad_and_preserves_url():
+    from src.job_agent import structure_job_page
+
+    page = {
+        "title": "Junior IT System Engineer",
+        "url": "https://example.com/jobs/123",
+        "snapshot": (
+            "Stilling: Junior IT System Engineer\n"
+            "Arbeidsgiver: Eksempel AS\n"
+            "Sted: Oslo\n"
+            "Kvalifikasjoner:\n"
+            "- Minimum 2 års erfaring med Microsoft 365"
+        ),
+    }
+
+    job_ad = structure_job_page(page)
+
+    assert job_ad["position"] == "Junior IT System Engineer"
+    assert job_ad["company"] == "Eksempel AS"
+    assert job_ad["location"] == "Oslo"
+    assert job_ad["url"] == "https://example.com/jobs/123"
+    assert job_ad["requirements"] == [
+        {
+            "skill": "Microsoft 365",
+            "minimum_years": 2,
+            "required": True,
+        }
+    ]
+
+
+@pytest.mark.anyio
+async def test_evaluate_job_candidate_reads_structures_and_evaluates(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.job_agent import evaluate_job_candidate
+    from src.services.ego_browser import EgoBrowserReadResult
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    class FakePageReader:
+        async def read_page(
+            self,
+            url: str,
+            **kwargs,
+        ):
+            return EgoBrowserReadResult(
+                task_space_id=1,
+                page="job-page",
+                title="BI-konsulent",
+                url=url,
+                snapshot=(
+                    "Stilling: BI-konsulent\n"
+                    "Arbeidsgiver: Eksempel AS\n"
+                    "Sted: Drammen\n"
+                    "Kvalifikasjoner:\n"
+                    "- Erfaring med Power BI"
+                ),
+            )
+
+    candidate = {
+        "query": "power_bi Drammen",
+        "title": "BI-konsulent",
+        "url": "https://example.com/jobs/bi-123",
+        "content": "Power BI og analyse",
+    }
+
+    candidate_profile = {
+        "skills": {
+            "Power BI": {
+                "status": "documented",
+                "evidence": [
+                    "Data og BI: Power BI"
+                ],
+                "evidence_types": [
+                    "competence"
+                ],
+            },
+        },
+    }
+
+    result = await evaluate_job_candidate(
+        candidate,
+        page_reader=FakePageReader(),
+        db_path=db_path,
+        candidate_profile=candidate_profile,
+    )
+
+    assert result["duplicate"] is False
+    assert result["continue_evaluation"] is True
+    assert result["requirements_match"] == 15
+    assert result["professional_match"] == 30
+
+    assert result["requirement_matches"] == [
+        {
+            "skill": "Power BI",
+            "status": "matched",
+            "required": True,
+        }
+    ]
+
+
+@pytest.mark.anyio
+async def test_run_daily_job_search_searches_and_evaluates_new_candidate(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.job_agent import run_daily_job_search
+    from src.services.ego_browser import EgoBrowserReadResult
+    from src.web_search import WebSearchResult
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    class FakeWebSearchService:
+        def search(
+            self,
+            query: str,
+            time_range=None,
+        ):
+            return [
+                WebSearchResult(
+                    title="BI-konsulent",
+                    url="https://example.com/jobs/bi-123",
+                    content="Power BI og analyse",
+                )
+            ]
+
+    class FakePageReader:
+        async def read_page(
+            self,
+            url: str,
+            **kwargs,
+        ):
+            return EgoBrowserReadResult(
+                task_space_id=1,
+                page="job-page",
+                title="BI-konsulent",
+                url=url,
+                snapshot=(
+                    "Stilling: BI-konsulent\n"
+                    "Arbeidsgiver: Eksempel AS\n"
+                    "Sted: Drammen\n"
+                    "Kvalifikasjoner:\n"
+                    "- Erfaring med Power BI"
+                ),
+            )
+
+    profile = {
+        "preferred_roles": [
+            "power_bi",
+        ],
+        "preferred_locations": [
+            "Drammen",
+        ],
+        "excluded_locations": [
+            "Østfold",
+        ],
+        "max_commute_minutes": 60,
+    }
+
+    candidate_profile = {
+        "skills": {
+            "Power BI": {
+                "status": "documented",
+                "evidence": [
+                    "Data og BI: Power BI"
+                ],
+                "evidence_types": [
+                    "competence"
+                ],
+            },
+        },
+    }
+
+    results = await run_daily_job_search(
+        profile,
+        search_service=FakeWebSearchService(),
+        page_reader=FakePageReader(),
+        db_path=db_path,
+        candidate_profile=candidate_profile,
+    )
+
+    assert len(results) == 1
+
+    result = results[0]
+
+    assert result["duplicate"] is False
+    assert result["continue_evaluation"] is True
+    assert result["requirements_match"] == 15
+    assert result["professional_match"] == 30

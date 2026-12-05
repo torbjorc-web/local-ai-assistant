@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from src.services.job_database import find_job_by_url
+from src.services.job_advertisement import (
+    structure_job_advertisement,
+)
 
 
 def get_job_profile() -> dict:
@@ -280,5 +283,82 @@ def search_jobs(
                     "content": result.content,
                 }
             )
+
+    return results
+
+
+async def read_job_page(
+    candidate: dict,
+    page_reader,
+) -> dict:
+    page = await page_reader.read_page(
+        candidate["url"],
+    )
+
+    return {
+        "title": page.title,
+        "url": page.url,
+        "snapshot": page.snapshot,
+    }
+
+
+def structure_job_page(
+    page: dict,
+) -> dict:
+    job_ad = structure_job_advertisement(
+        page["snapshot"],
+    )
+
+    job_ad["url"] = page["url"]
+
+    return job_ad
+
+
+async def evaluate_job_candidate(
+    candidate: dict,
+    page_reader,
+    db_path,
+    candidate_profile: dict | None = None,
+) -> dict:
+    from src.services.job_evaluation import evaluate_job_ad
+
+    page = await read_job_page(
+        candidate,
+        page_reader=page_reader,
+    )
+
+    job_ad = structure_job_page(page)
+
+    return evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+        candidate_profile=candidate_profile,
+    )
+
+
+async def run_daily_job_search(
+    profile: dict,
+    search_service,
+    page_reader,
+    db_path,
+    candidate_profile: dict | None = None,
+) -> list:
+    candidates = search_jobs(
+        profile,
+        search_service=search_service,
+        db_path=db_path,
+    )
+
+    results = []
+
+    for candidate in candidates:
+        evaluation = await evaluate_job_candidate(
+            candidate,
+            page_reader=page_reader,
+            db_path=db_path,
+            candidate_profile=candidate_profile,
+        )
+
+        results.append(evaluation)
 
     return results
