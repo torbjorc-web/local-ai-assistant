@@ -2104,3 +2104,134 @@ def test_evaluate_job_ad_calculates_technology_communication_score(
 
     assert result["duplicate"] is False
     assert result["technology_communication"] == 5
+
+
+def test_calculate_deadline_priority_returns_full_score_with_five_days_left():
+    from datetime import date
+
+    from src.job_agent import calculate_deadline_priority
+
+    job = {
+        "deadline": date(2026, 12, 10),
+    }
+
+    score = calculate_deadline_priority(
+        job,
+        today=date(2026, 12, 5),
+    )
+
+    assert score == 5
+
+
+def test_calculate_deadline_priority_returns_zero_with_eight_days_left():
+    from datetime import date
+
+    from src.job_agent import calculate_deadline_priority
+
+    job = {
+        "deadline": date(2026, 12, 13),
+    }
+
+    score = calculate_deadline_priority(
+        job,
+        today=date(2026, 12, 5),
+    )
+
+    assert score == 0
+
+
+def test_calculate_deadline_priority_returns_none_without_deadline():
+    from datetime import date
+
+    from src.job_agent import calculate_deadline_priority
+
+    job = {}
+
+    score = calculate_deadline_priority(
+        job,
+        today=date(2026, 12, 5),
+    )
+
+    assert score is None
+
+
+def test_evaluate_job_ad_calculates_deadline_priority(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    job_ad = {
+        "position": "Systemforvalter",
+        "company": "Eksempel AS",
+        "url": "https://example.com/systemforvalter",
+        "deadline": date(2026, 12, 10),
+        "requirements": [],
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+        today=date(2026, 12, 5),
+    )
+
+    assert result["duplicate"] is False
+    assert result["deadline_priority"] == 5
+
+
+def test_evaluate_job_ad_keeps_deadline_priority_unknown_without_deadline(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    job_ad = {
+        "position": "Systemforvalter",
+        "company": "Eksempel AS",
+        "url": "https://example.com/systemforvalter-no-deadline",
+        "requirements": [],
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+        today=date(2026, 12, 5),
+    )
+
+    assert result["deadline_priority"] is None
