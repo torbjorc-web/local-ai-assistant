@@ -2,6 +2,7 @@ import os
 
 from src.job_agent import (
     calculate_confidence_score,
+    calculate_deadline_priority,
     calculate_job_score,
     calculate_professional_match,
     calculate_technology_communication_match,
@@ -26,6 +27,7 @@ def evaluate_job_ad(
     candidate_profile: dict | None = None,
     known_fields: dict[str, bool] | None = None,
     scores: dict[str, int] | None = None,
+    today=None,
 ) -> dict:
     existing_job = find_existing_job(
         db_path,
@@ -45,6 +47,12 @@ def evaluate_job_ad(
     result["technology_communication"] = (
         calculate_technology_communication_match(job_ad)
     )
+
+    if today is not None:
+        result["deadline_priority"] = calculate_deadline_priority(
+            job_ad,
+            today=today,
+        )
 
     if (
         continue_evaluation

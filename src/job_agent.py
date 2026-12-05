@@ -171,3 +171,20 @@ def calculate_technology_communication_match(
         return 5
 
     return 0
+
+
+def calculate_deadline_priority(
+    job: dict,
+    today,
+) -> int | None:
+    deadline = job.get("deadline")
+
+    if deadline is None:
+        return None
+
+    days_left = (deadline - today).days
+
+    if 0 <= days_left <= 7:
+        return 5
+
+    return 0
