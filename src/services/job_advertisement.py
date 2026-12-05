@@ -88,6 +88,20 @@ def structure_job_advertisement(text: str) -> dict:
                     }
                 )
 
+            skill_match = re.match(
+                r"Erfaring med (.+)$",
+                requirement_text,
+                flags=re.IGNORECASE,
+            )
+
+            if skill_match:
+                result["requirements"].append(
+                    {
+                        "skill": skill_match.group(1).strip(),
+                        "required": True,
+                    }
+                )
+
             result["required"].append(requirement_text)
             continue
 
