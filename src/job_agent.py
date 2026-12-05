@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from urllib.parse import urlparse
+
 from src.services.job_database import find_job_by_url
 from src.services.job_advertisement import (
     structure_job_advertisement,
@@ -260,6 +262,9 @@ def search_jobs(
         search_results = search_service.search(query)
 
         for result in search_results:
+            if not is_job_source_url(result.url):
+                continue
+
             if result.url in seen_urls:
                 continue
 
@@ -362,3 +367,29 @@ async def run_daily_job_search(
         results.append(evaluation)
 
     return results
+
+
+def is_job_source_url(
+    url: str,
+) -> bool:
+    parsed = urlparse(url)
+
+    hostname = (
+        parsed.hostname
+        or ""
+    ).lower()
+
+    if hostname.startswith("www."):
+        hostname = hostname[4:]
+
+    path = parsed.path.rstrip("/")
+
+    if hostname == "finn.no":
+        return path.startswith("/job/ad/")
+
+    if hostname == "arbeidsplassen.nav.no":
+        return path.startswith(
+            "/stillinger/stilling/"
+        )
+
+    return False
