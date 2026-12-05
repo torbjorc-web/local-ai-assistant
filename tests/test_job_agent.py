@@ -1639,7 +1639,7 @@ def test_evaluate_job_ad_confidence_excludes_unknown_professional_match(
 
     assert result["professional_match"] is None
     assert result["professional_match_known"] is False
-    assert result["confidence_score"] == 70
+    assert result["confidence_score"] == 55
 
 
 def test_evaluate_new_job_ad_calculates_job_score(
@@ -2359,3 +2359,402 @@ def test_evaluate_job_ad_keeps_commute_unknown_without_commute_minutes(
     )
 
     assert result["commute"] is None
+
+
+def test_calculate_requirements_match_returns_full_score_when_all_matched():
+    from src.job_agent import calculate_requirements_match
+
+    requirement_match = {
+        "matched": [
+            "Power BI",
+            "Microsoft 365",
+            "SQL",
+        ],
+        "unknown": [],
+    }
+
+    score = calculate_requirements_match(
+        requirement_match,
+    )
+
+    assert score == 15
+
+
+def test_calculate_requirements_match_returns_none_when_all_unknown():
+    from src.job_agent import calculate_requirements_match
+
+    requirement_match = {
+        "matched": [],
+        "unknown": [
+            "Kubernetes",
+            "Terraform",
+        ],
+    }
+
+    score = calculate_requirements_match(
+        requirement_match,
+    )
+
+    assert score is None
+
+
+def test_calculate_requirements_match_does_not_penalize_unknown_requirements():
+    from src.job_agent import calculate_requirements_match
+
+    requirement_match = {
+        "matched": [
+            "Power BI",
+            "SQL",
+        ],
+        "unknown": [
+            "Kubernetes",
+        ],
+    }
+
+    score = calculate_requirements_match(
+        requirement_match,
+    )
+
+    assert score == 15
+
+
+def test_evaluate_job_ad_calculates_requirements_match(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    job_ad = {
+        "position": "BI-konsulent",
+        "company": "Eksempel AS",
+        "url": "https://example.com/bi-requirements-match",
+        "requirements": [
+            {
+                "skill": "Power BI",
+                "required": True,
+            },
+            {
+                "skill": "SQL",
+                "required": True,
+            },
+        ],
+    }
+
+    candidate_profile = {
+        "skills": {
+            "Power BI": {
+                "status": "documented",
+                "evidence": ["Data og BI: Power BI"],
+                "evidence_types": ["competence"],
+            },
+            "SQL": {
+                "status": "documented",
+                "evidence": ["Data og BI: SQL"],
+                "evidence_types": ["competence"],
+            },
+        },
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+        candidate_profile=candidate_profile,
+    )
+
+    assert result["duplicate"] is False
+    assert result["requirements_match"] == 15
+
+
+def test_evaluate_job_ad_keeps_requirements_match_unknown_when_all_unknown(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    job_ad = {
+        "position": "Skykonsulent",
+        "company": "Eksempel AS",
+        "url": "https://example.com/unknown-requirements",
+        "requirements": [
+            {
+                "skill": "Kubernetes",
+                "required": True,
+            },
+        ],
+    }
+
+    candidate_profile = {
+        "skills": {
+            "Kubernetes": {
+                "status": "unknown",
+                "evidence": None,
+                "evidence_types": [],
+            },
+        },
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+        candidate_profile=candidate_profile,
+    )
+
+    assert result["requirements_match"] is None
+
+
+def test_evaluate_job_ad_confidence_excludes_unknown_requirements_match(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    job_ad = {
+        "position": "BI-konsulent",
+        "company": "Eksempel AS",
+        "url": "https://example.com/partial-requirements",
+        "requirements": [
+            {
+                "skill": "Power BI",
+                "required": True,
+            },
+            {
+                "skill": "Kubernetes",
+                "required": True,
+            },
+        ],
+    }
+
+    candidate_profile = {
+        "skills": {
+            "Power BI": {
+                "status": "documented",
+                "evidence": ["Data og BI: Power BI"],
+                "evidence_types": ["competence"],
+            },
+            "Kubernetes": {
+                "status": "unknown",
+                "evidence": None,
+                "evidence_types": [],
+            },
+        },
+    }
+
+    known_fields = {
+        "requirements_match": True,
+        "energy_match": True,
+        "accommodation_potential": True,
+        "commute": True,
+        "career_value": True,
+        "technology_communication": True,
+        "deadline_priority": True,
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+        candidate_profile=candidate_profile,
+        known_fields=known_fields,
+    )
+
+    assert result["requirements_match"] == 15
+    assert result["confidence_score"] == 55
+
+
+def test_requirements_match_is_known_when_no_unknown_requirements():
+    from src.job_agent import is_requirements_match_known
+
+    requirement_match = {
+        "matched": [
+            "Power BI",
+            "SQL",
+        ],
+        "unknown": [],
+    }
+
+    is_known = is_requirements_match_known(
+        requirement_match,
+    )
+
+    assert is_known is True
+
+
+def test_create_web_search_tool_has_expected_name():
+    from src.tools.web_search_tool import (
+        WEB_SEARCH_TOOL_NAME,
+        create_web_search_tool,
+    )
+
+    tool = create_web_search_tool()
+
+    assert WEB_SEARCH_TOOL_NAME == "web_search"
+    assert tool.name == "web_search"
+
+
+@pytest.mark.anyio
+async def test_web_search_tool_executes_injected_search_service():
+    from src.tools.registry import ToolRegistry
+    from src.tools.web_search_tool import create_web_search_tool
+    from src.web_search import WebSearchResult
+
+    class FakeWebSearchService:
+        def __init__(self):
+            self.queries = []
+
+        def search(
+            self,
+            query: str,
+            time_range=None,
+        ):
+            self.queries.append(query)
+
+            return [
+                WebSearchResult(
+                    title="Junior IT System Engineer",
+                    url="https://example.com/jobs/123",
+                    content=(
+                        "Microsoft 365, Azure, "
+                        "Entra ID and Intune"
+                    ),
+                )
+            ]
+
+    search_service = FakeWebSearchService()
+
+    tool = create_web_search_tool(
+        search_service=search_service,
+    )
+
+    registry = ToolRegistry()
+    registry.register(tool)
+
+    result = await registry.execute(
+        "web_search",
+        {
+            "query": "junior Microsoft 365 Azure Oslo",
+        },
+    )
+
+    assert search_service.queries == [
+        "junior Microsoft 365 Azure Oslo",
+    ]
+
+    assert result == {
+        "query": "junior Microsoft 365 Azure Oslo",
+        "results": [
+            {
+                "title": "Junior IT System Engineer",
+                "url": "https://example.com/jobs/123",
+                "content": (
+                    "Microsoft 365, Azure, "
+                    "Entra ID and Intune"
+                ),
+            }
+        ],
+    }
+
+
+def test_job_agent_registry_includes_web_search(tmp_path):
+    from src.tools import create_job_agent_tool_registry
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    assert "job_evaluate" in registry.names()
+    assert "web_search" in registry.names()
+
+
+@pytest.mark.anyio
+async def test_job_agent_registry_executes_injected_web_search_service(
+    tmp_path,
+):
+    from src.tools import create_job_agent_tool_registry
+    from src.web_search import WebSearchResult
+
+    class FakeWebSearchService:
+        def search(
+            self,
+            query: str,
+            time_range=None,
+        ):
+            return [
+                WebSearchResult(
+                    title="Junior IT System Engineer",
+                    url="https://example.com/jobs/123",
+                    content="Microsoft 365 and Azure",
+                )
+            ]
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+        search_service=FakeWebSearchService(),
+    )
+
+    result = await registry.execute(
+        "web_search",
+        {
+            "query": "junior Microsoft 365 Azure Oslo",
+        },
+    )
+
+    assert result == {
+        "query": "junior Microsoft 365 Azure Oslo",
+        "results": [
+            {
+                "title": "Junior IT System Engineer",
+                "url": "https://example.com/jobs/123",
+                "content": "Microsoft 365 and Azure",
+            }
+        ],
+    }
