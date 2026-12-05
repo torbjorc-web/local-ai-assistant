@@ -2758,3 +2758,349 @@ async def test_job_agent_registry_executes_injected_web_search_service(
             }
         ],
     }
+
+
+def test_build_job_search_queries_combines_role_and_location():
+    from src.job_agent import build_job_search_queries
+
+    profile = {
+        "preferred_roles": [
+            "systemforvalter",
+        ],
+        "preferred_locations": [
+            "Drammen",
+        ],
+        "excluded_locations": [
+            "Østfold",
+        ],
+        "max_commute_minutes": 60,
+    }
+
+    queries = build_job_search_queries(profile)
+
+    assert queries == [
+        "systemforvalter Drammen",
+    ]
+
+
+def test_build_job_search_queries_preserves_role_priority():
+    from src.job_agent import build_job_search_queries
+
+    profile = {
+        "preferred_roles": [
+            "systemforvalter",
+            "applikasjonsforvalter",
+            "power_bi",
+        ],
+        "preferred_locations": [
+            "Drammen",
+        ],
+        "excluded_locations": [
+            "Østfold",
+        ],
+        "max_commute_minutes": 60,
+    }
+
+    queries = build_job_search_queries(profile)
+
+    assert queries == [
+        "systemforvalter Drammen",
+        "applikasjonsforvalter Drammen",
+        "power_bi Drammen",
+    ]
+
+
+def test_build_job_search_queries_preserves_location_priority():
+    from src.job_agent import build_job_search_queries
+
+    profile = {
+        "preferred_roles": [
+            "systemforvalter",
+        ],
+        "preferred_locations": [
+            "Drammen",
+            "Asker",
+            "Oslo",
+        ],
+        "excluded_locations": [
+            "Østfold",
+        ],
+        "max_commute_minutes": 60,
+    }
+
+    queries = build_job_search_queries(profile)
+
+    assert queries == [
+        "systemforvalter Drammen",
+        "systemforvalter Asker",
+        "systemforvalter Oslo",
+    ]
+
+
+def test_build_job_search_queries_builds_prioritized_search_matrix():
+    from src.job_agent import build_job_search_queries
+
+    profile = {
+        "preferred_roles": [
+            "systemforvalter",
+            "applikasjonsforvalter",
+        ],
+        "preferred_locations": [
+            "Drammen",
+            "Asker",
+            "Oslo",
+        ],
+        "excluded_locations": [
+            "Østfold",
+        ],
+        "max_commute_minutes": 60,
+    }
+
+    queries = build_job_search_queries(profile)
+
+    assert queries == [
+        "systemforvalter Drammen",
+        "applikasjonsforvalter Drammen",
+        "systemforvalter Asker",
+        "applikasjonsforvalter Asker",
+        "systemforvalter Oslo",
+        "applikasjonsforvalter Oslo",
+    ]
+
+
+def test_search_jobs_runs_profile_query_through_search_service():
+    from src.job_agent import search_jobs
+    from src.web_search import WebSearchResult
+
+    class FakeWebSearchService:
+        def __init__(self):
+            self.queries = []
+
+        def search(
+            self,
+            query: str,
+            time_range=None,
+        ):
+            self.queries.append(query)
+
+            return [
+                WebSearchResult(
+                    title="Systemforvalter",
+                    url="https://example.com/jobs/123",
+                    content="Systemforvaltning og Microsoft 365",
+                )
+            ]
+
+    profile = {
+        "preferred_roles": [
+            "systemforvalter",
+        ],
+        "preferred_locations": [
+            "Drammen",
+        ],
+        "excluded_locations": [
+            "Østfold",
+        ],
+        "max_commute_minutes": 60,
+    }
+
+    search_service = FakeWebSearchService()
+
+    results = search_jobs(
+        profile,
+        search_service=search_service,
+    )
+
+    assert search_service.queries == [
+        "systemforvalter Drammen",
+    ]
+
+    assert results == [
+        {
+            "query": "systemforvalter Drammen",
+            "title": "Systemforvalter",
+            "url": "https://example.com/jobs/123",
+            "content": "Systemforvaltning og Microsoft 365",
+        }
+    ]
+
+
+def test_search_jobs_runs_multiple_queries_in_priority_order():
+    from src.job_agent import search_jobs
+
+    class FakeWebSearchService:
+        def __init__(self):
+            self.queries = []
+
+        def search(
+            self,
+            query: str,
+            time_range=None,
+        ):
+            self.queries.append(query)
+            return []
+
+    profile = {
+        "preferred_roles": [
+            "systemforvalter",
+            "applikasjonsforvalter",
+        ],
+        "preferred_locations": [
+            "Drammen",
+            "Asker",
+        ],
+        "excluded_locations": [
+            "Østfold",
+        ],
+        "max_commute_minutes": 60,
+    }
+
+    search_service = FakeWebSearchService()
+
+    results = search_jobs(
+        profile,
+        search_service=search_service,
+    )
+
+    assert search_service.queries == [
+        "systemforvalter Drammen",
+        "applikasjonsforvalter Drammen",
+        "systemforvalter Asker",
+        "applikasjonsforvalter Asker",
+    ]
+
+    assert results == []
+
+
+def test_search_jobs_deduplicates_results_by_url():
+    from src.job_agent import search_jobs
+    from src.web_search import WebSearchResult
+
+    class FakeWebSearchService:
+        def search(
+            self,
+            query: str,
+            time_range=None,
+        ):
+            return [
+                WebSearchResult(
+                    title="Systemforvalter",
+                    url="https://example.com/jobs/123",
+                    content="Microsoft 365 og Azure",
+                )
+            ]
+
+    profile = {
+        "preferred_roles": [
+            "systemforvalter",
+        ],
+        "preferred_locations": [
+            "Drammen",
+            "Oslo",
+        ],
+        "excluded_locations": [
+            "Østfold",
+        ],
+        "max_commute_minutes": 60,
+    }
+
+    results = search_jobs(
+        profile,
+        search_service=FakeWebSearchService(),
+    )
+
+    assert results == [
+        {
+            "query": "systemforvalter Drammen",
+            "title": "Systemforvalter",
+            "url": "https://example.com/jobs/123",
+            "content": "Microsoft 365 og Azure",
+        }
+    ]
+
+
+def test_search_jobs_filters_urls_already_in_database(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.job_agent import search_jobs
+    from src.web_search import WebSearchResult
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.execute(
+        """
+        INSERT INTO Jobs (
+            Position,
+            CompanyName,
+            JobURL
+        )
+        VALUES (?, ?, ?)
+        """,
+        (
+            "Systemforvalter",
+            "Eksisterende AS",
+            "https://example.com/jobs/existing",
+        ),
+    )
+    db.commit()
+    db.close()
+
+    class FakeWebSearchService:
+        def search(
+            self,
+            query: str,
+            time_range=None,
+        ):
+            return [
+                WebSearchResult(
+                    title="Systemforvalter",
+                    url="https://example.com/jobs/existing",
+                    content="Eksisterende stilling",
+                ),
+                WebSearchResult(
+                    title="Applikasjonsforvalter",
+                    url="https://example.com/jobs/new",
+                    content="Ny stilling",
+                ),
+            ]
+
+    profile = {
+        "preferred_roles": [
+            "systemforvalter",
+        ],
+        "preferred_locations": [
+            "Drammen",
+        ],
+        "excluded_locations": [
+            "Østfold",
+        ],
+        "max_commute_minutes": 60,
+    }
+
+    results = search_jobs(
+        profile,
+        search_service=FakeWebSearchService(),
+        db_path=db_path,
+    )
+
+    assert results == [
+        {
+            "query": "systemforvalter Drammen",
+            "title": "Applikasjonsforvalter",
+            "url": "https://example.com/jobs/new",
+            "content": "Ny stilling",
+        }
+    ]
