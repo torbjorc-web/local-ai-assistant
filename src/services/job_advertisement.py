@@ -10,6 +10,7 @@ def structure_job_advertisement(text: str) -> dict:
         "required": [],
         "requirements": [],
         "preferred": [],
+        "communication": [],
     }
 
     field_map = {
@@ -28,10 +29,29 @@ def structure_job_advertisement(text: str) -> dict:
                 result[field] = line[len(prefix):].strip()
 
     in_qualifications = False
+    in_work_tasks = False
 
     for line in lines:
+        if line == "Arbeidsoppgaver:":
+            in_work_tasks = True
+            in_qualifications = False
+            continue
+
         if line == "Kvalifikasjoner:":
             in_qualifications = True
+            in_work_tasks = False
+            continue
+
+        if in_work_tasks and line.startswith("- "):
+            task_text = line[2:].strip()
+            normalized_task = task_text.lower()
+
+            if (
+                "veiledning" in normalized_task
+                or "opplæring" in normalized_task
+            ):
+                result["communication"].append(task_text)
+
             continue
 
         if in_qualifications and line.startswith("- "):

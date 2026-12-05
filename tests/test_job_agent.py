@@ -1436,6 +1436,69 @@ def test_evaluate_new_job_ad_calculates_professional_match(
     assert result["professional_match_known"] is True
 
 
+def test_calculate_technology_communication_match_returns_full_score():
+    from src.job_agent import (
+        calculate_technology_communication_match,
+    )
+
+    job_ad = {
+        "requirements": [
+            {
+                "skill": "Microsoft 365",
+                "required": True,
+            },
+        ],
+        "communication": [
+            "teknisk veiledning",
+            "opplæring av brukere",
+        ],
+    }
+
+    score = calculate_technology_communication_match(job_ad)
+
+    assert score == 5
+
+
+def test_calculate_technology_communication_match_returns_zero_without_communication():
+    from src.job_agent import (
+        calculate_technology_communication_match,
+    )
+
+    job_ad = {
+        "requirements": [
+            {
+                "skill": "Microsoft 365",
+                "required": True,
+            },
+        ],
+        "communication": [],
+    }
+
+    score = calculate_technology_communication_match(job_ad)
+
+    assert score == 0
+
+
+def test_structure_job_advertisement_extracts_communication():
+    from src.services.job_advertisement import (
+        structure_job_advertisement,
+    )
+
+    advertisement = """
+    Stilling: Systemforvalter
+    Arbeidsgiver: Eksempel AS
+
+    Arbeidsoppgaver:
+    - Teknisk veiledning og opplæring av brukere
+    """
+
+    result = structure_job_advertisement(advertisement)
+
+    assert result["communication"] == [
+        "Teknisk veiledning og opplæring av brukere"
+    ]
+
+
 def test_evaluate_new_job_ad_keeps_experience_requirement_unknown(
     tmp_path,
 ):
@@ -1968,3 +2031,76 @@ def test_evaluate_new_job_ad_builds_candidate_profile_from_configured_cv(
     ]
     assert result["professional_match"] == 30
     assert result["professional_match_known"] is True
+
+
+def test_structured_job_ad_scores_technology_and_communication():
+    from src.job_agent import (
+        calculate_technology_communication_match,
+    )
+    from src.services.job_advertisement import (
+        structure_job_advertisement,
+    )
+
+    advertisement = """
+    Stilling: Systemforvalter
+    Arbeidsgiver: Eksempel AS
+
+    Arbeidsoppgaver:
+    - Teknisk veiledning og opplæring av brukere
+
+    Kvalifikasjoner:
+    - Minimum 2 års erfaring med Microsoft 365
+    """
+
+    job_ad = structure_job_advertisement(advertisement)
+
+    score = calculate_technology_communication_match(job_ad)
+
+    assert score == 5
+
+
+def test_evaluate_job_ad_calculates_technology_communication_score(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    job_ad = {
+        "position": "Systemforvalter",
+        "company": "Eksempel AS",
+        "url": "https://example.com/systemforvalter",
+        "requirements": [
+            {
+                "skill": "Microsoft 365",
+                "required": True,
+            },
+        ],
+        "communication": [
+            "Teknisk veiledning og opplæring av brukere",
+        ],
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+    )
+
+    assert result["duplicate"] is False
+    assert result["technology_communication"] == 5
