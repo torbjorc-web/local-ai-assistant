@@ -156,3 +156,18 @@ def is_professional_match_known(
     requirement_match: dict,
 ) -> bool:
     return not bool(requirement_match["unknown"])
+
+
+def calculate_technology_communication_match(
+    job_ad: dict,
+) -> int:
+    requirements = job_ad.get("requirements", [])
+    communication = job_ad.get("communication", [])
+
+    has_technology = bool(requirements)
+    has_communication = bool(communication)
+
+    if has_technology and has_communication:
+        return 5
+
+    return 0

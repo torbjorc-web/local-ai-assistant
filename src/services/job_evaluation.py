@@ -4,6 +4,7 @@ from src.job_agent import (
     calculate_confidence_score,
     calculate_job_score,
     calculate_professional_match,
+    calculate_technology_communication_match,
     get_candidate_cv_path,
     is_professional_match_known,
     recommend_job,
@@ -40,6 +41,10 @@ def evaluate_job_ad(
         "existing_job": existing_job,
         "continue_evaluation": continue_evaluation,
     }
+
+    result["technology_communication"] = (
+        calculate_technology_communication_match(job_ad)
+    )
 
     if (
         continue_evaluation
