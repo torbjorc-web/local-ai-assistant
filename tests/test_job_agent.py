@@ -3007,6 +3007,116 @@ def test_search_jobs_runs_multiple_queries_in_priority_order():
     assert results == []
 
 
+def test_search_jobs_continues_when_one_query_returns_no_results():
+    from types import SimpleNamespace
+
+    from src.job_agent import search_jobs
+
+    class FakeSearchService:
+        def search(self, query):
+            if query == "systemforvalter Drammen":
+                return []
+
+            if query == "systemforvalter Oslo":
+                return [
+                    SimpleNamespace(
+                        title="Systemforvalter",
+                        url="https://www.finn.no/job/ad/123456789",
+                        content="Relevant jobb",
+                    )
+                ]
+
+            return []
+
+    profile = {
+        "preferred_roles": ["systemforvalter"],
+        "preferred_locations": ["Drammen", "Oslo"],
+    }
+
+    results = search_jobs(
+        profile,
+        search_service=FakeSearchService(),
+    )
+
+    assert len(results) == 1
+    assert results[0]["url"] == (
+        "https://www.finn.no/job/ad/123456789"
+    )
+    assert results[0]["query"] == "systemforvalter Oslo"
+
+
+def test_search_jobs_deduplicates_same_job_across_queries():
+    from types import SimpleNamespace
+
+    from src.job_agent import search_jobs
+
+    class FakeSearchService:
+        def search(self, query):
+            return [
+                SimpleNamespace(
+                    title="Digital rådgiver",
+                    url="https://www.finn.no/job/ad/987654321",
+                    content="Relevant jobb",
+                )
+            ]
+
+    profile = {
+        "preferred_roles": [
+            "digitaliseringsrådgiver",
+            "IT-rådgiver",
+        ],
+        "preferred_locations": ["Drammen"],
+    }
+
+    results = search_jobs(
+        profile,
+        search_service=FakeSearchService(),
+    )
+
+    assert len(results) == 1
+    assert results[0]["url"] == (
+        "https://www.finn.no/job/ad/987654321"
+    )
+
+
+def test_search_jobs_continues_when_one_search_query_fails():
+    from types import SimpleNamespace
+
+    from src.job_agent import search_jobs
+
+    class FakeSearchService:
+        def search(self, query):
+            if query == "systemforvalter Drammen":
+                raise RuntimeError("temporary search failure")
+
+            if query == "systemforvalter Oslo":
+                return [
+                    SimpleNamespace(
+                        title="Systemforvalter",
+                        url="https://www.finn.no/job/ad/246813579",
+                        content="Relevant jobb",
+                    )
+                ]
+
+            return []
+
+    profile = {
+        "preferred_roles": ["systemforvalter"],
+        "preferred_locations": ["Drammen", "Oslo"],
+    }
+
+    results = search_jobs(
+        profile,
+        search_service=FakeSearchService(),
+    )
+
+    assert len(results) == 1
+    assert results[0]["url"] == (
+        "https://www.finn.no/job/ad/246813579"
+    )
+    assert results[0]["query"] == "systemforvalter Oslo"
+
+
 def test_search_jobs_deduplicates_results_by_url():
     from src.job_agent import search_jobs
     from src.web_search import WebSearchResult
