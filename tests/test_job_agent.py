@@ -27,6 +27,35 @@ def test_job_profile_contains_location_preferences():
     assert profile["max_commute_minutes"] == 60
 
 
+def test_default_job_search_profile_is_broad():
+    from src.job_agent import (
+        build_job_search_queries,
+        default_job_search_profile,
+    )
+
+    profile = default_job_search_profile()
+
+    assert "systemforvalter" in profile["preferred_roles"]
+    assert "applikasjonsforvalter" in profile["preferred_roles"]
+    assert "Power BI" in profile["preferred_roles"]
+    assert "Microsoft 365" in profile["preferred_roles"]
+    assert "Azure" in profile["preferred_roles"]
+
+    assert profile["preferred_locations"][:3] == [
+        "Drammen",
+        "Asker",
+        "Oslo",
+    ]
+
+    queries = build_job_search_queries(profile)
+
+    assert "systemforvalter Drammen" in queries
+    assert "applikasjonsforvalter Drammen" in queries
+    assert "Power BI Oslo" in queries
+
+    assert len(queries) > 10
+
+
 def test_job_agent_rejects_clearly_senior_role():
     from src.job_agent import should_reject_job
 
@@ -3409,6 +3438,53 @@ async def test_run_daily_job_search_searches_and_evaluates_new_candidate(
     assert result["professional_match"] == 30
 
 
+@pytest.mark.anyio
+async def test_run_daily_job_search_uses_injected_page_reader(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    import src.job_agent as module
+
+    injected_page_reader = object()
+    captured = {}
+
+    monkeypatch.setattr(
+        module,
+        "search_jobs",
+        lambda profile, search_service, db_path=None: [
+            {
+                "title": "Systemforvalter",
+                "url": "https://example.com/job/123",
+                "content": "Candidate",
+                "query": "systemforvalter Drammen",
+            }
+        ],
+    )
+
+    async def fake_evaluate_job_candidate(
+        candidate,
+        page_reader,
+        db_path,
+        candidate_profile=None,
+    ):
+        captured["page_reader"] = page_reader
+        return {"recommendation": "Vurder"}
+
+    monkeypatch.setattr(
+        module,
+        "evaluate_job_candidate",
+        fake_evaluate_job_candidate,
+    )
+
+    await module.run_daily_job_search(
+        profile={"preferred_roles": ["systemforvalter"]},
+        search_service=SimpleNamespace(),
+        page_reader=injected_page_reader,
+        db_path=tmp_path / "jobs.db",
+    )
+
+    assert captured["page_reader"] is injected_page_reader
+
+
 def test_is_job_source_url_accepts_supported_job_sources():
     from src.job_agent import is_job_source_url
 
@@ -3721,3 +3797,199 @@ def test_structure_job_advertisement_parses_english_experience_requirement_from_
             "required": True,
         }
     ]
+
+
+def test_create_job_agent_runtime_preserves_injected_page_reader():
+    from src.job_agent import create_job_agent_runtime
+
+    class FakeSearchService:
+        pass
+
+    class FakePageReader:
+        async def read_page(self, url):
+            return None
+
+    search_service = FakeSearchService()
+    page_reader = FakePageReader()
+
+    runtime = create_job_agent_runtime(
+        search_service=search_service,
+        page_reader=page_reader,
+        db_path="jobs.db",
+    )
+
+    assert runtime.search_service is search_service
+    assert runtime.page_reader is page_reader
+    assert runtime.db_path == "jobs.db"
+
+
+@pytest.mark.anyio
+async def test_job_agent_runtime_runs_daily_search(monkeypatch):
+    from src.job_agent import create_job_agent_runtime
+
+    class FakeSearchService:
+        pass
+
+    class FakePageReader:
+        async def read_page(self, url):
+            return None
+
+    search_service = FakeSearchService()
+    page_reader = FakePageReader()
+    calls = []
+
+    async def fake_run_daily_job_search(
+        profile,
+        search_service,
+        page_reader,
+        db_path,
+        candidate_profile=None,
+    ):
+        calls.append(
+            {
+                "profile": profile,
+                "search_service": search_service,
+                "page_reader": page_reader,
+                "db_path": db_path,
+                "candidate_profile": candidate_profile,
+            }
+        )
+        return [{"recommendation": "SØK"}]
+
+    monkeypatch.setattr(
+        "src.job_agent.run_daily_job_search",
+        fake_run_daily_job_search,
+    )
+
+    runtime = create_job_agent_runtime(
+        search_service=search_service,
+        page_reader=page_reader,
+        db_path="jobs.db",
+    )
+
+    profile = {
+        "preferred_roles": ["systemforvalter"],
+        "preferred_locations": ["Drammen"],
+    }
+
+    results = await runtime.run_daily_search(profile)
+
+    assert results == [{"recommendation": "SØK"}]
+    assert calls[0]["search_service"] is search_service
+    assert calls[0]["page_reader"] is page_reader
+    assert calls[0]["db_path"] == "jobs.db"
+    assert calls[0]["profile"] == profile
+
+
+@pytest.mark.anyio
+async def test_job_agent_runtime_uses_default_profile_when_none_provided(
+    monkeypatch,
+):
+    import src.job_agent as module
+
+    class FakePageReader:
+        async def read_page(self, url):
+            return None
+
+    expected_profile = {
+        "preferred_roles": ["systemforvalter"],
+        "preferred_locations": ["Drammen"],
+    }
+
+    monkeypatch.setattr(
+        module,
+        "default_job_search_profile",
+        lambda: expected_profile,
+    )
+
+    calls = []
+
+    async def fake_run_daily_job_search(
+        profile,
+        search_service,
+        page_reader,
+        db_path,
+        candidate_profile=None,
+    ):
+        calls.append(profile)
+        return []
+
+    monkeypatch.setattr(
+        module,
+        "run_daily_job_search",
+        fake_run_daily_job_search,
+    )
+
+    runtime = module.create_job_agent_runtime(
+        search_service=object(),
+        page_reader=FakePageReader(),
+        db_path="jobs.db",
+    )
+
+    results = await runtime.run_daily_search()
+
+    assert results == []
+    assert calls == [expected_profile]
+
+
+@pytest.mark.anyio
+async def test_job_agent_runtime_passes_candidate_profile(monkeypatch):
+    from src.job_agent import create_job_agent_runtime
+
+    class FakePageReader:
+        async def read_page(self, url):
+            return None
+
+    candidate_profile = {
+        "skills": ["Power BI", "SQL"],
+    }
+
+    captured = {}
+
+    async def fake_run_daily_job_search(
+        profile,
+        search_service,
+        page_reader,
+        db_path,
+        candidate_profile=None,
+    ):
+        captured["candidate_profile"] = candidate_profile
+        return []
+
+    monkeypatch.setattr(
+        "src.job_agent.run_daily_job_search",
+        fake_run_daily_job_search,
+    )
+
+    runtime = create_job_agent_runtime(
+        search_service=object(),
+        page_reader=FakePageReader(),
+        db_path="jobs.db",
+    )
+
+    await runtime.run_daily_search(
+        {
+            "preferred_roles": ["systemforvalter"],
+            "preferred_locations": ["Drammen"],
+        },
+        candidate_profile=candidate_profile,
+    )
+
+    assert captured["candidate_profile"] is candidate_profile
+
+
+def test_create_job_agent_runtime_requires_page_reader_with_read_page():
+    from src.job_agent import create_job_agent_runtime
+
+    class InvalidPageReader:
+        pass
+
+    with pytest.raises(
+        TypeError,
+        match="page_reader must provide read_page",
+    ):
+        create_job_agent_runtime(
+            search_service=object(),
+            page_reader=InvalidPageReader(),
+            db_path="jobs.db",
+        )

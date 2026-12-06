@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from src.services.job_database import find_job_by_url
@@ -232,6 +233,30 @@ def is_requirements_match_known(
     return not bool(requirement_match["unknown"])
 
 
+def default_job_search_profile() -> dict:
+    return {
+        "preferred_roles": [
+            "applikasjonsforvalter",
+            "systemforvalter",
+            "IT-rådgiver",
+            "digitaliseringsrådgiver",
+            "Power BI",
+            "dataanalyse",
+            "teknisk applikasjonsstøtte",
+            "teknisk systemstøtte",
+            "Microsoft 365",
+            "Entra",
+            "Azure",
+            "junior cloud",
+        ],
+        "preferred_locations": [
+            "Drammen",
+            "Asker",
+            "Oslo",
+        ],
+    }
+
+
 def build_job_search_queries(
     profile: dict,
 ) -> list[str]:
@@ -338,6 +363,45 @@ async def evaluate_job_candidate(
         job_ad,
         db_path=db_path,
         candidate_profile=candidate_profile,
+    )
+
+
+@dataclass
+class JobAgentRuntime:
+    search_service: object
+    page_reader: object
+    db_path: object
+
+    async def run_daily_search(
+        self,
+        profile: dict | None = None,
+        candidate_profile: dict | None = None,
+    ) -> list:
+        if profile is None:
+            profile = default_job_search_profile()
+
+        return await run_daily_job_search(
+            profile,
+            search_service=self.search_service,
+            page_reader=self.page_reader,
+            db_path=self.db_path,
+            candidate_profile=candidate_profile,
+        )
+
+
+def create_job_agent_runtime(
+    *,
+    search_service,
+    page_reader,
+    db_path,
+) -> JobAgentRuntime:
+    if not callable(getattr(page_reader, "read_page", None)):
+        raise TypeError("page_reader must provide read_page")
+
+    return JobAgentRuntime(
+        search_service=search_service,
+        page_reader=page_reader,
+        db_path=db_path,
     )
 
 

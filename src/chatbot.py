@@ -69,7 +69,9 @@ class Chatbot:
     def __init__(
         self,
         project_root: Path | None = None,
+        job_agent_runtime=None,
     ):
+        self.job_agent_runtime = job_agent_runtime
         self.memory = Memory()
         self.embedding_service = EmbeddingService()
         self.document_rag = DocumentRAG()
