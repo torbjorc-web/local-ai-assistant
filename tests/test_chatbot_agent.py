@@ -16,6 +16,30 @@ def anyio_backend():
     return "asyncio"
 
 
+def test_chatbot_preserves_injected_job_agent_runtime(
+    monkeypatch,
+    tmp_path,
+):
+    from src.chatbot import Chatbot
+
+    monkeypatch.setenv(
+        "TIMEPLAN_PROJECT_ROOT",
+        str(tmp_path / "timeplan"),
+    )
+    monkeypatch.setenv(
+        "LOKAL_BOOKING_DRAMMEN_PROJECT_ROOT",
+        str(tmp_path / "lokal-booking-drammen"),
+    )
+
+    runtime = object()
+
+    chatbot = Chatbot(
+        job_agent_runtime=runtime,
+    )
+
+    assert chatbot.job_agent_runtime is runtime
+
+
 def test_timeplan_instruction_requires_both_test_commands():
     instruction = PROJECT_AGENT_INSTRUCTIONS[
         "timeplan"

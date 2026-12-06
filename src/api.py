@@ -80,7 +80,9 @@ app.mount(
 )
 
 
-def get_chatbot() -> Chatbot:
+def get_chatbot(
+    job_agent_runtime=None,
+) -> Chatbot:
     """
     Dependency used by the API.
 
@@ -89,6 +91,7 @@ def get_chatbot() -> Chatbot:
     """
     return Chatbot(
         project_root=PROJECT_ROOT,
+        job_agent_runtime=job_agent_runtime,
     )
 
 

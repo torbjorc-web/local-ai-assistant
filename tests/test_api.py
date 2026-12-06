@@ -14,7 +14,12 @@ def test_get_chatbot_uses_configured_project_root(
     observed = {}
 
     class FakeConfiguredChatbot:
-        def __init__(self, *, project_root=None):
+        def __init__(
+            self,
+            *,
+            project_root=None,
+            job_agent_runtime=None,
+        ):
             observed["project_root"] = project_root
 
     monkeypatch.setattr(
@@ -36,6 +41,32 @@ def test_get_chatbot_uses_configured_project_root(
         FakeConfiguredChatbot,
     )
     assert observed["project_root"] == tmp_path
+
+
+def test_get_chatbot_passes_job_agent_runtime(monkeypatch):
+    import src.api as api
+
+    runtime = object()
+    captured = {}
+
+    class FakeChatbot:
+        def __init__(
+            self,
+            *,
+            project_root=None,
+            job_agent_runtime=None,
+        ):
+            captured["project_root"] = project_root
+            captured["job_agent_runtime"] = job_agent_runtime
+
+    monkeypatch.setattr(api, "Chatbot", FakeChatbot)
+
+    chatbot = api.get_chatbot(
+        job_agent_runtime=runtime,
+    )
+
+    assert isinstance(chatbot, FakeChatbot)
+    assert captured["job_agent_runtime"] is runtime
 
 
 class FakeMemory:
