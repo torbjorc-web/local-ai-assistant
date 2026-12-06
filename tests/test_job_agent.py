@@ -3823,6 +3823,41 @@ def test_create_job_agent_runtime_preserves_injected_page_reader():
     assert runtime.db_path == "jobs.db"
 
 
+def test_create_job_agent_runtime_uses_configured_dependencies(monkeypatch):
+    import src.job_agent as module
+
+    class FakeSearchService:
+        pass
+
+    class FakePageReader:
+        async def read_page(self, url):
+            return None
+
+    search_service = FakeSearchService()
+    page_reader = FakePageReader()
+
+    monkeypatch.setenv(
+        "JOB_AGENT_DB_PATH",
+        "/job-agent/jobs.db",
+    )
+    monkeypatch.setattr(
+        module,
+        "WebSearchService",
+        lambda: search_service,
+    )
+    monkeypatch.setattr(
+        module,
+        "EgoBrowserService",
+        lambda: page_reader,
+    )
+
+    runtime = module.create_job_agent_runtime()
+
+    assert runtime.search_service is search_service
+    assert runtime.page_reader is page_reader
+    assert runtime.db_path == "/job-agent/jobs.db"
+
+
 @pytest.mark.anyio
 async def test_job_agent_runtime_runs_daily_search(monkeypatch):
     from src.job_agent import create_job_agent_runtime
