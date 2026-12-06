@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
+from json import JSONDecodeError
 from urllib.parse import urlparse
+
+from ollama import RequestError, ResponseError
 
 from src.services.ego_browser import EgoBrowserService
 from src.services.job_database import find_job_by_url
@@ -287,7 +291,21 @@ def search_jobs(
     seen_urls = set()
 
     for query in queries:
-        search_results = search_service.search(query)
+        try:
+            search_results = search_service.search(query)
+        except (
+            RuntimeError,
+            OSError,
+            JSONDecodeError,
+            RequestError,
+            ResponseError,
+        ) as error:
+            logging.getLogger(__name__).warning(
+                "Job search query %r failed: %s",
+                query,
+                error,
+            )
+            continue
 
         for result in search_results:
             if not is_job_source_url(result.url):
