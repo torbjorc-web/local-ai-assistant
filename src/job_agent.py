@@ -8,7 +8,10 @@ from urllib.parse import urlparse
 
 from ollama import RequestError, ResponseError
 
-from src.services.ego_browser import EgoBrowserService
+from src.services.ego_browser import (
+    EgoBrowserError,
+    EgoBrowserService,
+)
 from src.services.job_database import find_job_by_url
 from src.services.job_advertisement import (
     structure_job_advertisement,
@@ -392,6 +395,40 @@ class JobAgentRuntime:
     search_service: object
     page_reader: object
     db_path: object
+
+    async def readiness(self) -> dict:
+        from pathlib import Path
+
+        database_ready = Path(self.db_path).is_file()
+
+        cv_path = os.getenv("JOB_AGENT_CV_PATH", "")
+        cv_ready = bool(cv_path) and Path(cv_path).is_file()
+
+        try:
+            health = await self.page_reader.health()
+        except (
+            EgoBrowserError,
+            RuntimeError,
+            AttributeError,
+        ) as error:
+            logging.getLogger(__name__).warning(
+                "Job agent page reader readiness check failed: %s",
+                error,
+            )
+            page_reader_ready = False
+        else:
+            page_reader_ready = health.status == "ok"
+
+        return {
+            "ready": (
+                database_ready
+                and cv_ready
+                and page_reader_ready
+            ),
+            "database": database_ready,
+            "cv": cv_ready,
+            "page_reader": page_reader_ready,
+        }
 
     async def run_daily_search(
         self,

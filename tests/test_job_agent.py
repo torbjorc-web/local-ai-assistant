@@ -4138,3 +4138,229 @@ def test_create_job_agent_runtime_requires_page_reader_with_read_page():
             page_reader=InvalidPageReader(),
             db_path="jobs.db",
         )
+
+
+@pytest.mark.anyio
+async def test_job_agent_runtime_readiness_reports_ready(
+    monkeypatch,
+    tmp_path,
+):
+    import src.job_agent as module
+
+    db_path = tmp_path / "jobs.db"
+    db_path.write_bytes(b"database")
+
+    cv_path = tmp_path / "candidate.docx"
+    cv_path.write_bytes(b"cv")
+
+    monkeypatch.setenv(
+        "JOB_AGENT_CV_PATH",
+        str(cv_path),
+    )
+
+    class FakeSearchService:
+        pass
+
+    class FakePageReader:
+        async def read_page(self, url):
+            return None
+
+        async def health(self):
+            return type(
+                "Health",
+                (),
+                {
+                    "status": "ok",
+                },
+            )()
+
+    runtime = module.create_job_agent_runtime(
+        search_service=FakeSearchService(),
+        page_reader=FakePageReader(),
+        db_path=db_path,
+    )
+
+    readiness = await runtime.readiness()
+
+    assert readiness["ready"] is True
+    assert readiness["database"] is True
+    assert readiness["cv"] is True
+    assert readiness["page_reader"] is True
+
+
+@pytest.mark.anyio
+async def test_job_agent_runtime_readiness_supports_generic_page_reader(
+    monkeypatch,
+    tmp_path,
+):
+    import src.job_agent as module
+
+    db_path = tmp_path / "jobs.db"
+    db_path.touch()
+
+    cv_path = tmp_path / "candidate.docx"
+    cv_path.touch()
+
+    monkeypatch.setenv(
+        "JOB_AGENT_CV_PATH",
+        str(cv_path),
+    )
+
+    class FakeHealth:
+        status = "ok"
+
+    class FakePageReader:
+        async def read_page(self, url):
+            return None
+
+        async def health(self):
+            return FakeHealth()
+
+    runtime = module.create_job_agent_runtime(
+        search_service=object(),
+        page_reader=FakePageReader(),
+        db_path=db_path,
+    )
+
+    result = await runtime.readiness()
+
+    assert result["ready"] is True
+    assert result["database"] is True
+    assert result["cv"] is True
+    assert result["page_reader"] is True
+
+
+@pytest.mark.anyio
+async def test_job_agent_runtime_readiness_reports_not_ready_when_bridge_is_unavailable(
+    monkeypatch,
+    tmp_path,
+):
+    import src.job_agent as module
+
+    db_path = tmp_path / "jobs.db"
+    db_path.write_bytes(b"database")
+
+    cv_path = tmp_path / "candidate.docx"
+    cv_path.write_bytes(b"cv")
+
+    monkeypatch.setenv(
+        "JOB_AGENT_CV_PATH",
+        str(cv_path),
+    )
+
+    class FakeSearchService:
+        pass
+
+    class UnavailablePageReader:
+        async def read_page(self, url):
+            return None
+
+        async def health(self):
+            raise RuntimeError("bridge unavailable")
+
+    runtime = module.create_job_agent_runtime(
+        search_service=FakeSearchService(),
+        page_reader=UnavailablePageReader(),
+        db_path=db_path,
+    )
+
+    readiness = await runtime.readiness()
+
+    assert readiness["ready"] is False
+    assert readiness["database"] is True
+    assert readiness["cv"] is True
+    assert readiness["page_reader"] is False
+
+
+@pytest.mark.anyio
+async def test_job_agent_runtime_readiness_reports_not_ready_when_database_is_missing(
+    monkeypatch,
+    tmp_path,
+):
+    import src.job_agent as module
+
+    cv_path = tmp_path / "candidate.docx"
+    cv_path.write_bytes(b"cv")
+
+    monkeypatch.setenv(
+        "JOB_AGENT_CV_PATH",
+        str(cv_path),
+    )
+
+    class FakeSearchService:
+        pass
+
+    class HealthyPageReader:
+        async def read_page(self, url):
+            return None
+
+        async def health(self):
+            return type(
+                "Health",
+                (),
+                {
+                    "status": "ok",
+                    "ego_browser_found": True,
+                    "api_key_configured": True,
+                },
+            )()
+
+    runtime = module.create_job_agent_runtime(
+        search_service=FakeSearchService(),
+        page_reader=HealthyPageReader(),
+        db_path=tmp_path / "missing.db",
+    )
+
+    readiness = await runtime.readiness()
+
+    assert readiness["ready"] is False
+    assert readiness["database"] is False
+    assert readiness["cv"] is True
+    assert readiness["page_reader"] is True
+
+
+@pytest.mark.anyio
+async def test_job_agent_runtime_readiness_reports_not_ready_when_cv_is_missing(
+    monkeypatch,
+    tmp_path,
+):
+    import src.job_agent as module
+
+    db_path = tmp_path / "jobs.db"
+    db_path.write_bytes(b"database")
+
+    monkeypatch.setenv(
+        "JOB_AGENT_CV_PATH",
+        str(tmp_path / "missing.docx"),
+    )
+
+    class FakeSearchService:
+        pass
+
+    class HealthyPageReader:
+        async def read_page(self, url):
+            return None
+
+        async def health(self):
+            return type(
+                "Health",
+                (),
+                {
+                    "status": "ok",
+                    "ego_browser_found": True,
+                    "api_key_configured": True,
+                },
+            )()
+
+    runtime = module.create_job_agent_runtime(
+        search_service=FakeSearchService(),
+        page_reader=HealthyPageReader(),
+        db_path=db_path,
+    )
+
+    readiness = await runtime.readiness()
+
+    assert readiness["ready"] is False
+    assert readiness["database"] is True
+    assert readiness["cv"] is False
+    assert readiness["page_reader"] is True
