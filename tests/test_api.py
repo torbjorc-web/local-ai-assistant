@@ -29,6 +29,11 @@ def test_get_chatbot_uses_configured_project_root(
     )
     monkeypatch.setattr(
         api_module,
+        "create_job_agent_runtime",
+        object,
+    )
+    monkeypatch.setattr(
+        api_module,
         "PROJECT_ROOT",
         tmp_path,
         raising=False,
@@ -67,6 +72,97 @@ def test_get_chatbot_passes_job_agent_runtime(monkeypatch):
 
     assert isinstance(chatbot, FakeChatbot)
     assert captured["job_agent_runtime"] is runtime
+
+
+def test_get_chatbot_creates_default_job_agent_runtime(monkeypatch):
+    import src.api as api
+
+    runtime = object()
+    captured = {}
+
+    class FakeChatbot:
+        def __init__(
+            self,
+            project_root=None,
+            job_agent_runtime=None,
+        ):
+            captured["project_root"] = project_root
+            captured["job_agent_runtime"] = job_agent_runtime
+
+    monkeypatch.setattr(
+        api,
+        "Chatbot",
+        FakeChatbot,
+    )
+    monkeypatch.setattr(
+        api,
+        "create_job_agent_runtime",
+        lambda: runtime,
+        raising=False,
+    )
+
+    chatbot = api.get_chatbot()
+
+    assert isinstance(chatbot, FakeChatbot)
+    assert captured["job_agent_runtime"] is runtime
+
+
+def test_job_agent_readiness_endpoint():
+    from fastapi.testclient import TestClient
+
+    from src.api import app, get_chatbot
+
+    class FakeRuntime:
+        async def readiness(self):
+            return {
+                "ready": True,
+                "database": True,
+                "cv": True,
+                "page_reader": True,
+            }
+
+    class FakeChatbot:
+        job_agent_runtime = FakeRuntime()
+
+    app.dependency_overrides[get_chatbot] = lambda: FakeChatbot()
+
+    try:
+        client = TestClient(app)
+
+        response = client.get("/job-agent/readiness")
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "ready": True,
+            "database": True,
+            "cv": True,
+            "page_reader": True,
+        }
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_job_agent_readiness_endpoint_returns_503_when_runtime_is_unavailable():
+    from fastapi.testclient import TestClient
+
+    from src.api import app, get_chatbot
+
+    class FakeChatbot:
+        job_agent_runtime = None
+
+    app.dependency_overrides[get_chatbot] = lambda: FakeChatbot()
+
+    try:
+        client = TestClient(app)
+
+        response = client.get("/job-agent/readiness")
+
+        assert response.status_code == 503
+        assert response.json() == {
+            "detail": "JobAgent runtime is unavailable."
+        }
+    finally:
+        app.dependency_overrides.clear()
 
 
 class FakeMemory:
