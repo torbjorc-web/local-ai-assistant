@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
+from src.services.ego_browser import EgoBrowserService
 from src.services.job_database import find_job_by_url
 from src.services.job_advertisement import (
     structure_job_advertisement,
 )
+from src.web_search import WebSearchService
 
 
 def get_job_profile() -> dict:
@@ -391,10 +394,19 @@ class JobAgentRuntime:
 
 def create_job_agent_runtime(
     *,
-    search_service,
-    page_reader,
-    db_path,
+    search_service=None,
+    page_reader=None,
+    db_path=None,
 ) -> JobAgentRuntime:
+    if search_service is None:
+        search_service = WebSearchService()
+
+    if page_reader is None:
+        page_reader = EgoBrowserService()
+
+    if db_path is None:
+        db_path = os.environ["JOB_AGENT_DB_PATH"]
+
     if not callable(getattr(page_reader, "read_page", None)):
         raise TypeError("page_reader must provide read_page")
 
