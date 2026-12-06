@@ -27,6 +27,7 @@ from src.config import (
     SUPPORTED_DOCUMENT_EXTENSIONS,
 )
 from src.chatbot import Chatbot
+from src.job_agent import create_job_agent_runtime
 from src.schemas import (
     AgentChatRequest,
     AgentChatResponse,
@@ -89,6 +90,9 @@ def get_chatbot(
     A new Chatbot instance is created for each request.
     Persistent state is loaded from SQLite.
     """
+    if job_agent_runtime is None:
+        job_agent_runtime = create_job_agent_runtime()
+
     return Chatbot(
         project_root=PROJECT_ROOT,
         job_agent_runtime=job_agent_runtime,
@@ -99,6 +103,19 @@ ChatbotDependency = Annotated[
     Chatbot,
     Depends(get_chatbot),
 ]
+
+
+@app.get("/job-agent/readiness")
+async def job_agent_readiness(
+    chatbot: ChatbotDependency,
+):
+    if chatbot.job_agent_runtime is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="JobAgent runtime is unavailable.",
+        )
+
+    return await chatbot.job_agent_runtime.readiness()
 
 
 @app.get(
