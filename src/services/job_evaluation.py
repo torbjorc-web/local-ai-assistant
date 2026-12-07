@@ -117,7 +117,10 @@ def evaluate_job_ad(
                     job_scores
                 )
                 result["recommendation"] = recommend_job(
-                    result["job_score"]
+                    result["job_score"],
+                    commute_minutes=job_ad.get(
+                        "commute_minutes"
+                    ),
                 )
 
         result["professional_match_known"] = (

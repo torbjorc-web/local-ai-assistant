@@ -1,10 +1,16 @@
 ﻿from pathlib import Path
 
+from src.job_agent import (
+    add_job_candidate,
+    mark_job_as_applied,
+)
 from src.services.job_evaluation import evaluate_job_ad
 from src.tools.registry import ToolDefinition
 
 
 JOB_EVALUATE_TOOL_NAME = "job_evaluate"
+JOB_MARK_AS_APPLIED_TOOL_NAME = "job_mark_as_applied"
+JOB_ADD_CANDIDATE_TOOL_NAME = "job_add_candidate"
 
 
 def create_job_evaluate_tool(
@@ -54,4 +60,97 @@ def create_job_evaluate_tool(
         },
         handler=job_evaluate,
         read_only=True,
+    )
+
+
+def create_job_mark_as_applied_tool(
+    db_path: Path,
+) -> ToolDefinition:
+    async def job_mark_as_applied(
+        job_id: int,
+        date_applied: str | None = None,
+    ) -> dict:
+        return mark_job_as_applied(
+            db_path=db_path,
+            job_id=job_id,
+            date_applied=date_applied,
+        )
+
+    return ToolDefinition(
+        name=JOB_MARK_AS_APPLIED_TOOL_NAME,
+        description=(
+            "Mark an existing job as applied in the jobs database."
+        ),
+        parameters={
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "job_id": {
+                    "type": "integer",
+                },
+                "date_applied": {
+                    "type": "string",
+                },
+            },
+            "required": [
+                "job_id",
+            ],
+        },
+        handler=job_mark_as_applied,
+        read_only=False,
+    )
+
+
+def create_job_add_candidate_tool(
+    db_path: Path,
+) -> ToolDefinition:
+    async def job_add_candidate(
+        position: str,
+        company_name: str,
+        location: str | None = None,
+        deadline: str | None = None,
+        job_url: str | None = None,
+    ) -> dict:
+        return add_job_candidate(
+            db_path=db_path,
+            position=position,
+            company_name=company_name,
+            location=location,
+            deadline=deadline,
+            job_url=job_url,
+        )
+
+    return ToolDefinition(
+        name=JOB_ADD_CANDIDATE_TOOL_NAME,
+        description=(
+            "Add a new job candidate to the jobs database "
+            "with status Vurderes."
+        ),
+        parameters={
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "position": {
+                    "type": "string",
+                },
+                "company_name": {
+                    "type": "string",
+                },
+                "location": {
+                    "type": "string",
+                },
+                "deadline": {
+                    "type": "string",
+                },
+                "job_url": {
+                    "type": "string",
+                },
+            },
+            "required": [
+                "position",
+                "company_name",
+            ],
+        },
+        handler=job_add_candidate,
+        read_only=False,
     )
