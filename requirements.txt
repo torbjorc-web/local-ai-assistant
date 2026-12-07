@@ -15,6 +15,9 @@ starlette==1.10.0
 uvicorn[standard]
 python-multipart
 
+# Browser automation
+playwright
+
 # Testing
 pytest
 httpx==0.29.0
