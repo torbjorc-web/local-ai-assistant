@@ -11,12 +11,12 @@ from src.services.windows_browser_reader import (
 
 @asynccontextmanager
 async def lifespan(app):
-    startup_browser_reader()
+    await startup_browser_reader()
 
     try:
         yield
     finally:
-        shutdown_browser_reader()
+        await shutdown_browser_reader()
 
 
 app = FastAPI(
@@ -25,17 +25,17 @@ app = FastAPI(
 browser_reader = None
 
 
-def startup_browser_reader():
+async def startup_browser_reader():
     global browser_reader
 
-    browser_reader = create_windows_browser_reader()
+    browser_reader = await create_windows_browser_reader()
 
 
-def shutdown_browser_reader():
+async def shutdown_browser_reader():
     global browser_reader
 
     if browser_reader is not None:
-        browser_reader.close()
+        await browser_reader.close()
         browser_reader = None
 
 
@@ -63,7 +63,7 @@ class ReadPageRequest(BaseModel):
 
 
 @app.post("/v1/read")
-def read_page_endpoint(
+async def read_page_endpoint(
     request: ReadPageRequest,
     x_api_key: str | None = Header(
         default=None,
@@ -104,7 +104,7 @@ def read_page_endpoint(
             detail="Browser reader is unavailable.",
         )
 
-    return browser_reader.read(
+    return await browser_reader.read(
         url=request.url,
         full_page=request.full_page,
         task_name=request.task_name.strip(),

@@ -1,3 +1,6 @@
+import pytest
+
+
 def test_ego_bridge_health_reports_ready_state(
     monkeypatch,
 ):
@@ -146,7 +149,7 @@ def test_ego_bridge_read_returns_browser_result(
     observed = {}
 
     class FakeBrowserReader:
-        def read(
+        async def read(
             self,
             *,
             url,
@@ -217,7 +220,7 @@ def test_ego_bridge_read_rejects_non_http_url(
     called = []
 
     class FakeBrowserReader:
-        def read(self, **kwargs):
+        async def read(self, **kwargs):
             called.append(kwargs)
             return {}
 
@@ -260,7 +263,7 @@ def test_ego_bridge_read_rejects_empty_task_name(
     called = []
 
     class FakeBrowserReader:
-        def read(self, **kwargs):
+        async def read(self, **kwargs):
             called.append(kwargs)
             return {}
 
@@ -303,7 +306,7 @@ def test_ego_bridge_read_uses_configured_browser_reader(
     observed = {}
 
     class FakeBrowserReader:
-        def read(
+        async def read(
             self,
             *,
             url,
@@ -360,7 +363,8 @@ def test_ego_bridge_read_uses_configured_browser_reader(
     }
 
 
-def test_ego_bridge_startup_creates_browser_reader(
+@pytest.mark.anyio
+async def test_ego_bridge_startup_creates_browser_reader(
     monkeypatch,
 ):
     import src.ego_bridge_server as module
@@ -368,7 +372,7 @@ def test_ego_bridge_startup_creates_browser_reader(
     created_reader = object()
     calls = []
 
-    def fake_create_windows_browser_reader():
+    async def fake_create_windows_browser_reader():
         calls.append("create")
         return created_reader
 
@@ -381,13 +385,14 @@ def test_ego_bridge_startup_creates_browser_reader(
 
     module.browser_reader = None
 
-    module.startup_browser_reader()
+    await module.startup_browser_reader()
 
     assert calls == ["create"]
     assert module.browser_reader is created_reader
 
 
-def test_ego_bridge_shutdown_closes_browser_reader():
+@pytest.mark.anyio
+async def test_ego_bridge_shutdown_closes_browser_reader():
     import src.ego_bridge_server as module
 
     observed = {
@@ -395,13 +400,13 @@ def test_ego_bridge_shutdown_closes_browser_reader():
     }
 
     class FakeBrowserReader:
-        def close(self):
+        async def close(self):
             observed["closed"] += 1
 
     reader = FakeBrowserReader()
     module.browser_reader = reader
 
-    module.shutdown_browser_reader()
+    await module.shutdown_browser_reader()
 
     assert observed["closed"] == 1
     assert module.browser_reader is None
@@ -419,10 +424,10 @@ def test_ego_bridge_fastapi_lifecycle_starts_and_stops_browser_reader(
         "shutdown": 0,
     }
 
-    def fake_startup_browser_reader():
+    async def fake_startup_browser_reader():
         observed["startup"] += 1
 
-    def fake_shutdown_browser_reader():
+    async def fake_shutdown_browser_reader():
         observed["shutdown"] += 1
 
     monkeypatch.setattr(
@@ -446,3 +451,97 @@ def test_ego_bridge_fastapi_lifecycle_starts_and_stops_browser_reader(
 
     assert observed["startup"] == 1
     assert observed["shutdown"] == 1
+
+
+@pytest.mark.anyio
+async def test_ego_bridge_lifespan_awaits_browser_lifecycle(
+    monkeypatch,
+):
+    import src.ego_bridge_server as module
+
+    observed = []
+
+    async def fake_startup_browser_reader():
+        observed.append("startup")
+
+    async def fake_shutdown_browser_reader():
+        observed.append("shutdown")
+
+    monkeypatch.setattr(
+        module,
+        "startup_browser_reader",
+        fake_startup_browser_reader,
+    )
+    monkeypatch.setattr(
+        module,
+        "shutdown_browser_reader",
+        fake_shutdown_browser_reader,
+    )
+
+    async with module.lifespan(module.app):
+        assert observed == ["startup"]
+
+    assert observed == [
+        "startup",
+        "shutdown",
+    ]
+
+
+@pytest.mark.anyio
+async def test_ego_bridge_read_awaits_async_browser_reader(
+    monkeypatch,
+):
+    import src.ego_bridge_server as module
+
+    monkeypatch.setenv(
+        "EGO_BRIDGE_API_KEY",
+        "test-api-key",
+    )
+
+    observed = {}
+
+    class FakeBrowserReader:
+        async def read(
+            self,
+            *,
+            url,
+            full_page,
+            task_name,
+        ):
+            observed["url"] = url
+            observed["full_page"] = full_page
+            observed["task_name"] = task_name
+
+            return {
+                "task_space_id": 1,
+                "page": "page-1",
+                "title": "Example Domain",
+                "url": url,
+                "snapshot": "<html>Example</html>",
+            }
+
+    monkeypatch.setattr(
+        module,
+        "browser_reader",
+        FakeBrowserReader(),
+    )
+
+    request = module.ReadPageRequest(
+        url="https://example.com",
+        full_page=False,
+        task_name="Async smoke test",
+    )
+
+    result = await module.read_page_endpoint(
+        request,
+        x_api_key="test-api-key",
+    )
+
+    assert observed == {
+        "url": "https://example.com",
+        "full_page": False,
+        "task_name": "Async smoke test",
+    }
+
+    assert result["title"] == "Example Domain"
+    assert result["task_space_id"] == 1
