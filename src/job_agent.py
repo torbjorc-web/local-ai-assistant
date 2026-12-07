@@ -195,6 +195,9 @@ def add_job_candidate(
 ) -> dict:
     import sqlite3
 
+    if hasattr(deadline, "isoformat"):
+        deadline = deadline.isoformat()
+
     with sqlite3.connect(db_path) as connection:
         connection.row_factory = sqlite3.Row
 
@@ -287,6 +290,7 @@ def get_job_action_queue(
                 Position,
                 CompanyName,
                 Deadline,
+                JobURL,
                 Applied,
                 Status,
                 Notes,
@@ -463,6 +467,9 @@ def default_job_search_profile() -> dict:
             "Drammen",
             "Asker",
             "Oslo",
+        ],
+        "max_commute_minutes": get_job_profile()[
+            "max_commute_minutes"
         ],
     }
 
@@ -698,6 +705,76 @@ async def run_daily_job_search(
         results.append(evaluation)
 
     return results
+
+
+async def run_daily_job_workflow(
+    *,
+    today,
+    db_path,
+    search_service,
+    page_reader,
+    candidate_profile=None,
+    search_jobs_func=search_jobs,
+    evaluate_candidate_func=evaluate_job_candidate,
+    persist_candidate_func=add_job_candidate,
+) -> dict:
+    new_candidates = search_jobs_func(
+        default_job_search_profile(),
+        search_service=search_service,
+        db_path=db_path,
+    )
+
+    evaluated_candidates = []
+    duplicate_count = 0
+    created_count = 0
+
+    for candidate in new_candidates:
+        evaluation = await evaluate_candidate_func(
+            candidate,
+            page_reader=page_reader,
+            db_path=db_path,
+            candidate_profile=candidate_profile,
+        )
+
+        evaluated_candidates.append(
+            {
+                "candidate": candidate,
+                "evaluation": evaluation,
+            }
+        )
+
+        if evaluation.get("duplicate"):
+            duplicate_count += 1
+            continue
+
+        if evaluation.get("recommendation") == "STYR UNNA":
+            continue
+
+        if persist_candidate_func is not None:
+            job_ad = evaluation.get("job_ad", {})
+
+            persist_candidate_func(
+                db_path=db_path,
+                position=job_ad["position"],
+                company_name=job_ad["company"],
+                location=job_ad.get("location"),
+                deadline=job_ad.get("deadline"),
+                job_url=job_ad.get("url") or candidate.get("url"),
+            )
+            created_count += 1
+
+    action_queue = get_job_action_queue(
+        db_path=db_path,
+        today=today,
+    )
+
+    return {
+        "action_queue": action_queue,
+        "new_candidates": new_candidates,
+        "evaluated_candidates": evaluated_candidates,
+        "duplicate_count": duplicate_count,
+        "created_count": created_count,
+    }
 
 
 def is_job_source_url(
