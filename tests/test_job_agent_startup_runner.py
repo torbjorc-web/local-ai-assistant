@@ -1,0 +1,493 @@
+import pytest
+
+
+@pytest.mark.anyio
+async def test_startup_runner_waits_until_ready_before_daily_workflow():
+    from src.job_agent_startup_runner import (
+        DailyJobStartupRunner,
+    )
+
+    observed = {
+        "readiness_calls": 0,
+        "workflow_calls": 0,
+    }
+
+    class FakeRuntime:
+        search_service = object()
+        page_reader = object()
+        db_path = "jobs.db"
+
+        async def readiness(self):
+            observed["readiness_calls"] += 1
+
+            return {
+                "ready": observed["readiness_calls"] >= 2,
+                "database": True,
+                "cv": True,
+                "page_reader": (
+                    observed["readiness_calls"] >= 2
+                ),
+            }
+
+    async def fake_workflow(**kwargs):
+        observed["workflow_calls"] += 1
+
+        return {
+            "action_queue": [],
+            "new_candidates": [],
+            "evaluated_candidates": [],
+            "duplicate_count": 0,
+            "created_count": 0,
+        }
+
+    async def fake_sleep(seconds):
+        observed["sleep_seconds"] = seconds
+
+    runner = DailyJobStartupRunner(
+        runtime=FakeRuntime(),
+        workflow_func=fake_workflow,
+        sleep_func=fake_sleep,
+        retry_seconds=5,
+    )
+
+    result = await runner.run()
+
+    assert observed["readiness_calls"] == 2
+    assert observed["workflow_calls"] == 1
+    assert observed["sleep_seconds"] == 5
+
+    assert result["created_count"] == 0
+
+
+@pytest.mark.anyio
+async def test_startup_runner_stops_after_max_readiness_attempts():
+    from src.job_agent_startup_runner import (
+        DailyJobStartupRunner,
+        JobAgentStartupTimeoutError,
+    )
+
+    observed = {
+        "readiness_calls": 0,
+        "workflow_calls": 0,
+        "sleep_calls": 0,
+    }
+
+    class FakeRuntime:
+        search_service = object()
+        page_reader = object()
+        db_path = "jobs.db"
+
+        async def readiness(self):
+            observed["readiness_calls"] += 1
+
+            return {
+                "ready": False,
+                "database": True,
+                "cv": True,
+                "page_reader": False,
+            }
+
+    async def fake_workflow(**kwargs):
+        observed["workflow_calls"] += 1
+        return {}
+
+    async def fake_sleep(seconds):
+        observed["sleep_calls"] += 1
+
+    runner = DailyJobStartupRunner(
+        runtime=FakeRuntime(),
+        workflow_func=fake_workflow,
+        sleep_func=fake_sleep,
+        retry_seconds=5,
+        max_readiness_attempts=3,
+    )
+
+    with pytest.raises(
+        JobAgentStartupTimeoutError,
+    ):
+        await runner.run()
+
+    assert observed["readiness_calls"] == 3
+    assert observed["sleep_calls"] == 2
+    assert observed["workflow_calls"] == 0
+
+
+@pytest.mark.anyio
+async def test_startup_runner_passes_injected_today_to_daily_workflow():
+    from datetime import date
+
+    from src.job_agent_startup_runner import (
+        DailyJobStartupRunner,
+    )
+
+    observed = {}
+
+    class FakeRuntime:
+        search_service = object()
+        page_reader = object()
+        db_path = "jobs.db"
+
+        async def readiness(self):
+            return {
+                "ready": True,
+                "database": True,
+                "cv": True,
+                "page_reader": True,
+            }
+
+    async def fake_workflow(**kwargs):
+        observed.update(kwargs)
+
+        return {
+            "action_queue": [],
+            "new_candidates": [],
+            "evaluated_candidates": [],
+            "duplicate_count": 0,
+            "created_count": 0,
+        }
+
+    expected_today = date(2026, 12, 8)
+
+    runner = DailyJobStartupRunner(
+        runtime=FakeRuntime(),
+        workflow_func=fake_workflow,
+        today_func=lambda: expected_today,
+    )
+
+    await runner.run()
+
+    assert observed["today"] == expected_today
+
+
+@pytest.mark.anyio
+async def test_startup_runner_dry_run_disables_database_persistence():
+    from src.job_agent_startup_runner import (
+        DailyJobStartupRunner,
+    )
+
+    observed = {}
+
+    class FakeRuntime:
+        search_service = object()
+        page_reader = object()
+        db_path = "jobs.db"
+
+        async def readiness(self):
+            return {
+                "ready": True,
+                "database": True,
+                "cv": True,
+                "page_reader": True,
+            }
+
+    async def fake_workflow(**kwargs):
+        observed.update(kwargs)
+
+        return {
+            "action_queue": [],
+            "new_candidates": [],
+            "evaluated_candidates": [],
+            "duplicate_count": 0,
+            "created_count": 0,
+        }
+
+    runner = DailyJobStartupRunner(
+        runtime=FakeRuntime(),
+        workflow_func=fake_workflow,
+        dry_run=True,
+    )
+
+    result = await runner.run()
+
+    assert observed["persist_candidate_func"] is None
+    assert result["created_count"] == 0
+
+
+@pytest.mark.anyio
+async def test_startup_runner_normal_run_preserves_default_persistence():
+    from src.job_agent_startup_runner import (
+        DailyJobStartupRunner,
+    )
+
+    observed = {}
+
+    class FakeRuntime:
+        search_service = object()
+        page_reader = object()
+        db_path = "jobs.db"
+
+        async def readiness(self):
+            return {
+                "ready": True,
+                "database": True,
+                "cv": True,
+                "page_reader": True,
+            }
+
+    async def fake_workflow(**kwargs):
+        observed.update(kwargs)
+
+        return {
+            "action_queue": [],
+            "new_candidates": [],
+            "evaluated_candidates": [],
+            "duplicate_count": 0,
+            "created_count": 0,
+        }
+
+    runner = DailyJobStartupRunner(
+        runtime=FakeRuntime(),
+        workflow_func=fake_workflow,
+        dry_run=False,
+    )
+
+    await runner.run()
+
+    assert "persist_candidate_func" not in observed
+
+
+@pytest.mark.anyio
+async def test_startup_main_passes_dry_run_to_runner(
+    monkeypatch,
+):
+    import src.job_agent_startup_runner as module
+
+    runtime = object()
+    observed = {}
+
+    class FakeRunner:
+        def __init__(
+            self,
+            *,
+            runtime,
+            dry_run=False,
+        ):
+            observed["runtime"] = runtime
+            observed["dry_run"] = dry_run
+
+        async def run(self):
+            return {
+                "created_count": 0,
+            }
+
+    monkeypatch.setattr(
+        module,
+        "create_job_agent_runtime",
+        lambda: runtime,
+    )
+
+    monkeypatch.setattr(
+        module,
+        "DailyJobStartupRunner",
+        FakeRunner,
+    )
+
+    result = await module.main(
+        dry_run=True,
+    )
+
+    assert observed["runtime"] is runtime
+    assert observed["dry_run"] is True
+    assert result["created_count"] == 0
+
+
+@pytest.mark.anyio
+async def test_startup_main_creates_runtime_and_runs_runner(
+    monkeypatch,
+):
+    import src.job_agent_startup_runner as module
+
+    runtime = object()
+    observed = {}
+
+    class FakeRunner:
+        def __init__(
+            self,
+            *,
+            runtime,
+            dry_run=False,
+        ):
+            observed["runtime"] = runtime
+            observed["dry_run"] = dry_run
+
+        async def run(self):
+            observed["run"] = True
+            return {
+                "created_count": 0,
+                "duplicate_count": 0,
+                "action_queue": [],
+            }
+
+    monkeypatch.setattr(
+        module,
+        "create_job_agent_runtime",
+        lambda: runtime,
+        raising=False,
+    )
+
+    monkeypatch.setattr(
+        module,
+        "DailyJobStartupRunner",
+        FakeRunner,
+    )
+
+    result = await module.main()
+
+    assert observed["runtime"] is runtime
+    assert observed["dry_run"] is False
+    assert observed["run"] is True
+    assert result["created_count"] == 0
+
+
+def test_cli_runs_async_main(
+    monkeypatch,
+):
+    import src.job_agent_startup_runner as module
+
+    observed = {}
+    expected_result = {
+        "action_queue": [],
+        "new_candidates": [],
+        "evaluated_candidates": [],
+        "duplicate_count": 0,
+        "created_count": 0,
+    }
+
+    async def fake_main(
+        *,
+        dry_run=False,
+    ):
+        observed["dry_run"] = dry_run
+        return expected_result
+
+    def fake_asyncio_run(coro):
+        observed["asyncio_run_called"] = True
+        observed["coroutine"] = coro
+
+        try:
+            coro.send(None)
+        except StopIteration as exc:
+            return exc.value
+        finally:
+            coro.close()
+
+    monkeypatch.setattr(
+        module,
+        "main",
+        fake_main,
+    )
+
+    monkeypatch.setattr(
+        module.asyncio,
+        "run",
+        fake_asyncio_run,
+    )
+
+    result = module.run_cli([])
+
+    assert observed["asyncio_run_called"] is True
+    assert observed["coroutine"] is not None
+    assert observed["dry_run"] is False
+    assert result == expected_result
+
+
+def test_cli_parses_dry_run_flag(
+    monkeypatch,
+):
+    import src.job_agent_startup_runner as module
+
+    observed = {}
+    expected_result = {
+        "action_queue": [],
+        "new_candidates": [],
+        "evaluated_candidates": [],
+        "duplicate_count": 0,
+        "created_count": 0,
+    }
+
+    async def fake_main(
+        *,
+        dry_run=False,
+    ):
+        observed["dry_run"] = dry_run
+        return expected_result
+
+    def fake_asyncio_run(coro):
+        observed["asyncio_run_called"] = True
+
+        try:
+            coro.send(None)
+        except StopIteration as exc:
+            return exc.value
+        finally:
+            coro.close()
+
+    monkeypatch.setattr(
+        module,
+        "main",
+        fake_main,
+    )
+
+    monkeypatch.setattr(
+        module.asyncio,
+        "run",
+        fake_asyncio_run,
+    )
+
+    result = module.run_cli(
+        ["--dry-run"],
+    )
+
+    assert observed["dry_run"] is True
+    assert observed["asyncio_run_called"] is True
+    assert result == expected_result
+
+
+def test_cli_prints_dry_run_summary(
+    monkeypatch,
+    capsys,
+):
+    import src.job_agent_startup_runner as module
+
+    result = {
+        "action_queue": [
+            {"JobID": 118},
+            {"JobID": 119},
+        ],
+        "new_candidates": [
+            {"title": "Systemforvalter"},
+        ],
+        "evaluated_candidates": [
+            {"candidate": {"title": "Systemforvalter"}},
+        ],
+        "duplicate_count": 3,
+        "created_count": 0,
+    }
+
+    async def fake_main(
+        *,
+        dry_run=False,
+    ):
+        assert dry_run is True
+        return result
+
+    monkeypatch.setattr(
+        module,
+        "main",
+        fake_main,
+    )
+
+    module.run_cli(
+        ["--dry-run"],
+    )
+
+    output = capsys.readouterr().out.strip()
+
+    assert output == (
+        '{"dry_run": true, '
+        '"created_count": 0, '
+        '"duplicate_count": 3, '
+        '"new_candidates_count": 1, '
+        '"evaluated_candidates_count": 1, '
+        '"action_queue_count": 2}'
+    )

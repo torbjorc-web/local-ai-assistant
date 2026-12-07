@@ -34,3 +34,5 @@ Thumbs.db
 # SearXNG local configuration / secrets
 searxng/settings.yml
 benchmark-*.json
+
+data/logs/
