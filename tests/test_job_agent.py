@@ -2116,6 +2116,126 @@ def test_job_agent_registry_exposes_add_job_candidate_tool(
     assert "job_add_candidate" in registry.names()
 
 
+def test_job_agent_registry_exposes_action_queue_tool(
+    tmp_path,
+):
+    from src.tools import create_job_agent_tool_registry
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    assert "job_get_action_queue" in registry.names()
+
+
+def test_job_get_action_queue_tool_is_read_only(
+    tmp_path,
+):
+    from src.tools import create_job_agent_tool_registry
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    tool = registry.get("job_get_action_queue")
+
+    assert tool.read_only is True
+
+
+@pytest.mark.anyio
+async def test_job_agent_registry_executes_action_queue(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.tools import create_job_agent_tool_registry
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+        connection.executemany(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                Applied,
+                Status,
+                Notes,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    118,
+                    "Utvikler - agentisk KI og plattform",
+                    "Vygruppen",
+                    None,
+                    0,
+                    "Vurderes",
+                    "Søknadsfrist: Snarest.",
+                    "Høy",
+                ),
+                (
+                    120,
+                    "Systemforvalter",
+                    "Example AS",
+                    "2026-12-10",
+                    0,
+                    "Vurderes",
+                    None,
+                    "Høy",
+                ),
+                (
+                    116,
+                    "End User Support Analyst",
+                    "Clarksons Norway AS",
+                    "2026-12-09",
+                    1,
+                    "Søkt",
+                    None,
+                    "Høy",
+                ),
+            ],
+        )
+
+    registry = create_job_agent_tool_registry(
+        db_path=db_path,
+    )
+
+    result = await registry.execute(
+        "job_get_action_queue",
+        {
+            "today": "2026-12-08",
+        },
+    )
+
+    assert [
+        job["JobID"]
+        for job in result["jobs"]
+    ] == [
+        118,
+        120,
+    ]
+
+
 def test_job_mark_as_applied_tool_is_not_read_only(
     tmp_path,
 ):
@@ -4991,3 +5111,517 @@ def test_add_job_candidate_rejects_duplicate_job_url(tmp_path):
         ).fetchone()[0]
 
     assert count == 1
+
+
+def test_get_job_action_queue_includes_unapplied_job_due_in_two_days(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import get_job_action_queue
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                Applied,
+                Status,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                90,
+                "Rådgiver IT",
+                "Eksempel AS",
+                "2026-12-10",
+                0,
+                "Vurderes",
+                "Høy",
+            ),
+        )
+
+    result = get_job_action_queue(
+        db_path=db_path,
+        today=date(2026, 12, 8),
+    )
+
+    assert len(result) == 1
+    assert result[0]["JobID"] == 90
+    assert result[0]["Status"] == "Vurderes"
+    assert result[0]["Deadline"] == "2026-12-10"
+
+
+def test_get_job_action_queue_excludes_applied_jobs(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import get_job_action_queue
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                Applied,
+                Status,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                116,
+                "End User Support Analyst",
+                "Clarksons Norway AS",
+                "2026-12-09",
+                1,
+                "Søkt",
+                "Høy",
+            ),
+        )
+
+    result = get_job_action_queue(
+        db_path=db_path,
+        today=date(2026, 12, 8),
+    )
+
+    assert result == []
+
+
+def test_get_job_action_queue_orders_by_nearest_deadline(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import get_job_action_queue
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+        connection.executemany(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                Applied,
+                Status,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    102,
+                    "Jobb med senere frist",
+                    "Example B AS",
+                    "2026-12-10",
+                    0,
+                    "Vurderes",
+                    "Høy",
+                ),
+                (
+                    101,
+                    "Jobb med nærmeste frist",
+                    "Example A AS",
+                    "2026-12-09",
+                    0,
+                    "Vurderes",
+                    "Høy",
+                ),
+            ],
+        )
+
+    result = get_job_action_queue(
+        db_path=db_path,
+        today=date(2026, 12, 8),
+    )
+
+    assert [job["JobID"] for job in result] == [
+        101,
+        102,
+    ]
+
+
+def test_get_job_action_queue_includes_asap_job_without_deadline(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import get_job_action_queue
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                Applied,
+                Status,
+                Notes,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                118,
+                "Utvikler - agentisk KI og plattform",
+                "Vygruppen",
+                None,
+                0,
+                "Vurderes",
+                "Søknadsfrist: Snarest.",
+                "Høy",
+            ),
+        )
+
+    result = get_job_action_queue(
+        db_path=db_path,
+        today=date(2026, 12, 8),
+    )
+
+    assert [job["JobID"] for job in result] == [118]
+
+
+def test_get_job_action_queue_excludes_job_without_deadline_or_asap(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import get_job_action_queue
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                Applied,
+                Status,
+                Notes,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                119,
+                "Systemforvalter",
+                "Example AS",
+                None,
+                0,
+                "Vurderes",
+                "Interessant kandidat.",
+                "Høy",
+            ),
+        )
+
+    result = get_job_action_queue(
+        db_path=db_path,
+        today=date(2026, 12, 8),
+    )
+
+    assert result == []
+
+
+def test_get_job_action_queue_on_december_8_includes_december_10_deadline(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import get_job_action_queue
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                Applied,
+                Status,
+                Notes,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                120,
+                "Systemforvalter",
+                "Example AS",
+                "2026-12-10",
+                0,
+                "Vurderes",
+                None,
+                "Høy",
+            ),
+        )
+
+    result = get_job_action_queue(
+        db_path=db_path,
+        today=date(2026, 12, 8),
+    )
+
+    assert [job["JobID"] for job in result] == [120]
+
+
+def test_get_job_action_queue_on_december_10_includes_december_12_and_13_deadlines(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import get_job_action_queue
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+        connection.executemany(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                Applied,
+                Status,
+                Notes,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    121,
+                    "Systemforvalter",
+                    "Example A AS",
+                    "2026-12-12",
+                    0,
+                    "Vurderes",
+                    None,
+                    "Høy",
+                ),
+                (
+                    122,
+                    "IT-rådgiver",
+                    "Example B AS",
+                    "2026-12-13",
+                    0,
+                    "Vurderes",
+                    None,
+                    "Høy",
+                ),
+            ],
+        )
+
+    result = get_job_action_queue(
+        db_path=db_path,
+        today=date(2026, 12, 10),
+    )
+
+    assert [job["JobID"] for job in result] == [
+        121,
+        122,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("today", "deadline"),
+    [
+        ("2026-12-11", "2026-12-14"),  # Friday -> Monday
+        ("2026-12-12", "2026-12-14"),  # Saturday -> Monday
+        ("2026-12-13", "2026-12-14"),  # Sunday -> Monday
+    ],
+)
+def test_get_job_action_queue_carries_weekend_through_monday(
+    tmp_path,
+    today,
+    deadline,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import get_job_action_queue
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                Applied,
+                Status,
+                Notes,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                123,
+                "Systemforvalter",
+                "Example AS",
+                deadline,
+                0,
+                "Vurderes",
+                None,
+                "Høy",
+            ),
+        )
+
+    result = get_job_action_queue(
+        db_path=db_path,
+        today=date.fromisoformat(today),
+    )
+
+    assert [job["JobID"] for job in result] == [123]
