@@ -3,9 +3,11 @@ from pathlib import Path
 from src.tools.job_agent_tool import (
     JOB_ADD_CANDIDATE_TOOL_NAME,
     JOB_EVALUATE_TOOL_NAME,
+    JOB_GET_ACTION_QUEUE_TOOL_NAME,
     JOB_MARK_AS_APPLIED_TOOL_NAME,
     create_job_add_candidate_tool,
     create_job_evaluate_tool,
+    create_job_get_action_queue_tool,
     create_job_mark_as_applied_tool,
 )
 from src.tools.ego_browser_tool import (
@@ -112,6 +114,12 @@ def create_job_agent_tool_registry(
     )
 
     registry.register(
+        create_job_get_action_queue_tool(
+            db_path=db_path,
+        )
+    )
+
+    registry.register(
         create_web_search_tool(
             search_service=search_service,
         )
@@ -124,6 +132,7 @@ __all__ = [
     "EGO_READ_PAGE_TOOL_NAME",
     "JOB_ADD_CANDIDATE_TOOL_NAME",
     "JOB_EVALUATE_TOOL_NAME",
+    "JOB_GET_ACTION_QUEUE_TOOL_NAME",
     "JOB_MARK_AS_APPLIED_TOOL_NAME",
     "PROJECT_GIT_DIFF_TOOL_NAME",
     "PROJECT_GIT_STATUS_TOOL_NAME",
@@ -143,6 +152,7 @@ __all__ = [
     "create_job_agent_tool_registry",
     "create_job_add_candidate_tool",
     "create_job_evaluate_tool",
+    "create_job_get_action_queue_tool",
     "create_job_mark_as_applied_tool",
     "create_project_git_diff_tool",
     "create_project_git_status_tool",

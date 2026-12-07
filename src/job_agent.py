@@ -255,6 +255,79 @@ def add_job_candidate(
     return dict(row)
 
 
+def calculate_action_queue_days_ahead(today) -> int:
+    weekday = today.weekday()
+
+    if weekday in (3, 4):
+        return 3
+
+    return 2
+
+
+def get_job_action_queue(
+    db_path,
+    today,
+) -> list[dict]:
+    import sqlite3
+    from datetime import date
+
+    days_ahead = calculate_action_queue_days_ahead(today)
+
+    deadline_limit = date.fromordinal(
+        today.toordinal() + days_ahead
+    )
+
+    with sqlite3.connect(db_path) as connection:
+        connection.row_factory = sqlite3.Row
+
+        rows = connection.execute(
+            """
+            SELECT
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                Applied,
+                Status,
+                Notes,
+                Priority
+            FROM jobs
+            WHERE Applied = 0
+              AND Status = 'Vurderes'
+            """
+        ).fetchall()
+
+    result = []
+
+    for row in rows:
+        item = dict(row)
+        notes = str(item.get("Notes") or "")
+        is_asap = "snarest" in notes.lower()
+
+        if is_asap:
+            result.append(item)
+            continue
+
+        if item["Deadline"] is None:
+            continue
+
+        deadline = date.fromisoformat(
+            item["Deadline"]
+        )
+
+        if today <= deadline <= deadline_limit:
+            result.append(item)
+
+    result.sort(
+        key=lambda item: (
+            item["Deadline"] is not None,
+            item["Deadline"] or "",
+        )
+    )
+
+    return result
+
+
 def get_candidate_cv_path():
     import os
     from pathlib import Path

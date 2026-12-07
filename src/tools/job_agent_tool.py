@@ -2,6 +2,7 @@
 
 from src.job_agent import (
     add_job_candidate,
+    get_job_action_queue,
     mark_job_as_applied,
 )
 from src.services.job_evaluation import evaluate_job_ad
@@ -11,6 +12,7 @@ from src.tools.registry import ToolDefinition
 JOB_EVALUATE_TOOL_NAME = "job_evaluate"
 JOB_MARK_AS_APPLIED_TOOL_NAME = "job_mark_as_applied"
 JOB_ADD_CANDIDATE_TOOL_NAME = "job_add_candidate"
+JOB_GET_ACTION_QUEUE_TOOL_NAME = "job_get_action_queue"
 
 
 def create_job_evaluate_tool(
@@ -153,4 +155,44 @@ def create_job_add_candidate_tool(
         },
         handler=job_add_candidate,
         read_only=False,
+    )
+
+
+def create_job_get_action_queue_tool(
+    db_path: Path,
+) -> ToolDefinition:
+    async def job_get_action_queue(
+        today: str,
+    ) -> dict:
+        from datetime import date
+
+        jobs = get_job_action_queue(
+            db_path=db_path,
+            today=date.fromisoformat(today),
+        )
+
+        return {
+            "jobs": jobs,
+        }
+
+    return ToolDefinition(
+        name=JOB_GET_ACTION_QUEUE_TOOL_NAME,
+        description=(
+            "Get unapplied job candidates that need attention "
+            "based on their application deadlines."
+        ),
+        parameters={
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "today": {
+                    "type": "string",
+                },
+            },
+            "required": [
+                "today",
+            ],
+        },
+        handler=job_get_action_queue,
+        read_only=True,
     )
