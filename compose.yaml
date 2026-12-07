@@ -49,7 +49,7 @@ services:
       - ./data:/app/data
       - ../timeplan:/projects/timeplan:ro
       - ../lokal-booking-drammen:/projects/lokal-booking-drammen:ro
-      - C:/Users/torbj/jobs.db:/job-agent/jobs.db:ro
+      - C:/Users/torbj/jobs.db:/job-agent/jobs.db
       - "C:/Users/torbj/OneDrive/Torbjorn_Carlsen_CV ny.docx:/job-agent/candidate.docx:ro"
       - timeplan_frontend_node_modules:/projects/timeplan/node_modules
       - timeplan_backend_node_modules:/projects/timeplan/server/node_modules
