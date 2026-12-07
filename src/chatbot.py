@@ -60,7 +60,13 @@ PROJECT_AGENT_INSTRUCTIONS = {
         "Vurderinger skal bygge på kandidatens CV, jobs.db og "
         "dokumentert informasjon. "
         "Ukjent informasjon skal ikke behandles som manglende kompetanse. "
-        "Du skal ikke endre CV, jobs.db eller sende jobbsøknader."
+        "Når brukeren spør hva som haster, hva som skal prioriteres, "
+        "eller hvilke jobber som bør behandles eller søkes nå, skal du "
+        "bruke job_get_action_queue. "
+        "Du skal ikke endre CV eller sende jobbsøknader. "
+        "Du kan bare endre jobs.db gjennom de avgrensede verktøyene "
+        "job_add_candidate og job_mark_as_applied, og bare når write approval "
+        "er gitt."
     ),
 }
 
