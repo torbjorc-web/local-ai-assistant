@@ -155,6 +155,7 @@ async def test_job_action_queue_result_is_returned_to_model_before_final_answer(
                 Position TEXT NOT NULL,
                 CompanyName TEXT NOT NULL,
                 Deadline DATE,
+                JobURL TEXT,
                 Applied INTEGER DEFAULT 0,
                 Status TEXT DEFAULT 'Vurderes',
                 Notes TEXT,

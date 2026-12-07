@@ -2160,6 +2160,7 @@ async def test_job_agent_registry_executes_action_queue(
                 Position TEXT NOT NULL,
                 CompanyName TEXT NOT NULL,
                 Deadline DATE,
+                JobURL TEXT,
                 Applied INTEGER DEFAULT 0,
                 Status TEXT DEFAULT 'Vurderes',
                 Notes TEXT,
@@ -2619,12 +2620,12 @@ def test_calculate_deadline_priority_returns_full_score_with_five_days_left():
     from src.job_agent import calculate_deadline_priority
 
     job = {
-        "deadline": date(2026, 12, 10),
+        "deadline": date(2026, 12, 12),
     }
 
     score = calculate_deadline_priority(
         job,
-        today=date(2026, 12, 5),
+        today=date(2026, 12, 7),
     )
 
     assert score == 5
@@ -5113,6 +5114,91 @@ def test_add_job_candidate_rejects_duplicate_job_url(tmp_path):
     assert count == 1
 
 
+def test_add_job_candidate_serializes_date_before_sqlite_write(
+    tmp_path,
+    monkeypatch,
+):
+    import sqlite3
+    from datetime import date
+
+    import src.job_agent as module
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Location TEXT,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes'
+            )
+            """
+        )
+
+    real_connect = sqlite3.connect
+    observed = {}
+
+    class RecordingConnection:
+        def __init__(self, connection):
+            self._connection = connection
+
+        def __enter__(self):
+            self._connection.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self._connection.__exit__(*args)
+
+        @property
+        def row_factory(self):
+            return self._connection.row_factory
+
+        @row_factory.setter
+        def row_factory(self, value):
+            self._connection.row_factory = value
+
+        def execute(self, sql, parameters=()):
+            if "INSERT INTO jobs" in sql:
+                observed["parameters"] = parameters
+
+            return self._connection.execute(
+                sql,
+                parameters,
+            )
+
+    def recording_connect(*args, **kwargs):
+        return RecordingConnection(
+            real_connect(*args, **kwargs)
+        )
+
+    monkeypatch.setattr(
+        sqlite3,
+        "connect",
+        recording_connect,
+    )
+
+    module.add_job_candidate(
+        db_path=db_path,
+        position="Systemforvalter",
+        company_name="Example AS",
+        location="Drammen",
+        deadline=date(2026, 12, 10),
+        job_url="https://example.com/jobs/systemforvalter",
+    )
+
+    assert observed["parameters"][3] == "2026-12-10"
+    assert isinstance(
+        observed["parameters"][3],
+        str,
+    )
+
+
 def test_get_job_action_queue_includes_unapplied_job_due_in_two_days(
     tmp_path,
 ):
@@ -5131,6 +5217,7 @@ def test_get_job_action_queue_includes_unapplied_job_due_in_two_days(
                 Position TEXT NOT NULL,
                 CompanyName TEXT NOT NULL,
                 Deadline DATE,
+                JobURL TEXT,
                 Applied INTEGER DEFAULT 0,
                 Status TEXT DEFAULT 'Vurderes',
                 Notes TEXT,
@@ -5191,6 +5278,7 @@ def test_get_job_action_queue_excludes_applied_jobs(
                 Position TEXT NOT NULL,
                 CompanyName TEXT NOT NULL,
                 Deadline DATE,
+                JobURL TEXT,
                 Applied INTEGER DEFAULT 0,
                 Status TEXT DEFAULT 'Vurderes',
                 Notes TEXT,
@@ -5248,6 +5336,7 @@ def test_get_job_action_queue_orders_by_nearest_deadline(
                 Position TEXT NOT NULL,
                 CompanyName TEXT NOT NULL,
                 Deadline DATE,
+                JobURL TEXT,
                 Applied INTEGER DEFAULT 0,
                 Status TEXT DEFAULT 'Vurderes',
                 Notes TEXT,
@@ -5320,6 +5409,7 @@ def test_get_job_action_queue_includes_asap_job_without_deadline(
                 Position TEXT NOT NULL,
                 CompanyName TEXT NOT NULL,
                 Deadline DATE,
+                JobURL TEXT,
                 Applied INTEGER DEFAULT 0,
                 Status TEXT DEFAULT 'Vurderes',
                 Notes TEXT,
@@ -5380,6 +5470,7 @@ def test_get_job_action_queue_excludes_job_without_deadline_or_asap(
                 Position TEXT NOT NULL,
                 CompanyName TEXT NOT NULL,
                 Deadline DATE,
+                JobURL TEXT,
                 Applied INTEGER DEFAULT 0,
                 Status TEXT DEFAULT 'Vurderes',
                 Notes TEXT,
@@ -5440,6 +5531,7 @@ def test_get_job_action_queue_on_december_8_includes_december_10_deadline(
                 Position TEXT NOT NULL,
                 CompanyName TEXT NOT NULL,
                 Deadline DATE,
+                JobURL TEXT,
                 Applied INTEGER DEFAULT 0,
                 Status TEXT DEFAULT 'Vurderes',
                 Notes TEXT,
@@ -5500,6 +5592,7 @@ def test_get_job_action_queue_on_december_10_includes_december_12_and_13_deadlin
                 Position TEXT NOT NULL,
                 CompanyName TEXT NOT NULL,
                 Deadline DATE,
+                JobURL TEXT,
                 Applied INTEGER DEFAULT 0,
                 Status TEXT DEFAULT 'Vurderes',
                 Notes TEXT,
@@ -5585,6 +5678,7 @@ def test_get_job_action_queue_carries_weekend_through_monday(
                 Position TEXT NOT NULL,
                 CompanyName TEXT NOT NULL,
                 Deadline DATE,
+                JobURL TEXT,
                 Applied INTEGER DEFAULT 0,
                 Status TEXT DEFAULT 'Vurderes',
                 Notes TEXT,
@@ -5625,3 +5719,1910 @@ def test_get_job_action_queue_carries_weekend_through_monday(
     )
 
     assert [job["JobID"] for job in result] == [123]
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_returns_action_queue_and_new_candidates(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                Applied,
+                Status,
+                Notes,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                118,
+                "Utvikler - agentisk KI og plattform",
+                "Vygruppen",
+                None,
+                0,
+                "Vurderes",
+                "Søknadsfrist: Snarest.",
+                "Høy",
+            ),
+        )
+
+    action_queue = [
+        {
+            "JobID": 118,
+            "Position": "Utvikler - agentisk KI og plattform",
+            "CompanyName": "Vygruppen",
+            "Deadline": None,
+            "JobURL": None,
+            "Applied": 0,
+            "Status": "Vurderes",
+            "Notes": "Søknadsfrist: Snarest.",
+            "Priority": "Høy",
+        }
+    ]
+
+    new_candidates = [
+        {
+            "title": "Systemforvalter",
+            "url": "https://example.com/jobs/systemforvalter",
+            "query": "systemforvalter Drammen",
+        }
+    ]
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return new_candidates
+
+    async def fake_evaluate_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        return {
+            "recommendation": "VURDER",
+        }
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 8),
+        db_path=db_path,
+        search_service=object(),
+        page_reader=object(),
+        search_jobs_func=fake_search_jobs,
+        evaluate_candidate_func=fake_evaluate_candidate,
+        persist_candidate_func=None,
+    )
+
+    assert result == {
+        "action_queue": action_queue,
+        "new_candidates": new_candidates,
+        "evaluated_candidates": [
+            {
+                "candidate": new_candidates[0],
+                "evaluation": {
+                    "recommendation": "VURDER",
+                },
+            }
+        ],
+        "duplicate_count": 0,
+        "created_count": 0,
+    }
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_loads_action_queue_from_database(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                Applied,
+                Status,
+                Notes,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                118,
+                "Utvikler - agentisk KI og plattform",
+                "Vygruppen",
+                None,
+                0,
+                "Vurderes",
+                "Søknadsfrist: Snarest.",
+                "Høy",
+            ),
+        )
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return []
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 8),
+        db_path=db_path,
+        search_service=object(),
+        page_reader=object(),
+        search_jobs_func=fake_search_jobs,
+    )
+
+    assert [
+        job["JobID"]
+        for job in result["action_queue"]
+    ] == [118]
+
+    assert result["new_candidates"] == []
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_searches_for_new_candidates(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    expected_candidates = [
+        {
+            "title": "Systemforvalter",
+            "url": "https://example.com/jobs/systemforvalter",
+            "query": "systemforvalter Drammen",
+        }
+    ]
+
+    class FakeSearchService:
+        pass
+
+    search_service = FakeSearchService()
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return expected_candidates
+
+    async def fake_evaluate_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        return {}
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 8),
+        db_path=db_path,
+        search_service=search_service,
+        page_reader=object(),
+        search_jobs_func=fake_search_jobs,
+        evaluate_candidate_func=fake_evaluate_candidate,
+        persist_candidate_func=None,
+    )
+
+    assert result["action_queue"] == []
+    assert result["new_candidates"] == expected_candidates
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_uses_default_search_profile(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    observed = {}
+
+    class FakeSearchService:
+        pass
+
+    search_service = FakeSearchService()
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        observed["profile"] = profile
+        return []
+
+    await run_daily_job_workflow(
+        today=date(2026, 12, 8),
+        db_path=db_path,
+        search_service=search_service,
+        page_reader=object(),
+        search_jobs_func=fake_search_jobs,
+    )
+
+    profile = observed["profile"]
+
+    assert profile["preferred_locations"] == [
+        "Drammen",
+        "Asker",
+        "Oslo",
+    ]
+
+    assert profile["max_commute_minutes"] == 65
+
+    assert "systemforvalter" in profile["preferred_roles"]
+    assert "applikasjonsforvalter" in profile["preferred_roles"]
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_reads_new_candidate_pages(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    candidates = [
+        {
+            "title": "Systemforvalter",
+            "url": "https://example.com/jobs/systemforvalter",
+            "query": "systemforvalter Drammen",
+        }
+    ]
+
+    class FakeSearchService:
+        pass
+
+    class FakePage:
+        title = "Systemforvalter"
+        url = "https://example.com/jobs/systemforvalter"
+        snapshot = "Stillingsannonse for systemforvalter."
+
+    class FakePageReader:
+        def __init__(self):
+            self.urls = []
+
+        async def read_page(self, url):
+            self.urls.append(url)
+            return FakePage()
+
+    page_reader = FakePageReader()
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return candidates
+
+    async def fake_evaluate_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        await page_reader.read_page(candidate["url"])
+        return {}
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 8),
+        db_path=db_path,
+        search_service=FakeSearchService(),
+        page_reader=page_reader,
+        search_jobs_func=fake_search_jobs,
+        evaluate_candidate_func=fake_evaluate_candidate,
+        persist_candidate_func=None,
+    )
+
+    assert page_reader.urls == [
+        "https://example.com/jobs/systemforvalter"
+    ]
+
+    assert len(result["new_candidates"]) == 1
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_evaluates_new_candidates(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    candidates = [
+        {
+            "title": "Systemforvalter",
+            "url": "https://example.com/jobs/systemforvalter",
+            "query": "systemforvalter Drammen",
+        }
+    ]
+
+    candidate_profile = {
+        "skills": {
+            "systemforvaltning": {
+                "status": "documented",
+                "evidence": ["Relevant erfaring"],
+                "evidence_types": ["competence"],
+            }
+        }
+    }
+
+    class FakeSearchService:
+        pass
+
+    class FakePage:
+        title = "Systemforvalter"
+        url = "https://example.com/jobs/systemforvalter"
+        snapshot = "Stillingsannonse"
+
+    class FakePageReader:
+        async def read_page(self, url):
+            return FakePage()
+
+    observed = {}
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return candidates
+
+    async def fake_evaluate_job_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        observed["candidate"] = candidate
+        observed["candidate_profile"] = candidate_profile
+
+        return {
+            "duplicate": False,
+            "job_score": 85,
+            "recommendation": "SØK",
+        }
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 8),
+        db_path=db_path,
+        search_service=FakeSearchService(),
+        page_reader=FakePageReader(),
+        search_jobs_func=fake_search_jobs,
+        candidate_profile=candidate_profile,
+        evaluate_candidate_func=fake_evaluate_job_candidate,
+        persist_candidate_func=None,
+    )
+
+    assert observed["candidate"] == candidates[0]
+    assert observed["candidate_profile"] == candidate_profile
+
+    assert result["evaluated_candidates"] == [
+        {
+            "candidate": candidates[0],
+            "evaluation": {
+                "duplicate": False,
+                "job_score": 85,
+                "recommendation": "SØK",
+            },
+        }
+    ]
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_does_not_persist_duplicate_candidate(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    candidate = {
+        "title": "Systemforvalter",
+        "url": "https://example.com/jobs/systemforvalter",
+        "query": "systemforvalter Drammen",
+    }
+
+    class FakeSearchService:
+        pass
+
+    class FakePageReader:
+        pass
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return [candidate]
+
+    async def fake_evaluate_job_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        return {
+            "duplicate": True,
+            "existing_job": {
+                "JobID": 42,
+                "Status": "Søkt",
+                "Applied": 1,
+            },
+            "continue_evaluation": False,
+        }
+
+    persisted = []
+
+    def fake_persist_candidate(
+        *,
+        db_path,
+        position,
+        company_name,
+        location=None,
+        deadline=None,
+        job_url=None,
+    ):
+        persisted.append(
+            {
+                "db_path": db_path,
+                "position": position,
+                "company_name": company_name,
+                "location": location,
+                "deadline": deadline,
+                "job_url": job_url,
+            }
+        )
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 8),
+        db_path=db_path,
+        search_service=FakeSearchService(),
+        page_reader=FakePageReader(),
+        search_jobs_func=fake_search_jobs,
+        evaluate_candidate_func=fake_evaluate_job_candidate,
+        persist_candidate_func=fake_persist_candidate,
+    )
+
+    assert persisted == []
+    assert result["duplicate_count"] == 1
+    assert result["created_count"] == 0
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_persists_relevant_new_candidate(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    candidate = {
+        "title": "Systemforvalter",
+        "url": "https://example.com/jobs/systemforvalter",
+        "query": "systemforvalter Drammen",
+    }
+
+    evaluation = {
+        "duplicate": False,
+        "continue_evaluation": True,
+        "job_score": 85,
+        "recommendation": "SØK",
+        "job_ad": {
+            "position": "Systemforvalter",
+            "company": "Example AS",
+            "location": "Drammen",
+            "deadline": date(2026, 12, 10),
+            "url": "https://example.com/jobs/systemforvalter",
+        },
+    }
+
+    class FakeSearchService:
+        pass
+
+    class FakePageReader:
+        pass
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return [candidate]
+
+    async def fake_evaluate_job_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        return evaluation
+
+    persisted = []
+
+    def fake_persist_candidate(
+        *,
+        db_path,
+        position,
+        company_name,
+        location=None,
+        deadline=None,
+        job_url=None,
+    ):
+        persisted.append(
+            {
+                "db_path": db_path,
+                "position": position,
+                "company_name": company_name,
+                "location": location,
+                "deadline": deadline,
+                "job_url": job_url,
+            }
+        )
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 8),
+        db_path=db_path,
+        search_service=FakeSearchService(),
+        page_reader=FakePageReader(),
+        search_jobs_func=fake_search_jobs,
+        evaluate_candidate_func=fake_evaluate_job_candidate,
+        persist_candidate_func=fake_persist_candidate,
+    )
+
+    assert persisted == [
+        {
+            "db_path": db_path,
+            "position": "Systemforvalter",
+            "company_name": "Example AS",
+            "location": "Drammen",
+            "deadline": date(2026, 12, 10),
+            "job_url": candidate["url"],
+        }
+    ]
+
+    assert result["duplicate_count"] == 0
+    assert result["created_count"] == 1
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_does_not_persist_rejected_candidate(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    candidate = {
+        "title": "Senior Developer",
+        "url": "https://example.com/jobs/senior-developer",
+        "query": "developer Oslo",
+    }
+
+    class FakeSearchService:
+        pass
+
+    class FakePageReader:
+        pass
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return [candidate]
+
+    async def fake_evaluate_job_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        return {
+            "duplicate": False,
+            "continue_evaluation": True,
+            "job_score": 35,
+            "recommendation": "STYR UNNA",
+        }
+
+    persisted = []
+
+    def fake_persist_candidate(
+        *,
+        db_path,
+        position,
+        company_name,
+        location=None,
+        deadline=None,
+        job_url=None,
+    ):
+        persisted.append(
+            {
+                "db_path": db_path,
+                "position": position,
+                "company_name": company_name,
+                "location": location,
+                "deadline": deadline,
+                "job_url": job_url,
+            }
+        )
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 8),
+        db_path=db_path,
+        search_service=FakeSearchService(),
+        page_reader=FakePageReader(),
+        search_jobs_func=fake_search_jobs,
+        evaluate_candidate_func=fake_evaluate_job_candidate,
+        persist_candidate_func=fake_persist_candidate,
+    )
+
+    assert persisted == []
+    assert result["created_count"] == 0
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_persists_candidate_to_review(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    candidate = {
+        "title": "IT-rådgiver",
+        "url": "https://example.com/jobs/it-radgiver",
+        "query": "IT-rådgiver Oslo",
+    }
+
+    evaluation = {
+        "duplicate": False,
+        "continue_evaluation": True,
+        "job_score": 70,
+        "recommendation": "VURDER",
+        "job_ad": {
+            "position": "IT-rådgiver",
+            "company": "Example AS",
+            "location": "Oslo",
+            "deadline": None,
+            "url": "https://example.com/jobs/it-radgiver",
+        },
+    }
+
+    class FakeSearchService:
+        pass
+
+    class FakePageReader:
+        pass
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return [candidate]
+
+    async def fake_evaluate_job_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        return evaluation
+
+    persisted = []
+
+    def fake_persist_candidate(
+        *,
+        db_path,
+        position,
+        company_name,
+        location=None,
+        deadline=None,
+        job_url=None,
+    ):
+        persisted.append(
+            {
+                "db_path": db_path,
+                "position": position,
+                "company_name": company_name,
+                "location": location,
+                "deadline": deadline,
+                "job_url": job_url,
+            }
+        )
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 8),
+        db_path=db_path,
+        search_service=FakeSearchService(),
+        page_reader=FakePageReader(),
+        search_jobs_func=fake_search_jobs,
+        evaluate_candidate_func=fake_evaluate_job_candidate,
+        persist_candidate_func=fake_persist_candidate,
+    )
+
+    assert persisted == [
+        {
+            "db_path": db_path,
+            "position": "IT-rådgiver",
+            "company_name": "Example AS",
+            "location": "Oslo",
+            "deadline": None,
+            "job_url": candidate["url"],
+        }
+    ]
+    assert result["created_count"] == 1
+    assert result["duplicate_count"] == 0
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_v1_acceptance(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+    today = date(2026, 12, 8)
+
+    applied_url = (
+        "https://example.com/jobs/already-applied"
+    )
+    relevant_url = (
+        "https://example.com/jobs/systemforvalter"
+    )
+    rejected_url = (
+        "https://example.com/jobs/senior-developer"
+    )
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Location TEXT,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                DateApplied DATE,
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Location,
+                Deadline,
+                JobURL,
+                Applied,
+                Status,
+                DateApplied,
+                Notes,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                116,
+                "End User Support Analyst",
+                "Existing AS",
+                "Oslo",
+                "2026-12-09",
+                applied_url,
+                1,
+                "Søkt",
+                "2026-12-07",
+                "Originalt notat",
+                "Høy",
+            ),
+        )
+
+    candidates = [
+        {
+            "title": "End User Support Analyst",
+            "url": applied_url,
+            "query": "IT-support Oslo",
+        },
+        {
+            "title": "Systemforvalter",
+            "url": relevant_url,
+            "query": "systemforvalter Drammen",
+        },
+        {
+            "title": "Senior Developer",
+            "url": rejected_url,
+            "query": "developer Oslo",
+        },
+    ]
+
+    job_ads = {
+        applied_url: {
+            "position": "End User Support Analyst",
+            "company": "Existing AS",
+            "location": "Oslo",
+            "deadline": date(2026, 12, 9),
+            "url": applied_url,
+            "commute_minutes": 55,
+            "requirements": [],
+        },
+        relevant_url: {
+            "position": "Systemforvalter",
+            "company": "Relevant AS",
+            "location": "Drammen",
+            "deadline": date(2026, 12, 10),
+            "url": relevant_url,
+            "commute_minutes": 30,
+            "requirements": [],
+        },
+        rejected_url: {
+            "position": "Senior Developer",
+            "company": "Rejected AS",
+            "location": "Oslo",
+            "deadline": date(2026, 12, 10),
+            "url": rejected_url,
+            "commute_minutes": 45,
+            "requirements": [],
+        },
+    }
+
+    class FakeSearchService:
+        pass
+
+    class FakePageReader:
+        pass
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return candidates
+
+    async def evaluate_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        job_ad = job_ads[candidate["url"]]
+
+        duplicate_result = evaluate_job_ad(
+            job_ad,
+            db_path=db_path,
+            candidate_profile=candidate_profile,
+            today=today,
+        )
+
+        if duplicate_result["duplicate"]:
+            duplicate_result["job_ad"] = job_ad
+            return duplicate_result
+
+        if candidate["url"] == rejected_url:
+            return {
+                "duplicate": False,
+                "existing_job": None,
+                "continue_evaluation": True,
+                "job_score": 30,
+                "recommendation": "STYR UNNA",
+                "job_ad": job_ad,
+            }
+
+        return {
+            "duplicate": False,
+            "existing_job": None,
+            "continue_evaluation": True,
+            "job_score": 85,
+            "recommendation": "SØK",
+            "job_ad": job_ad,
+        }
+
+    workflow_kwargs = {
+        "today": today,
+        "db_path": db_path,
+        "search_service": FakeSearchService(),
+        "page_reader": FakePageReader(),
+        "search_jobs_func": fake_search_jobs,
+        "evaluate_candidate_func": evaluate_candidate,
+        "candidate_profile": {
+            "skills": {},
+        },
+    }
+
+    first_result = await run_daily_job_workflow(
+        **workflow_kwargs
+    )
+
+    with sqlite3.connect(db_path) as connection:
+        connection.row_factory = sqlite3.Row
+
+        state_after_first_run = [
+            dict(row)
+            for row in connection.execute(
+                """
+                SELECT
+                    JobID,
+                    Position,
+                    CompanyName,
+                    Location,
+                    Deadline,
+                    JobURL,
+                    Applied,
+                    Status,
+                    DateApplied,
+                    Notes,
+                    Priority
+                FROM jobs
+                ORDER BY JobID
+                """
+            ).fetchall()
+        ]
+
+    second_result = await run_daily_job_workflow(
+        **workflow_kwargs
+    )
+
+    with sqlite3.connect(db_path) as connection:
+        connection.row_factory = sqlite3.Row
+
+        state_after_second_run = [
+            dict(row)
+            for row in connection.execute(
+                """
+                SELECT
+                    JobID,
+                    Position,
+                    CompanyName,
+                    Location,
+                    Deadline,
+                    JobURL,
+                    Applied,
+                    Status,
+                    DateApplied,
+                    Notes,
+                    Priority
+                FROM jobs
+                ORDER BY JobID
+                """
+            ).fetchall()
+        ]
+
+    assert first_result["created_count"] == 1
+    assert first_result["duplicate_count"] == 1
+
+    assert second_result["created_count"] == 0
+    assert second_result["duplicate_count"] == 2
+
+    assert state_after_second_run == (
+        state_after_first_run
+    )
+
+    assert len(state_after_second_run) == 2
+
+    applied_job = next(
+        job
+        for job in state_after_second_run
+        if job["JobURL"] == applied_url
+    )
+
+    assert applied_job["Applied"] == 1
+    assert applied_job["Status"] == "Søkt"
+    assert applied_job["DateApplied"] == (
+        "2026-12-07"
+    )
+    assert applied_job["Notes"] == (
+        "Originalt notat"
+    )
+    assert applied_job["Priority"] == "Høy"
+
+    relevant_jobs = [
+        job
+        for job in state_after_second_run
+        if job["JobURL"] == relevant_url
+    ]
+
+    assert len(relevant_jobs) == 1
+    assert relevant_jobs[0]["Applied"] == 0
+    assert relevant_jobs[0]["Status"] == "Vurderes"
+    assert relevant_jobs[0]["Deadline"] == (
+        "2026-12-10"
+    )
+
+    assert all(
+        job["JobURL"] != rejected_url
+        for job in state_after_second_run
+    )
+
+    assert [
+        job["JobURL"]
+        for job in first_result["action_queue"]
+    ] == [
+        relevant_url
+    ]
+
+    assert [
+        job["JobURL"]
+        for job in second_result["action_queue"]
+    ] == [
+        relevant_url
+    ]
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_rebuilds_action_queue_after_persist(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Location TEXT,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    candidate = {
+        "title": "Systemforvalter",
+        "url": "https://example.com/jobs/systemforvalter",
+        "query": "systemforvalter Drammen",
+    }
+
+    class FakeSearchService:
+        pass
+
+    class FakePageReader:
+        pass
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return [candidate]
+
+    async def fake_evaluate_job_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        return {
+            "duplicate": False,
+            "continue_evaluation": True,
+            "job_score": 85,
+            "recommendation": "SØK",
+            "job_ad": {
+                "position": "Systemforvalter",
+                "company": "Example AS",
+                "location": "Drammen",
+                "deadline": "2026-12-10",
+                "url": candidate["url"],
+            },
+        }
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 8),
+        db_path=db_path,
+        search_service=FakeSearchService(),
+        page_reader=FakePageReader(),
+        search_jobs_func=fake_search_jobs,
+        evaluate_candidate_func=fake_evaluate_job_candidate,
+    )
+
+    assert result["created_count"] == 1
+
+    assert [
+        job["Position"]
+        for job in result["action_queue"]
+    ] == [
+        "Systemforvalter"
+    ]
+
+    assert result["action_queue"][0]["Deadline"] == (
+        "2026-12-10"
+    )
+
+    assert result["action_queue"][0]["Applied"] == 0
+    assert result["action_queue"][0]["Status"] == "Vurderes"
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_is_idempotent_for_same_candidate(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Location TEXT,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                DateApplied DATE,
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    candidate = {
+        "title": "Systemforvalter",
+        "url": "https://example.com/jobs/systemforvalter",
+        "query": "systemforvalter Drammen",
+    }
+
+    job_ad = {
+        "position": "Systemforvalter",
+        "company": "Example AS",
+        "location": "Drammen",
+        "deadline": date(2026, 12, 10),
+        "url": candidate["url"],
+        "commute_minutes": 45,
+        "requirements": [],
+    }
+
+    class FakeSearchService:
+        pass
+
+    class FakePageReader:
+        pass
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return [candidate]
+
+    async def fake_evaluate_job_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        result = evaluate_job_ad(
+            job_ad,
+            db_path=db_path,
+            candidate_profile=candidate_profile,
+            scores={
+                "professional_match": 30,
+                "requirements_match": 15,
+                "energy_match": 15,
+                "accommodation_potential": 10,
+                "commute": 10,
+                "career_value": 10,
+                "technology_communication": 5,
+                "deadline_priority": 5,
+            },
+            today=date(2026, 12, 8),
+        )
+
+        result["job_ad"] = job_ad
+
+        return result
+
+    workflow_kwargs = {
+        "today": date(2026, 12, 8),
+        "db_path": db_path,
+        "search_service": FakeSearchService(),
+        "page_reader": FakePageReader(),
+        "search_jobs_func": fake_search_jobs,
+        "evaluate_candidate_func": fake_evaluate_job_candidate,
+        "candidate_profile": {
+            "skills": {},
+        },
+    }
+
+    first_result = await run_daily_job_workflow(
+        **workflow_kwargs
+    )
+
+    with sqlite3.connect(db_path) as connection:
+        first_count = connection.execute(
+            "SELECT COUNT(*) FROM jobs"
+        ).fetchone()[0]
+
+    second_result = await run_daily_job_workflow(
+        **workflow_kwargs
+    )
+
+    with sqlite3.connect(db_path) as connection:
+        second_count = connection.execute(
+            "SELECT COUNT(*) FROM jobs"
+        ).fetchone()[0]
+
+    assert first_count == 1
+    assert second_count == 1
+
+    assert first_result["created_count"] == 1
+    assert first_result["duplicate_count"] == 0
+
+    assert second_result["created_count"] == 0
+    assert second_result["duplicate_count"] == 1
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_preserves_applied_job_status(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+    job_url = "https://example.com/jobs/systemforvalter"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Location TEXT,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                DateApplied DATE,
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                Position,
+                CompanyName,
+                Location,
+                Deadline,
+                JobURL,
+                Applied,
+                Status,
+                DateApplied
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "Systemforvalter",
+                "Example AS",
+                "Drammen",
+                "2026-12-10",
+                job_url,
+                1,
+                "Søkt",
+                "2026-12-07",
+            ),
+        )
+
+    candidate = {
+        "title": "Systemforvalter",
+        "url": job_url,
+        "query": "systemforvalter Drammen",
+    }
+
+    class FakeSearchService:
+        pass
+
+    class FakePageReader:
+        pass
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return [candidate]
+
+    async def fake_evaluate_job_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        with sqlite3.connect(db_path) as connection:
+            duplicate = connection.execute(
+                """
+                SELECT 1
+                FROM jobs
+                WHERE JobURL = ?
+                """,
+                (candidate["url"],),
+            ).fetchone()
+
+        return {
+            "duplicate": duplicate is not None,
+            "continue_evaluation": True,
+            "job_score": 85,
+            "recommendation": "SØK",
+            "job_ad": {
+                "position": "Systemforvalter",
+                "company": "Example AS",
+                "location": "Drammen",
+                "deadline": "2026-12-10",
+                "url": candidate["url"],
+            },
+        }
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 8),
+        db_path=db_path,
+        search_service=FakeSearchService(),
+        page_reader=FakePageReader(),
+        search_jobs_func=fake_search_jobs,
+        evaluate_candidate_func=fake_evaluate_job_candidate,
+    )
+
+    with sqlite3.connect(db_path) as connection:
+        rows = connection.execute(
+            """
+            SELECT
+                JobURL,
+                Applied,
+                Status,
+                DateApplied
+            FROM jobs
+            WHERE JobURL = ?
+            """,
+            (job_url,),
+        ).fetchall()
+
+    assert rows == [
+        (
+            job_url,
+            1,
+            "Søkt",
+            "2026-12-07",
+        )
+    ]
+
+    assert result["duplicate_count"] == 1
+    assert result["created_count"] == 0
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_preserves_applied_job_state(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+    job_url = "https://example.com/jobs/systemforvalter"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Location TEXT,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                DateApplied DATE,
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Location,
+                Deadline,
+                JobURL,
+                Applied,
+                Status,
+                DateApplied,
+                Notes,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                116,
+                "Systemforvalter",
+                "Example AS",
+                "Drammen",
+                "2026-12-10",
+                job_url,
+                1,
+                "Søkt",
+                "2026-12-07",
+                "Originalt notat",
+                "Høy",
+            ),
+        )
+
+    candidate = {
+        "title": "Systemforvalter",
+        "url": job_url,
+        "query": "systemforvalter Drammen",
+    }
+
+    job_ad = {
+        "position": "Systemforvalter",
+        "company": "Example AS",
+        "location": "Drammen",
+        "deadline": date(2026, 12, 10),
+        "url": job_url,
+        "commute_minutes": 45,
+        "requirements": [],
+    }
+
+    class FakeSearchService:
+        pass
+
+    class FakePageReader:
+        pass
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return [candidate]
+
+    async def evaluate_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        result = evaluate_job_ad(
+            job_ad,
+            db_path=db_path,
+            candidate_profile=candidate_profile,
+            today=date(2026, 12, 8),
+        )
+        result["job_ad"] = job_ad
+        return result
+
+    await run_daily_job_workflow(
+        today=date(2026, 12, 8),
+        db_path=db_path,
+        search_service=FakeSearchService(),
+        page_reader=FakePageReader(),
+        search_jobs_func=fake_search_jobs,
+        evaluate_candidate_func=evaluate_candidate,
+        candidate_profile={"skills": {}},
+    )
+
+    with sqlite3.connect(db_path) as connection:
+        row = connection.execute(
+            """
+            SELECT
+                Applied,
+                Status,
+                DateApplied,
+                Notes,
+                Priority
+            FROM jobs
+            WHERE JobID = ?
+            """,
+            (116,),
+        ).fetchone()
+
+        count = connection.execute(
+            """
+            SELECT COUNT(*)
+            FROM jobs
+            WHERE JobURL = ?
+            """,
+            (job_url,),
+        ).fetchone()[0]
+
+    assert row == (
+        1,
+        "Søkt",
+        "2026-12-07",
+        "Originalt notat",
+        "Høy",
+    )
+    assert count == 1
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_persists_relevant_candidate_to_database(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Location TEXT,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    candidate = {
+        "title": "Systemforvalter",
+        "url": "https://example.com/jobs/systemforvalter",
+        "query": "systemforvalter Drammen",
+    }
+
+    class FakeSearchService:
+        pass
+
+    class FakePageReader:
+        pass
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return [candidate]
+
+    async def fake_evaluate_job_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        return {
+            "duplicate": False,
+            "continue_evaluation": True,
+            "job_score": 85,
+            "recommendation": "SØK",
+            "job_ad": {
+                "position": "Systemforvalter",
+                "company": "Example AS",
+                "location": "Drammen",
+                "deadline": "2026-12-10",
+                "url": candidate["url"],
+            },
+        }
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 8),
+        db_path=db_path,
+        search_service=FakeSearchService(),
+        page_reader=FakePageReader(),
+        search_jobs_func=fake_search_jobs,
+        evaluate_candidate_func=fake_evaluate_job_candidate,
+    )
+
+    with sqlite3.connect(db_path) as connection:
+        row = connection.execute(
+            """
+            SELECT
+                Position,
+                CompanyName,
+                Location,
+                Deadline,
+                JobURL,
+                Applied,
+                Status
+            FROM jobs
+            """
+        ).fetchone()
+
+    assert row == (
+        "Systemforvalter",
+        "Example AS",
+        "Drammen",
+        "2026-12-10",
+        "https://example.com/jobs/systemforvalter",
+        0,
+        "Vurderes",
+    )
+
+    assert result["created_count"] == 1
+    assert result["duplicate_count"] == 0
