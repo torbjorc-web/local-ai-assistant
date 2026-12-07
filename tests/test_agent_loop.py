@@ -138,6 +138,122 @@ async def test_tool_call_result_is_returned_to_model_before_final_answer():
 
 
 @pytest.mark.anyio
+async def test_job_action_queue_result_is_returned_to_model_before_final_answer(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.tools import create_job_agent_tool_registry
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                Applied,
+                Status,
+                Notes,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                118,
+                "Utvikler - agentisk KI og plattform",
+                "Vygruppen",
+                None,
+                0,
+                "Vurderes",
+                "Søknadsfrist: Snarest.",
+                "Høy",
+            ),
+        )
+
+    registry = create_job_agent_tool_registry(
+        db_path=db_path,
+    )
+
+    model = FakeModel(
+        [
+            model_response(
+                tool_calls=[
+                    tool_call(
+                        "job_get_action_queue",
+                        {
+                            "today": "2026-12-08",
+                        },
+                    )
+                ]
+            ),
+            model_response(
+                "Vygruppen må prioriteres fordi fristen er snarest."
+            ),
+        ]
+    )
+
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+    )
+
+    result = await loop.run(
+        [
+            {
+                "role": "user",
+                "content": "Hva haster i dag?",
+            }
+        ]
+    )
+
+    assert result.content == (
+        "Vygruppen må prioriteres fordi fristen er snarest."
+    )
+    assert result.rounds == 2
+
+    assert len(result.tool_executions) == 1
+
+    execution = result.tool_executions[0]
+
+    assert execution.name == "job_get_action_queue"
+    assert execution.arguments == {
+        "today": "2026-12-08",
+    }
+
+    assert [
+        job["JobID"]
+        for job in execution.result["jobs"]
+    ] == [118]
+
+    second_messages = model.calls[1]["messages"]
+
+    assert second_messages[-1]["role"] == "tool"
+    assert second_messages[-1]["tool_name"] == (
+        "job_get_action_queue"
+    )
+
+
+@pytest.mark.anyio
 async def test_unknown_tool_stops_with_agent_tool_error():
     model = FakeModel(
         [model_response(tool_calls=[tool_call("missing", {})])]

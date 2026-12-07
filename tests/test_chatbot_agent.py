@@ -719,6 +719,29 @@ def test_job_agent_has_dedicated_agent_instruction():
     assert "jobs.db" in instruction.lower()
 
 
+def test_job_agent_instruction_uses_action_queue_for_urgent_jobs():
+    from src.chatbot import PROJECT_AGENT_INSTRUCTIONS
+
+    instruction = PROJECT_AGENT_INSTRUCTIONS["job-agent"]
+
+    assert "job_get_action_queue" in instruction
+    assert "haster" in instruction.lower()
+    assert "prioriter" in instruction.lower()
+
+
+def test_job_agent_instruction_allows_only_approved_database_writes():
+    from src.chatbot import PROJECT_AGENT_INSTRUCTIONS
+
+    instruction = PROJECT_AGENT_INSTRUCTIONS["job-agent"]
+
+    assert "job_add_candidate" in instruction
+    assert "job_mark_as_applied" in instruction
+    assert "write approval" in instruction.lower()
+
+    assert "ikke endre CV" in instruction
+    assert "ikke endre CV eller sende jobbsøknader" in instruction
+
+
 def test_job_agent_does_not_use_project_root(
     monkeypatch,
 ):
@@ -1068,6 +1091,72 @@ async def test_job_agent_uses_dedicated_job_agent_loop():
 
     assert result.content == "job-agent response"
     assert calls == ["job-agent"]
+
+
+@pytest.mark.anyio
+async def test_job_agent_urgent_request_gets_action_queue_instruction():
+    from src.agent_loop import AgentLoopResult
+    from src.chatbot import (
+        Chatbot,
+        PROJECT_AGENT_INSTRUCTIONS,
+    )
+
+    observed = {}
+
+    class FakeLoop:
+        async def run(self, messages):
+            observed["messages"] = messages
+
+            return AgentLoopResult(
+                content="Prioriterte jobber",
+                messages=messages,
+                tool_executions=[],
+                rounds=1,
+            )
+
+    chatbot = object.__new__(Chatbot)
+
+    chatbot.agent_loop = FakeLoop()
+    chatbot.job_agent_loop = FakeLoop()
+
+    chatbot.project_agent_loops = {}
+
+    chatbot._begin_chat_turn = (
+        lambda user_input, *, agent_id=None: [
+            {
+                "role": "user",
+                "content": user_input,
+            }
+        ]
+    )
+
+    chatbot._apply_temporal_consistency = (
+        lambda content: content
+    )
+
+    chatbot._save_assistant_message = (
+        lambda content: None
+    )
+
+    await chatbot.agent_chat(
+        "Hva haster og hva skal jeg prioritere i dag?",
+        agent_id="job-agent",
+    )
+
+    system_messages = [
+        message["content"]
+        for message in observed["messages"]
+        if message["role"] == "system"
+    ]
+
+    assert PROJECT_AGENT_INSTRUCTIONS[
+        "job-agent"
+    ] in system_messages
+
+    assert any(
+        "job_get_action_queue" in message
+        for message in system_messages
+    )
 
 
 def test_agent_selector_includes_job_agent():
