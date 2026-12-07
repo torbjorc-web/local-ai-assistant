@@ -24,7 +24,15 @@ def test_job_profile_contains_location_preferences():
     assert profile["excluded_locations"] == [
         "Østfold",
     ]
-    assert profile["max_commute_minutes"] == 60
+    assert profile["max_commute_minutes"] == 65
+
+
+def test_job_profile_allows_65_minute_commute():
+    from src.job_agent import get_job_profile
+
+    profile = get_job_profile()
+
+    assert profile["max_commute_minutes"] == 65
 
 
 def test_default_job_search_profile_is_broad():
@@ -1761,6 +1769,39 @@ def test_recommend_job_from_score(
     assert result == expected_recommendation
 
 
+def test_recommend_job_does_not_return_apply_when_commute_exceeds_limit():
+    from src.job_agent import recommend_job
+
+    recommendation = recommend_job(
+        job_score=90,
+        commute_minutes=66,
+    )
+
+    assert recommendation != "SØK"
+
+
+def test_recommend_job_can_return_apply_at_commute_limit():
+    from src.job_agent import recommend_job
+
+    recommendation = recommend_job(
+        job_score=90,
+        commute_minutes=65,
+    )
+
+    assert recommendation == "SØK"
+
+
+def test_recommend_job_can_return_apply_when_commute_is_unknown():
+    from src.job_agent import recommend_job
+
+    recommendation = recommend_job(
+        job_score=90,
+        commute_minutes=None,
+    )
+
+    assert recommendation == "SØK"
+
+
 def test_evaluate_job_ad_recommends_search_from_job_score(
     tmp_path,
 ):
@@ -1829,6 +1870,77 @@ def test_evaluate_job_ad_recommends_search_from_job_score(
 
     assert result["job_score"] == 93
     assert result["recommendation"] == "SØK"
+
+
+def test_evaluate_job_ad_does_not_recommend_apply_when_commute_exceeds_limit(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE Jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                JobURL TEXT
+            )
+            """
+        )
+
+    job_ad = {
+        "position": "Power BI-rådgiver",
+        "company": "Example AS",
+        "location": "Oslo",
+        "url": "https://example.com/jobs/power-bi",
+        "commute_minutes": 66,
+        "requirements": [
+            {
+                "skill": "Power BI",
+                "required": True,
+            },
+        ],
+    }
+
+    candidate_profile = {
+        "skills": {
+            "Power BI": {
+                "status": "documented",
+                "evidence": [
+                    "Data og BI: Power BI, DAX og Power Query."
+                ],
+                "evidence_types": [
+                    "competence"
+                ],
+            }
+        }
+    }
+
+    scores = {
+        "requirements_match": 15,
+        "energy_match": 12,
+        "accommodation_potential": 8,
+        "commute": 10,
+        "career_value": 8,
+        "technology_communication": 5,
+        "deadline_priority": 5,
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+        candidate_profile=candidate_profile,
+        scores=scores,
+    )
+
+    assert result["job_score"] == 93
+    assert result["commute"] == 0
+    assert result["recommendation"] != "SØK"
 
 
 def test_create_job_evaluate_tool_is_read_only(
@@ -1978,6 +2090,252 @@ def test_job_agent_registry_is_isolated_from_project_tools(
     assert "project_git_status" not in registry.names()
     assert "project_git_diff" not in registry.names()
     assert "project_run_tests" not in registry.names()
+
+
+def test_job_agent_registry_exposes_mark_job_as_applied_tool(
+    tmp_path,
+):
+    from src.tools import create_job_agent_tool_registry
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    assert "job_mark_as_applied" in registry.names()
+
+
+def test_job_agent_registry_exposes_add_job_candidate_tool(
+    tmp_path,
+):
+    from src.tools import create_job_agent_tool_registry
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    assert "job_add_candidate" in registry.names()
+
+
+def test_job_mark_as_applied_tool_is_not_read_only(
+    tmp_path,
+):
+    from src.tools import create_job_agent_tool_registry
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    tool = registry.get("job_mark_as_applied")
+
+    assert tool.read_only is False
+
+
+def test_job_add_candidate_tool_is_not_read_only(
+    tmp_path,
+):
+    from src.tools import create_job_agent_tool_registry
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    tool = registry.get("job_add_candidate")
+
+    assert tool.read_only is False
+
+
+@pytest.mark.anyio
+async def test_job_mark_as_applied_requires_write_approval(
+    tmp_path,
+):
+    import pytest
+
+    from src.tools import create_job_agent_tool_registry
+    from src.tools.registry import ToolRegistryError
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    with pytest.raises(
+        ToolRegistryError,
+        match="write approval",
+    ):
+        await registry.execute(
+            "job_mark_as_applied",
+            {
+                "job_id": 116,
+                "date_applied": "2026-12-07",
+            },
+        )
+
+
+@pytest.mark.anyio
+async def test_job_add_candidate_requires_write_approval(
+    tmp_path,
+):
+    import pytest
+
+    from src.tools import create_job_agent_tool_registry
+    from src.tools.registry import ToolRegistryError
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    with pytest.raises(
+        ToolRegistryError,
+        match="write approval",
+    ):
+        await registry.execute(
+            "job_add_candidate",
+            {
+                "position": "Utvikler - agentisk KI og plattform",
+                "company_name": "Vygruppen",
+                "location": "Oslo",
+                "job_url": "https://example.com/jobs/vy-agentisk-ki",
+            },
+        )
+
+
+@pytest.mark.anyio
+async def test_job_agent_registry_adds_candidate_with_write_approval(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.tools import create_job_agent_tool_registry
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Location TEXT,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes'
+            )
+            """
+        )
+
+    registry = create_job_agent_tool_registry(
+        db_path=db_path,
+    )
+
+    result = await registry.execute(
+        "job_add_candidate",
+        {
+            "position": "Utvikler - agentisk KI og plattform",
+            "company_name": "Vygruppen",
+            "location": "Oslo",
+            "job_url": "https://example.com/jobs/vy-agentisk-ki",
+        },
+        allow_write=True,
+    )
+
+    with sqlite3.connect(db_path) as connection:
+        row = connection.execute(
+            """
+            SELECT
+                Position,
+                CompanyName,
+                Applied,
+                Status
+            FROM jobs
+            WHERE JobID = ?
+            """,
+            (result["JobID"],),
+        ).fetchone()
+
+    assert row == (
+        "Utvikler - agentisk KI og plattform",
+        "Vygruppen",
+        0,
+        "Vurderes",
+    )
+    assert result["Applied"] == 0
+    assert result["Status"] == "Vurderes"
+
+
+@pytest.mark.anyio
+async def test_job_agent_registry_marks_job_as_applied(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.tools import create_job_agent_tool_registry
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                DateApplied DATE
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Applied,
+                Status
+            )
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                116,
+                "End User Support Analyst",
+                "Clarksons Norway AS",
+                0,
+                "Vurderes",
+            ),
+        )
+
+    registry = create_job_agent_tool_registry(
+        db_path=db_path,
+    )
+
+    result = await registry.execute(
+        "job_mark_as_applied",
+        {
+            "job_id": 116,
+            "date_applied": "2026-12-07",
+        },
+        allow_write=True,
+    )
+
+    with sqlite3.connect(db_path) as connection:
+        row = connection.execute(
+            """
+            SELECT Applied, Status, DateApplied
+            FROM jobs
+            WHERE JobID = ?
+            """,
+            (116,),
+        ).fetchone()
+
+    assert row == (1, "Søkt", "2026-12-07")
+    assert result == {
+        "JobID": 116,
+        "Applied": 1,
+        "Status": "Søkt",
+        "DateApplied": "2026-12-07",
+    }
 
 
 def test_evaluate_new_job_ad_builds_candidate_profile_from_configured_cv(
@@ -2290,11 +2648,11 @@ def test_calculate_commute_score_returns_full_score_for_60_minutes():
     assert score == 10
 
 
-def test_calculate_commute_score_returns_zero_for_61_minutes():
+def test_calculate_commute_score_returns_zero_for_66_minutes():
     from src.job_agent import calculate_commute_score
 
     job = {
-        "commute_minutes": 61,
+        "commute_minutes": 66,
     }
 
     score = calculate_commute_score(job)
@@ -2310,6 +2668,37 @@ def test_calculate_commute_score_returns_none_without_commute_minutes():
     score = calculate_commute_score(job)
 
     assert score is None
+
+
+@pytest.mark.parametrize(
+    ("travel_minutes", "expected"),
+    [
+        (65, "God"),
+        (66, "For lang"),
+    ],
+)
+def test_calculate_public_transport_match_uses_65_minute_limit(
+    travel_minutes,
+    expected,
+):
+    from src.job_agent import calculate_public_transport_match
+
+    result = calculate_public_transport_match(
+        travel_minutes=travel_minutes,
+        max_minutes=65,
+    )
+
+    assert result == expected
+
+
+def test_calculate_public_transport_match_returns_unresolved_when_unknown():
+    from src.job_agent import calculate_public_transport_match
+
+    result = calculate_public_transport_match(
+        travel_minutes=None,
+    )
+
+    assert result == "Uavklart"
 
 
 def test_evaluate_job_ad_calculates_commute_score(
@@ -4364,3 +4753,241 @@ async def test_job_agent_runtime_readiness_reports_not_ready_when_cv_is_missing(
     assert readiness["database"] is True
     assert readiness["cv"] is False
     assert readiness["page_reader"] is True
+
+
+def test_mark_job_as_applied_updates_status_and_date(tmp_path):
+    import sqlite3
+
+    from src.job_agent import mark_job_as_applied
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                DateApplied DATE
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Applied,
+                Status
+            )
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                116,
+                "End User Support Analyst",
+                "Clarksons Norway AS",
+                0,
+                "Vurderes",
+            ),
+        )
+
+    result = mark_job_as_applied(
+        job_id=116,
+        date_applied="2026-12-07",
+        db_path=db_path,
+    )
+
+    with sqlite3.connect(db_path) as connection:
+        row = connection.execute(
+            """
+            SELECT Applied, Status, DateApplied
+            FROM jobs
+            WHERE JobID = ?
+            """,
+            (116,),
+        ).fetchone()
+
+    assert row == (1, "Søkt", "2026-12-07")
+    assert result["JobID"] == 116
+    assert result["Applied"] == 1
+    assert result["Status"] == "Søkt"
+    assert result["DateApplied"] == "2026-12-07"
+
+
+def test_mark_job_as_applied_rejects_unknown_job_id(tmp_path):
+    import sqlite3
+
+    import pytest
+
+    from src.job_agent import mark_job_as_applied
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                DateApplied DATE
+            )
+            """
+        )
+
+    with pytest.raises(ValueError, match="job"):
+        mark_job_as_applied(
+            job_id=999,
+            date_applied="2026-12-07",
+            db_path=db_path,
+        )
+
+    with sqlite3.connect(db_path) as connection:
+        rows = connection.execute(
+            "SELECT * FROM jobs"
+        ).fetchall()
+
+    assert rows == []
+
+
+def test_add_job_candidate_inserts_new_job(tmp_path):
+    import sqlite3
+
+    from src.job_agent import add_job_candidate
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Location TEXT,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes'
+            )
+            """
+        )
+
+    result = add_job_candidate(
+        db_path=db_path,
+        position="Utvikler - agentisk KI og plattform",
+        company_name="Vygruppen",
+        location="Oslo",
+        deadline=None,
+        job_url="https://example.com/jobs/vy-agentisk-ki",
+    )
+
+    with sqlite3.connect(db_path) as connection:
+        row = connection.execute(
+            """
+            SELECT
+                Position,
+                CompanyName,
+                Location,
+                Deadline,
+                JobURL,
+                Applied,
+                Status
+            FROM jobs
+            """
+        ).fetchone()
+
+    assert row == (
+        "Utvikler - agentisk KI og plattform",
+        "Vygruppen",
+        "Oslo",
+        None,
+        "https://example.com/jobs/vy-agentisk-ki",
+        0,
+        "Vurderes",
+    )
+
+    assert result["Position"] == "Utvikler - agentisk KI og plattform"
+    assert result["CompanyName"] == "Vygruppen"
+    assert result["Applied"] == 0
+    assert result["Status"] == "Vurderes"
+
+
+def test_add_job_candidate_rejects_duplicate_job_url(tmp_path):
+    import sqlite3
+
+    import pytest
+
+    from src.job_agent import add_job_candidate
+
+    db_path = tmp_path / "jobs.db"
+    job_url = "https://example.com/jobs/vy-agentisk-ki"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Location TEXT,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes'
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                Position,
+                CompanyName,
+                Location,
+                JobURL,
+                Applied,
+                Status
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "Utvikler - agentisk KI og plattform",
+                "Vygruppen",
+                "Oslo",
+                job_url,
+                0,
+                "Vurderes",
+            ),
+        )
+
+    with pytest.raises(
+        ValueError,
+        match="duplicate",
+    ):
+        add_job_candidate(
+            db_path=db_path,
+            position="Utvikler - agentisk KI og plattform",
+            company_name="Vygruppen",
+            location="Oslo",
+            deadline=None,
+            job_url=job_url,
+        )
+
+    with sqlite3.connect(db_path) as connection:
+        count = connection.execute(
+            """
+            SELECT COUNT(*)
+            FROM jobs
+            WHERE JobURL = ?
+            """,
+            (job_url,),
+        ).fetchone()[0]
+
+    assert count == 1

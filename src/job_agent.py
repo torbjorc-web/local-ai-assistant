@@ -36,7 +36,7 @@ def get_job_profile() -> dict:
         "excluded_locations": [
             "Østfold",
         ],
-        "max_commute_minutes": 60,
+        "max_commute_minutes": 65,
     }
 
 
@@ -101,7 +101,17 @@ def calculate_job_score(scores: dict[str, int]) -> int:
     return sum(scores.values())
 
 
-def recommend_job(job_score: int) -> str:
+def recommend_job(
+    job_score: int,
+    commute_minutes: int | None = None,
+) -> str:
+    if (
+        commute_minutes is not None
+        and commute_minutes
+        > get_job_profile()["max_commute_minutes"]
+    ):
+        return "VURDER"
+
     if job_score >= 80:
         return "SØK"
 
@@ -139,6 +149,110 @@ def get_job_database_path():
         ) from exc
 
     return Path(db_path)
+
+
+def mark_job_as_applied(
+    db_path,
+    job_id: int,
+    date_applied: str | None = None,
+) -> dict:
+    import sqlite3
+
+    with sqlite3.connect(db_path) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute(
+            """
+            UPDATE jobs
+            SET Applied = 1,
+                Status = 'Søkt',
+                DateApplied = COALESCE(?, date('now'))
+            WHERE JobID = ?
+            """,
+            (date_applied, job_id),
+        )
+        row = connection.execute(
+            """
+            SELECT JobID, Applied, Status, DateApplied
+            FROM jobs
+            WHERE JobID = ?
+            """,
+            (job_id,),
+        ).fetchone()
+
+    if row is None:
+        raise ValueError(f"job not found: {job_id}")
+
+    return dict(row)
+
+
+def add_job_candidate(
+    db_path,
+    position: str,
+    company_name: str,
+    location: str | None = None,
+    deadline: str | None = None,
+    job_url: str | None = None,
+) -> dict:
+    import sqlite3
+
+    with sqlite3.connect(db_path) as connection:
+        connection.row_factory = sqlite3.Row
+
+        if job_url is not None:
+            duplicate = connection.execute(
+                """
+                SELECT JobID
+                FROM jobs
+                WHERE JobURL = ?
+                """,
+                (job_url,),
+            ).fetchone()
+
+            if duplicate is not None:
+                raise ValueError(
+                    f"duplicate job: {job_url}"
+                )
+
+        cursor = connection.execute(
+            """
+            INSERT INTO jobs (
+                Position,
+                CompanyName,
+                Location,
+                Deadline,
+                JobURL,
+                Applied,
+                Status
+            )
+            VALUES (?, ?, ?, ?, ?, 0, 'Vurderes')
+            """,
+            (
+                position,
+                company_name,
+                location,
+                deadline,
+                job_url,
+            ),
+        )
+
+        row = connection.execute(
+            """
+            SELECT
+                JobID,
+                Position,
+                CompanyName,
+                Location,
+                Deadline,
+                JobURL,
+                Applied,
+                Status
+            FROM jobs
+            WHERE JobID = ?
+            """,
+            (cursor.lastrowid,),
+        ).fetchone()
+
+    return dict(row)
 
 
 def get_candidate_cv_path():
@@ -224,6 +338,19 @@ def calculate_commute_score(
         return 10
 
     return 0
+
+
+def calculate_public_transport_match(
+    travel_minutes: int | None,
+    max_minutes: int = 65,
+) -> str:
+    if travel_minutes is None:
+        return "Uavklart"
+
+    if travel_minutes <= max_minutes:
+        return "God"
+
+    return "For lang"
 
 
 def calculate_requirements_match(
