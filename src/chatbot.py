@@ -56,6 +56,23 @@ PROJECT_AGENT_INSTRUCTIONS = {
     ),
     "job-agent": (
         "Du er JobAgent. "
+        "When the user asks you to find a job advertisement or its URL, "
+        "use web_search first if the specific advertisement URL is not known. "
+        "Use ego_read_page to verify a candidate advertisement URL found by "
+        "web_search. Do not ask the user to provide the URL before web_search "
+        "has been attempted. "
+        "When multiple search results are available, prefer primary or "
+        "authoritative job sources before third-party aggregators. "
+        "Prefer the employer's specific job advertisement first, then FINN, "
+        "Arbeidsplassen, and Webcruiter. "
+        "Use a general employer careers page only when a specific advertisement "
+        "cannot be found. "
+        "Use third-party job aggregators only as a fallback when no suitable "
+        "primary-source advertisement is available. "
+        "When both a specific position and company are known, use "
+        "job_find_advertisement instead of web_search to find the preferred "
+        "specific advertisement URL. Then use ego_read_page on the preferred "
+        "URL returned by job_find_advertisement. "
         "Du skal hjelpe med å finne, analysere og vurdere jobbannonser. "
         "Vurderinger skal bygge på kandidatens CV, jobs.db og "
         "dokumentert informasjon. "
@@ -666,9 +683,26 @@ class Chatbot:
                 self.agent_loop,
             )
 
-        result = await agent_loop.run(
-            messages_with_context
-        )
+        allowed_tools = None
+
+        if (
+            agent_id == "job-agent"
+            and "konkrete stillingsannonsen" in user_input.lower()
+        ):
+            allowed_tools = [
+                "job_find_advertisement",
+                "job_verify_advertisement",
+            ]
+
+        if allowed_tools is None:
+            result = await agent_loop.run(
+                messages_with_context
+            )
+        else:
+            result = await agent_loop.run(
+                messages_with_context,
+                allowed_tools=allowed_tools,
+            )
 
         assistant_message = (
             self._apply_temporal_consistency(

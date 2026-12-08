@@ -112,32 +112,99 @@ try {
 
     Write-JobAgentLog "Ego Bridge ready."
 
-    $dockerReady = $false
+    $dockerDesktopPath = (
+        "C:\Program Files\Docker\Docker\Docker Desktop.exe"
+    )
 
-    for ($attempt = 1; $attempt -le 30; $attempt++) {
-        docker compose ps --status running 2>$null |
-            Out-Null
+    docker info *> $null
 
-        if ($LASTEXITCODE -eq 0) {
-            try {
-                $readiness = Invoke-RestMethod `
-                    -Uri "http://localhost:8000/job-agent/readiness" `
-                    -TimeoutSec 5
+    if ($LASTEXITCODE -ne 0) {
+        Write-JobAgentLog "Docker engine is not ready."
 
-                if ($readiness.ready -eq $true) {
-                    $dockerReady = $true
-                    break
-                }
+        $dockerDesktop = Get-Process `
+            -Name "Docker Desktop" `
+            -ErrorAction SilentlyContinue
+
+        if (-not $dockerDesktop) {
+            if (-not (Test-Path $dockerDesktopPath)) {
+                throw "Docker Desktop executable was not found."
             }
-            catch {
-                # Docker or assistant may still be starting.
+
+            Write-JobAgentLog "Starting Docker Desktop."
+
+            Start-Process `
+                -FilePath $dockerDesktopPath
+        }
+        else {
+            Write-JobAgentLog (
+                "Docker Desktop is running; waiting for engine."
+            )
+        }
+
+        $dockerEngineReady = $false
+
+        for ($attempt = 1; $attempt -le 60; $attempt++) {
+            docker info *> $null
+
+            if ($LASTEXITCODE -eq 0) {
+                $dockerEngineReady = $true
+                break
             }
+
+            Start-Sleep -Seconds 2
+        }
+
+        if (-not $dockerEngineReady) {
+            throw "Docker engine did not become ready."
+        }
+    }
+
+    Write-JobAgentLog "Docker engine ready."
+    Write-JobAgentLog "Starting Local AI services."
+
+    $previousErrorActionPreference = $ErrorActionPreference
+
+    try {
+        $ErrorActionPreference = "Continue"
+
+        $composeOutput = & docker compose up -d 2>&1
+        $composeExitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
+
+    foreach ($line in $composeOutput) {
+        Write-JobAgentLog ([string]$line)
+    }
+
+    if ($composeExitCode -ne 0) {
+        throw "Docker Compose services failed to start with exit code $composeExitCode."
+    }
+
+    Write-JobAgentLog "Local AI services started."
+
+    $jobAgentReady = $false
+
+    for ($attempt = 1; $attempt -le 60; $attempt++) {
+        try {
+            $readiness = Invoke-RestMethod `
+                -Uri "http://localhost:8000/job-agent/readiness" `
+                -TimeoutSec 5
+
+            if ($readiness.ready -eq $true) {
+                $jobAgentReady = $true
+                break
+            }
+        }
+        catch {
+            # Assistant may still be starting.
         }
 
         Start-Sleep -Seconds 2
     }
 
-    if (-not $dockerReady) {
+    if (-not $jobAgentReady) {
         throw "JobAgent did not become ready."
     }
 

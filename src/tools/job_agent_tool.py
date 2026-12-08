@@ -7,12 +7,129 @@ from src.job_agent import (
 )
 from src.services.job_evaluation import evaluate_job_ad
 from src.tools.registry import ToolDefinition
+from src.web_search import WebSearchService
 
 
 JOB_EVALUATE_TOOL_NAME = "job_evaluate"
 JOB_MARK_AS_APPLIED_TOOL_NAME = "job_mark_as_applied"
 JOB_ADD_CANDIDATE_TOOL_NAME = "job_add_candidate"
 JOB_GET_ACTION_QUEUE_TOOL_NAME = "job_get_action_queue"
+JOB_FIND_ADVERTISEMENT_TOOL_NAME = "job_find_advertisement"
+JOB_VERIFY_ADVERTISEMENT_TOOL_NAME = "job_verify_advertisement"
+
+
+def create_job_verify_advertisement_tool(
+    page_reader=None,
+) -> ToolDefinition:
+    from src.job_agent import structure_job_page
+    from src.services import EgoBrowserService
+
+    async def job_verify_advertisement(
+        url: str,
+    ) -> dict:
+        reader = (
+            page_reader
+            if page_reader is not None
+            else EgoBrowserService()
+        )
+
+        try:
+            page = await reader.read_page(url)
+
+            structured = structure_job_page(
+                {
+                    "title": page.title,
+                    "url": page.url,
+                    "snapshot": page.snapshot,
+                }
+            )
+        except ValueError:
+            return {
+                "verified": False,
+                "url": url,
+                "reason": (
+                    "Page does not contain verifiable "
+                    "job advertisement content"
+                ),
+            }
+
+        return {
+            "verified": True,
+            "url": structured["url"],
+            "job_ad": structured,
+        }
+
+    return ToolDefinition(
+        name=JOB_VERIFY_ADVERTISEMENT_TOOL_NAME,
+        description=(
+            "Verify and structure a specific job advertisement URL. "
+            "Invalid page content is rejected and raw page content "
+            "is never returned. This tool is read-only."
+        ),
+        parameters={
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "url": {
+                    "type": "string",
+                },
+            },
+            "required": [
+                "url",
+            ],
+        },
+        handler=job_verify_advertisement,
+        read_only=True,
+    )
+
+
+def create_job_find_advertisement_tool(
+    search_service,
+) -> ToolDefinition:
+    from src.job_agent import find_job_advertisement
+
+    service = (
+        search_service
+        if search_service is not None
+        else WebSearchService(max_results=10)
+    )
+
+    async def job_find_advertisement(
+        position: str,
+        company: str,
+    ) -> dict:
+        return find_job_advertisement(
+            position=position,
+            company=company,
+            search_service=service,
+        )
+
+    return ToolDefinition(
+        name=JOB_FIND_ADVERTISEMENT_TOOL_NAME,
+        description=(
+            "Find the best specific job advertisement for a known "
+            "position and company. Returns a deterministically ranked "
+            "preferred URL and alternatives. This tool is read-only."
+        ),
+        parameters={
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "position": {
+                    "type": "string",
+                },
+                "company": {
+                    "type": "string",
+                },
+            },
+            "required": [
+                "position",
+                "company",
+            ],
+        },
+        handler=job_find_advertisement,
+        read_only=True,
+    )
 
 
 def create_job_evaluate_tool(

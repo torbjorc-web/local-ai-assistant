@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -27,6 +27,7 @@ class AgentChatRequest(BaseModel):
     agent_id: Literal[
         "timeplan",
         "lokal-booking-drammen",
+        "job-agent",
     ] | None = None
 
 
@@ -51,6 +52,7 @@ class ChatResponse(BaseModel):
 
 class AgentToolExecutionResponse(BaseModel):
     name: str
+    arguments: dict[str, Any]
 
 
 class AgentChatResponse(BaseModel):

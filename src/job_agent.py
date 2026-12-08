@@ -17,6 +17,7 @@ from src.services.job_advertisement import (
     structure_job_advertisement,
 )
 from src.web_search import WebSearchService
+from src.web_result_ranker import WebResultRanker
 
 
 def get_job_profile() -> dict:
@@ -490,6 +491,77 @@ def build_job_search_queries(
     ]
 
 
+def find_job_advertisement(
+    position: str,
+    company: str,
+    search_service,
+) -> dict:
+    query = f"{position.strip()} {company.strip()}".strip()
+
+    search_results = search_service.search(query)
+
+    candidates = [
+        result
+        for result in search_results
+        if is_job_source_url(result.url)
+    ]
+
+    if not candidates:
+        job_query = (
+            f'jobb stilling {company.strip()} '
+            f'"{position.strip()}"'
+        )
+
+        candidates = [
+            result
+            for result in search_service.search(
+                job_query
+            )
+            if is_job_source_url(result.url)
+        ]
+
+    if not candidates:
+        fallback_query = f"site:finn.no/job {query}"
+
+        candidates = [
+            result
+            for result in search_service.search(
+                fallback_query
+            )
+            if is_job_source_url(result.url)
+        ]
+
+    ranked_results = WebResultRanker().rank(
+        candidates,
+        query=query,
+        current_information=True,
+        max_results=len(candidates),
+    )
+
+    preferred = None
+
+    if ranked_results:
+        result = ranked_results[0]
+        preferred = {
+            "title": result.title,
+            "url": result.url,
+            "content": result.content,
+        }
+
+    return {
+        "query": query,
+        "preferred": preferred,
+        "alternatives": [
+            {
+                "title": result.title,
+                "url": result.url,
+                "content": result.content,
+            }
+            for result in ranked_results[1:]
+        ],
+    }
+
+
 def search_jobs(
     profile: dict,
     search_service,
@@ -566,9 +638,23 @@ async def read_job_page(
 def structure_job_page(
     page: dict,
 ) -> dict:
+    snapshot = page.get("snapshot")
+
+    if not isinstance(snapshot, str) or not snapshot.strip():
+        raise ValueError(
+            "Page snapshot does not contain verifiable "
+            "job advertisement content"
+        )
+
     job_ad = structure_job_advertisement(
-        page["snapshot"],
+        snapshot,
     )
+
+    if not job_ad.get("position"):
+        raise ValueError(
+            "Page snapshot does not contain verifiable "
+            "job advertisement content"
+        )
 
     job_ad["url"] = page["url"]
 

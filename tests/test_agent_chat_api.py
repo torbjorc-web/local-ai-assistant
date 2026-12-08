@@ -51,7 +51,14 @@ def test_agent_chat_route_returns_agent_result(client, monkeypatch):
     assert response.json() == {
         "content": "Tittelen er Example Domain.",
         "rounds": 2,
-        "tools": [{"name": "ego_read_page"}],
+        "tools": [
+            {
+                "name": "ego_read_page",
+                "arguments": {
+                    "url": "https://example.com",
+                },
+            }
+        ],
     }
     chatbot.agent_chat.assert_awaited_once_with("Les example.com")
 

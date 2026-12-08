@@ -96,10 +96,21 @@ class AgentLoop:
     async def run(
         self,
         messages: list[dict[str, Any]],
+        *,
+        allowed_tools: Sequence[str] | None = None,
     ) -> AgentLoopResult:
         working_messages = deepcopy(messages)
         executions: list[AgentToolExecution] = []
         ollama_tools = self._registry.ollama_tools()
+
+        if allowed_tools is not None:
+            allowed_tool_names = set(allowed_tools)
+
+            ollama_tools = [
+                tool
+                for tool in ollama_tools
+                if tool["function"]["name"] in allowed_tool_names
+            ]
 
         for round_number in range(1, self._max_rounds + 1):
             try:
@@ -132,6 +143,14 @@ class AgentLoop:
                 )
 
             for name, arguments in tool_calls:
+                if (
+                    allowed_tools is not None
+                    and name not in allowed_tool_names
+                ):
+                    raise AgentPermissionError(
+                        f"Tool is not allowed in this agent run: {name}"
+                    )
+
                 try:
                     tool = self._registry.get(name)
                 except ToolNotFoundError as exc:

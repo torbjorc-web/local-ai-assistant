@@ -18,17 +18,25 @@ def test_agent_chat_request_validates_message_length():
         AgentChatRequest(message="x" * 10_001)
 
 
-def test_agent_chat_response_exposes_only_tool_names():
+def test_agent_chat_response_exposes_tool_names_and_arguments():
     response = AgentChatResponse(
         content="The title is Example Domain.",
         rounds=2,
         tools=[
-            AgentToolExecutionResponse(name="ego_read_page"),
+            AgentToolExecutionResponse(
+                name="ego_read_page",
+                arguments={"url": "https://example.com"},
+            ),
         ],
     )
 
     assert response.model_dump() == {
         "content": "The title is Example Domain.",
         "rounds": 2,
-        "tools": [{"name": "ego_read_page"}],
+        "tools": [
+            {
+                "name": "ego_read_page",
+                "arguments": {"url": "https://example.com"},
+            }
+        ],
     }

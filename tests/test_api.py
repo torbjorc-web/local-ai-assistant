@@ -7,6 +7,32 @@ import src.api as api_module
 from src.api import app, get_chatbot
 
 
+def test_agent_chat_request_accepts_job_agent():
+    from src.schemas import AgentChatRequest
+
+    request = AgentChatRequest(
+        message="Finn Vy-annonsen",
+        agent_id="job-agent",
+    )
+
+    assert request.agent_id == "job-agent"
+
+
+def test_agent_tool_execution_response_includes_arguments():
+    from src.schemas import AgentToolExecutionResponse
+
+    response = AgentToolExecutionResponse(
+        name="web_search",
+        arguments={
+            "query": "Vygruppen Utvikler agentisk KI plattform",
+        },
+    )
+
+    assert response.arguments == {
+        "query": "Vygruppen Utvikler agentisk KI plattform",
+    }
+
+
 def test_get_chatbot_uses_configured_project_root(
     monkeypatch,
     tmp_path,
