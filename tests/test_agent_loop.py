@@ -104,6 +104,75 @@ async def test_direct_answer_returns_without_executing_tools():
 
 
 @pytest.mark.anyio
+async def test_run_can_limit_tools_to_allowed_names():
+    registry = ToolRegistry()
+    register_tool(registry)
+
+    model = FakeModel(
+        [
+            model_response("Done"),
+        ]
+    )
+
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+    )
+
+    await loop.run(
+        [{"role": "user", "content": "Find it"}],
+        allowed_tools=["read_demo"],
+    )
+
+    tool_names = [
+        tool["function"]["name"]
+        for tool in model.calls[0]["tools"]
+    ]
+
+    assert tool_names == ["read_demo"]
+
+
+@pytest.mark.anyio
+async def test_run_rejects_tool_call_outside_allowed_tools():
+    registry = ToolRegistry()
+
+    register_tool(
+        registry,
+        name="allowed_demo",
+    )
+    register_tool(
+        registry,
+        name="blocked_demo",
+    )
+
+    model = FakeModel(
+        [
+            model_response(
+                tool_calls=[
+                    tool_call(
+                        "blocked_demo",
+                        {"value": "hello"},
+                    )
+                ]
+            )
+        ]
+    )
+
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+    )
+
+    with pytest.raises(AgentPermissionError):
+        await loop.run(
+            [{"role": "user", "content": "Read it"}],
+            allowed_tools=["allowed_demo"],
+        )
+
+
+@pytest.mark.anyio
 async def test_tool_call_result_is_returned_to_model_before_final_answer():
     registry = ToolRegistry()
     register_tool(registry)
@@ -252,6 +321,86 @@ async def test_job_action_queue_result_is_returned_to_model_before_final_answer(
     assert second_messages[-1]["tool_name"] == (
         "job_get_action_queue"
     )
+
+
+@pytest.mark.anyio
+async def test_job_agent_can_search_for_vy_job_url(tmp_path):
+    from src.agent_loop import AgentLoop
+    from src.tools import create_job_agent_tool_registry
+    from src.web_search import WebSearchResult
+
+    class FakeSearchService:
+        def search(self, query):
+            assert "Vygruppen" in query
+            assert "agentisk KI" in query
+
+            return [
+                WebSearchResult(
+                    title="Utvikler - agentisk KI og plattform",
+                    url="https://example.test/vy-job",
+                    content="Vygruppen stillingsannonse",
+                )
+            ]
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+        search_service=FakeSearchService(),
+    )
+
+    model = FakeModel(
+        [
+            model_response(
+                tool_calls=[
+                    tool_call(
+                        "web_search",
+                        {
+                            "query": (
+                                "Vygruppen Utvikler - agentisk KI "
+                                "og plattform"
+                            )
+                        },
+                    )
+                ]
+            ),
+            model_response(
+                "Fant den konkrete Vy-annonsen."
+            ),
+        ]
+    )
+
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+    )
+
+    result = await loop.run(
+        [
+            {
+                "role": "user",
+                "content": (
+                    "Finn den konkrete annonsen for "
+                    "Utvikler - agentisk KI og plattform "
+                    "hos Vygruppen."
+                ),
+            }
+        ]
+    )
+
+    assert result.content == "Fant den konkrete Vy-annonsen."
+    assert len(result.tool_executions) == 1
+    assert result.tool_executions[0].name == "web_search"
+
+    search_result = result.tool_executions[0].result
+    assert search_result["results"][0]["url"] == (
+        "https://example.test/vy-job"
+    )
+
+    second_messages = model.calls[1]["messages"]
+
+    assert second_messages[-1]["role"] == "tool"
+    assert second_messages[-1]["tool_name"] == "web_search"
+    assert "https://example.test/vy-job" in second_messages[-1]["content"]
 
 
 @pytest.mark.anyio

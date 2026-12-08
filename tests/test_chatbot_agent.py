@@ -729,6 +729,17 @@ def test_job_agent_instruction_uses_action_queue_for_urgent_jobs():
     assert "prioriter" in instruction.lower()
 
 
+def test_job_agent_instruction_prefers_primary_job_sources():
+    from src.chatbot import PROJECT_AGENT_INSTRUCTIONS
+
+    instruction = PROJECT_AGENT_INSTRUCTIONS["job-agent"]
+
+    assert "FINN" in instruction
+    assert "Arbeidsplassen" in instruction
+    assert "Webcruiter" in instruction
+    assert "third-party" in instruction
+
+
 def test_job_agent_instruction_allows_only_approved_database_writes():
     from src.chatbot import PROJECT_AGENT_INSTRUCTIONS
 
@@ -1094,6 +1105,67 @@ async def test_job_agent_uses_dedicated_job_agent_loop():
 
 
 @pytest.mark.anyio
+async def test_job_agent_specific_ad_lookup_limits_tools():
+    from src.agent_loop import AgentLoopResult
+    from src.chatbot import Chatbot
+
+    observed = {}
+
+    class FakeLoop:
+        async def run(
+            self,
+            messages,
+            *,
+            allowed_tools=None,
+        ):
+            observed["allowed_tools"] = allowed_tools
+
+            return AgentLoopResult(
+                content="Fant annonsen.",
+                messages=messages,
+                tool_executions=[],
+                rounds=1,
+            )
+
+    chatbot = object.__new__(Chatbot)
+
+    chatbot.agent_loop = FakeLoop()
+    chatbot.job_agent_loop = FakeLoop()
+    chatbot.project_agent_loops = {}
+
+    chatbot._begin_chat_turn = (
+        lambda user_input, *, agent_id=None: [
+            {
+                "role": "user",
+                "content": user_input,
+            }
+        ]
+    )
+
+    chatbot._apply_temporal_consistency = (
+        lambda content: content
+    )
+
+    chatbot._save_assistant_message = (
+        lambda content: None
+    )
+
+    await chatbot.agent_chat(
+        (
+            "Finn den konkrete stillingsannonsen for "
+            "Utvikler innen agentisk KI og plattform "
+            "hos Vygruppen."
+        ),
+        agent_id="job-agent",
+    )
+
+    assert observed["allowed_tools"] == [
+        "job_find_advertisement",
+        "job_verify_advertisement",
+    ]
+
+
+@pytest.mark.anyio
 async def test_job_agent_urgent_request_gets_action_queue_instruction():
     from src.agent_loop import AgentLoopResult
     from src.chatbot import (
@@ -1170,3 +1242,20 @@ def test_agent_selector_includes_job_agent():
     assert 'value="lokal-booking-drammen"' in html
     assert 'value="job-agent"' in html
     assert ">JobAgent<" in html
+
+def test_job_agent_instruction_uses_web_search_to_find_job_urls():
+    from src.chatbot import PROJECT_AGENT_INSTRUCTIONS
+
+    instruction = PROJECT_AGENT_INSTRUCTIONS["job-agent"]
+
+    assert "web_search" in instruction
+    assert "ego_read_page" in instruction
+    assert "URL" in instruction
+
+
+def test_job_agent_instruction_uses_find_advertisement_for_known_job():
+    from src.chatbot import PROJECT_AGENT_INSTRUCTIONS
+
+    instruction = PROJECT_AGENT_INSTRUCTIONS["job-agent"]
+
+    assert "job_find_advertisement" in instruction

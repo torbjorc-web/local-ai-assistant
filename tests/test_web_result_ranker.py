@@ -5,6 +5,38 @@ from src.web_result_ranker import (
 from src.web_search import WebSearchResult
 
 
+def test_ranker_prefers_specific_job_ad_over_careers_page_and_aggregator():
+    from src.web_result_ranker import WebResultRanker
+    from src.web_search import WebSearchResult
+
+    results = [
+        WebSearchResult(
+            title="Ledige stillinger i Vy",
+            url="https://www.vy.no/vygruppen/karriere-i-vy/ledige-stillinger",
+            content="Karriere og ledige stillinger i Vygruppen",
+        ),
+        WebSearchResult(
+            title="Utvikler innen agentisk KI og plattform - FINN.no",
+            url="https://www.finn.no/job/ad/482308159",
+            content="Vygruppen Utvikler innen agentisk KI og plattform",
+        ),
+        WebSearchResult(
+            title="Utvikler for agentisk KI",
+            url="https://www.jobleads.com/no/job/example",
+            content="Vygruppen agentisk KI plattform",
+        ),
+    ]
+
+    ranked = WebResultRanker().rank(
+        results,
+        query="Utvikler innen agentisk KI og plattform Vygruppen",
+        current_information=True,
+        max_results=3,
+    )
+
+    assert ranked[0].url == "https://www.finn.no/job/ad/482308159"
+
+
 def test_current_results_prioritize_newer_date():
     ranker = WebResultRanker()
 

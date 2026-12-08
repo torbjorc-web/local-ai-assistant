@@ -2128,6 +2128,179 @@ def test_job_agent_registry_exposes_action_queue_tool(
     assert "job_get_action_queue" in registry.names()
 
 
+def test_job_agent_registry_includes_find_advertisement(tmp_path):
+    from src.tools import create_job_agent_tool_registry
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    assert "job_find_advertisement" in registry.names()
+
+
+def test_job_agent_registry_includes_verify_advertisement(tmp_path):
+    from src.tools import create_job_agent_tool_registry
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    assert "job_verify_advertisement" in registry.names()
+
+
+def test_job_find_advertisement_tool_uses_more_search_results_by_default(
+    monkeypatch,
+):
+    import src.tools.job_agent_tool as module
+
+    observed = {}
+
+    class FakeWebSearchService:
+        def __init__(self, max_results=5):
+            observed["max_results"] = max_results
+
+    monkeypatch.setattr(
+        module,
+        "WebSearchService",
+        FakeWebSearchService,
+    )
+
+    module.create_job_find_advertisement_tool(
+        search_service=None,
+    )
+
+    assert observed["max_results"] == 10
+
+
+@pytest.mark.anyio
+async def test_job_verify_advertisement_rejects_invalid_page_content():
+    from src.tools.job_agent_tool import (
+        create_job_verify_advertisement_tool,
+    )
+
+    class FakePage:
+        title = "FINN"
+        url = "https://www.finn.no/job/ad/482308159"
+        snapshot = (
+            '{"browser-warning":{"content":"Hei"},'
+            '"onboarding.dialog":{"content":{}}}'
+        )
+
+    class FakePageReader:
+        async def read_page(self, url):
+            return FakePage()
+
+    tool = create_job_verify_advertisement_tool(
+        page_reader=FakePageReader(),
+    )
+
+    result = await tool.handler(
+        url="https://www.finn.no/job/ad/482308159",
+    )
+
+    assert result == {
+        "verified": False,
+        "url": "https://www.finn.no/job/ad/482308159",
+        "reason": (
+            "Page does not contain verifiable "
+            "job advertisement content"
+        ),
+    }
+
+
+@pytest.mark.anyio
+async def test_job_verify_advertisement_returns_structured_valid_ad():
+    from src.tools.job_agent_tool import (
+        create_job_verify_advertisement_tool,
+    )
+
+    class FakePage:
+        title = "Example job"
+        url = "https://example.com/jobs/123"
+        snapshot = """
+        Stilling: Systemforvalter
+        Arbeidsgiver: Example AS
+        Vi søker en systemforvalter som skal arbeide
+        med forvaltning og videreutvikling av systemer.
+        """
+
+    class FakePageReader:
+        async def read_page(self, url):
+            return FakePage()
+
+    tool = create_job_verify_advertisement_tool(
+        page_reader=FakePageReader(),
+    )
+
+    result = await tool.handler(
+        url="https://example.com/jobs/123",
+    )
+
+    assert result["verified"] is True
+    assert result["url"] == "https://example.com/jobs/123"
+    assert result["job_ad"]["position"] == "Systemforvalter"
+    assert "snapshot" not in result
+
+
+@pytest.mark.anyio
+async def test_job_find_advertisement_tool_returns_preferred_vy_ad(
+    tmp_path,
+):
+    from src.tools import create_job_agent_tool_registry
+    from src.web_search import WebSearchResult
+
+    class FakeSearchService:
+        def search(self, query, time_range=None):
+            return [
+                WebSearchResult(
+                    title="Ledige stillinger i Vy",
+                    url=(
+                        "https://www.vy.no/vygruppen/"
+                        "karriere-i-vy/ledige-stillinger"
+                    ),
+                    content="Ledige stillinger hos Vygruppen",
+                ),
+                WebSearchResult(
+                    title=(
+                        "Utvikler innen agentisk KI og "
+                        "plattform - FINN.no"
+                    ),
+                    url="https://www.finn.no/job/ad/482308159",
+                    content=(
+                        "Vygruppen Utvikler innen agentisk "
+                        "KI og plattform"
+                    ),
+                ),
+            ]
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+        search_service=FakeSearchService(),
+    )
+
+    result = await registry.execute(
+        "job_find_advertisement",
+        {
+            "position": "Utvikler innen agentisk KI og plattform",
+            "company": "Vygruppen",
+        },
+    )
+
+    assert result["preferred"]["url"] == (
+        "https://www.finn.no/job/ad/482308159"
+    )
+
+
+def test_job_agent_registry_includes_ego_read_page(tmp_path):
+    from src.tools import create_job_agent_tool_registry
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    assert "ego_read_page" in registry.names()
+
+
 def test_job_get_action_queue_tool_is_read_only(
     tmp_path,
 ):
@@ -3255,6 +3428,58 @@ def test_job_agent_registry_includes_web_search(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_web_search_tool_ranks_results_before_returning_them():
+    from src.tools.registry import ToolRegistry
+    from src.tools.web_search_tool import create_web_search_tool
+    from src.web_search import WebSearchResult
+
+    class FakeWebSearchService:
+        def search(self, query: str, time_range=None):
+            return [
+                WebSearchResult(
+                    title="Ledige stillinger i Vy",
+                    url=(
+                        "https://www.vy.no/vygruppen/"
+                        "karriere-i-vy/ledige-stillinger"
+                    ),
+                    content="Karriere og ledige stillinger i Vygruppen",
+                ),
+                WebSearchResult(
+                    title=(
+                        "Utvikler innen agentisk KI og "
+                        "plattform - FINN.no"
+                    ),
+                    url="https://www.finn.no/job/ad/482308159",
+                    content=(
+                        "Vygruppen Utvikler innen agentisk "
+                        "KI og plattform"
+                    ),
+                ),
+            ]
+
+    tool = create_web_search_tool(
+        search_service=FakeWebSearchService(),
+    )
+
+    registry = ToolRegistry()
+    registry.register(tool)
+
+    result = await registry.execute(
+        "web_search",
+        {
+            "query": (
+                "Utvikler innen agentisk KI "
+                "og plattform Vygruppen"
+            ),
+        },
+    )
+
+    assert result["results"][0]["url"] == (
+        "https://www.finn.no/job/ad/482308159"
+    )
+
+
+@pytest.mark.anyio
 async def test_job_agent_registry_executes_injected_web_search_service(
     tmp_path,
 ):
@@ -3863,6 +4088,28 @@ def test_structure_job_page_creates_job_ad_and_preserves_url():
     ]
 
 
+def test_structure_job_page_rejects_invalid_page_content():
+    import pytest
+
+    from src.job_agent import structure_job_page
+
+    page = {
+        "title": "FINN",
+        "url": "https://www.finn.no/job/ad/482308159",
+        "snapshot": (
+            '{"browser-warning":{"broadcast":{"content":{"hello":'
+            '"Hei! Vi ser at du bruker en eldre nettleser"}}},'
+            '"onboarding.dialog":{"content":{"first-screen":{}}}}'
+        ),
+    }
+
+    with pytest.raises(
+        ValueError,
+        match="does not contain verifiable job advertisement content",
+    ):
+        structure_job_page(page)
+
+
 @pytest.mark.anyio
 async def test_evaluate_job_candidate_reads_structures_and_evaluates(
     tmp_path,
@@ -4143,6 +4390,152 @@ def test_is_job_source_url_rejects_fake_finn_domains():
     assert is_job_source_url(
         "https://example.com/finn.no/job/ad/123"
     ) is False
+
+
+def test_find_job_advertisement_prefers_specific_ranked_ad():
+    from src.job_agent import find_job_advertisement
+    from src.web_search import WebSearchResult
+
+    class FakeSearchService:
+        def search(self, query, time_range=None):
+            return [
+                WebSearchResult(
+                    title="Ledige stillinger i Vy",
+                    url=(
+                        "https://www.vy.no/vygruppen/"
+                        "karriere-i-vy/ledige-stillinger"
+                    ),
+                    content="Ledige stillinger hos Vygruppen",
+                ),
+                WebSearchResult(
+                    title=(
+                        "Utvikler innen agentisk KI og "
+                        "plattform - FINN.no"
+                    ),
+                    url="https://www.finn.no/job/ad/482308159",
+                    content=(
+                        "Vygruppen Utvikler innen agentisk "
+                        "KI og plattform"
+                    ),
+                ),
+            ]
+
+    result = find_job_advertisement(
+        position="Utvikler innen agentisk KI og plattform",
+        company="Vygruppen",
+        search_service=FakeSearchService(),
+    )
+
+    assert result["preferred"]["url"] == (
+        "https://www.finn.no/job/ad/482308159"
+    )
+
+
+def test_find_job_advertisement_retries_with_primary_source_query():
+    from src.job_agent import find_job_advertisement
+    from src.web_search import WebSearchResult
+
+    class FakeSearchService:
+        def __init__(self):
+            self.queries = []
+
+        def search(self, query, time_range=None):
+            self.queries.append(query)
+
+            if query.startswith("site:finn.no/job"):
+                return [
+                    WebSearchResult(
+                        title=(
+                            "Utvikler innen agentisk KI og "
+                            "plattform - FINN.no"
+                        ),
+                        url="https://www.finn.no/job/ad/482308159",
+                        content=(
+                            "Vygruppen Utvikler innen "
+                            "agentisk KI og plattform"
+                        ),
+                    )
+                ]
+
+            return [
+                WebSearchResult(
+                    title="JERSEYS",
+                    url=(
+                        "https://buckeyecorner.com/"
+                        "collections/jerseys"
+                    ),
+                    content="Ohio State apparel",
+                )
+            ]
+
+    search_service = FakeSearchService()
+
+    result = find_job_advertisement(
+        position="Utvikler innen agentisk KI og plattform",
+        company="Vygruppen",
+        search_service=search_service,
+    )
+
+    assert result["preferred"]["url"] == (
+        "https://www.finn.no/job/ad/482308159"
+    )
+
+    assert any(
+        query.startswith("site:finn.no/job")
+        for query in search_service.queries
+    )
+
+
+def test_find_job_advertisement_retries_with_job_context():
+    from src.job_agent import find_job_advertisement
+    from src.web_search import WebSearchResult
+
+    class FakeSearchService:
+        def __init__(self):
+            self.queries = []
+
+        def search(self, query, time_range=None):
+            self.queries.append(query)
+
+            if query.startswith("jobb stilling Vygruppen"):
+                return [
+                    WebSearchResult(
+                        title=(
+                            "Utvikler innen agentisk KI og "
+                            "plattform - FINN.no"
+                        ),
+                        url="https://www.finn.no/job/ad/482308159",
+                        content=(
+                            "Vygruppen Utvikler innen "
+                            "agentisk KI og plattform"
+                        ),
+                    )
+                ]
+
+            return [
+                WebSearchResult(
+                    title="Inches to centimeters",
+                    url="https://example.com/inches",
+                    content="Unit conversion",
+                )
+            ]
+
+    service = FakeSearchService()
+
+    result = find_job_advertisement(
+        position="Utvikler innen agentisk KI og plattform",
+        company="Vygruppen",
+        search_service=service,
+    )
+
+    assert result["preferred"]["url"] == (
+        "https://www.finn.no/job/ad/482308159"
+    )
+
+    assert any(
+        query.startswith("jobb stilling Vygruppen")
+        for query in service.queries
+    )
 
 
 def test_search_jobs_filters_results_to_supported_job_sources():

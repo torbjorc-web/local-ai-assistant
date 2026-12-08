@@ -290,7 +290,10 @@ async def agent_chat(
         content=result.content,
         rounds=result.rounds,
         tools=[
-            AgentToolExecutionResponse(name=item.name)
+            AgentToolExecutionResponse(
+                name=item.name,
+                arguments=item.arguments,
+            )
             for item in result.tool_executions
         ],
     )
