@@ -491,3 +491,59 @@ def test_cli_prints_dry_run_summary(
         '"evaluated_candidates_count": 1, '
         '"action_queue_count": 2}'
     )
+
+
+def test_cli_prints_daily_recommendation_summary(
+    monkeypatch,
+    capsys,
+):
+    import src.job_agent_startup_runner as module
+
+    result = {
+        "action_queue": [],
+        "new_candidates": [],
+        "evaluated_candidates": [],
+        "recommendations": [
+            {
+                "source": "new_candidate",
+                "action": "VURDER",
+                "reason": (
+                    "Jobbscore 78 gir anbefalingen VURDER."
+                ),
+                "candidate": {
+                    "title": "Systemforvalter",
+                    "url": "https://example.com/jobs/systemforvalter",
+                },
+                "evaluation": {
+                    "verified": True,
+                    "job_score": 78,
+                    "recommendation": "VURDER",
+                },
+            }
+        ],
+        "duplicate_count": 0,
+        "created_count": 0,
+    }
+
+    async def fake_main(
+        *,
+        dry_run=False,
+    ):
+        assert dry_run is False
+        return result
+
+    monkeypatch.setattr(
+        module,
+        "main",
+        fake_main,
+    )
+
+    module.run_cli([])
+
+    output = capsys.readouterr().out.strip()
+
+    assert output == (
+        "VURDER\n"
+        "Systemforvalter\n"
+        "Jobbscore 78 gir anbefalingen VURDER."
+    )
