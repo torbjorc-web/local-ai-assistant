@@ -929,10 +929,39 @@ async def run_daily_job_workflow(
         today=today,
     )
 
+    recommendations = [
+        {
+            "source": "action_queue",
+            "job": job,
+        }
+        for job in action_queue
+    ]
+
+    new_recommendations = [
+        {
+            "source": "new_candidate",
+            "candidate": item["candidate"],
+            "evaluation": item["evaluation"],
+        }
+        for item in evaluated_candidates
+        if item["evaluation"].get("verified") is True
+    ]
+
+    new_recommendations.sort(
+        key=lambda item: item["evaluation"].get(
+            "job_score",
+            0,
+        ),
+        reverse=True,
+    )
+
+    recommendations.extend(new_recommendations)
+
     return {
         "action_queue": action_queue,
         "new_candidates": new_candidates,
         "evaluated_candidates": evaluated_candidates,
+        "recommendations": recommendations,
         "duplicate_count": duplicate_count,
         "created_count": created_count,
     }

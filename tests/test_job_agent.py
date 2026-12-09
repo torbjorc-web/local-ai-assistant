@@ -6624,6 +6624,12 @@ async def test_daily_job_workflow_returns_action_queue_and_new_candidates(
                 },
             }
         ],
+        "recommendations": [
+            {
+                "source": "action_queue",
+                "job": action_queue[0],
+            }
+        ],
         "duplicate_count": 0,
         "created_count": 0,
     }
@@ -7042,6 +7048,235 @@ async def test_daily_job_workflow_evaluates_new_candidates(
             },
         }
     ]
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_returns_prioritized_verified_recommendations(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    candidates = [
+        {
+            "title": "IT-rådgiver",
+            "url": "https://example.com/jobs/it-radgiver",
+            "query": "IT-rådgiver Drammen",
+        },
+        {
+            "title": "Systemforvalter",
+            "url": "https://example.com/jobs/systemforvalter",
+            "query": "systemforvalter Drammen",
+        },
+        {
+            "title": "Power BI-konsulent",
+            "url": "https://example.com/jobs/power-bi",
+            "query": "Power BI Oslo",
+        },
+    ]
+
+    evaluations = {
+        candidates[0]["url"]: {
+            "verified": True,
+            "duplicate": False,
+            "job_score": 78,
+            "recommendation": "VURDER",
+        },
+        candidates[1]["url"]: {
+            "verified": True,
+            "duplicate": False,
+            "job_score": 92,
+            "recommendation": "SØK",
+        },
+        candidates[2]["url"]: {
+            "verified": False,
+            "duplicate": False,
+            "job_score": 99,
+            "recommendation": "SØK",
+        },
+    }
+
+    class FakeSearchService:
+        pass
+
+    class FakePageReader:
+        pass
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return candidates
+
+    async def fake_evaluate_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        return evaluations[candidate["url"]]
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 9),
+        db_path=db_path,
+        search_service=FakeSearchService(),
+        page_reader=FakePageReader(),
+        search_jobs_func=fake_search_jobs,
+        evaluate_candidate_func=fake_evaluate_candidate,
+        persist_candidate_func=None,
+    )
+
+    assert result["recommendations"] == [
+        {
+            "source": "new_candidate",
+            "candidate": candidates[1],
+            "evaluation": evaluations[candidates[1]["url"]],
+        },
+        {
+            "source": "new_candidate",
+            "candidate": candidates[0],
+            "evaluation": evaluations[candidates[0]["url"]],
+        },
+    ]
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_prioritizes_urgent_action_queue_job(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                JobURL,
+                Applied,
+                Status,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                118,
+                "Utvikler - agentisk KI og plattform",
+                "Vygruppen",
+                "2026-12-10",
+                "https://example.com/jobs/118",
+                0,
+                "Vurderes",
+                "Høy",
+            ),
+        )
+
+    candidate = {
+        "title": "Systemforvalter",
+        "url": "https://example.com/jobs/systemforvalter",
+        "query": "systemforvalter Drammen",
+    }
+
+    class FakeSearchService:
+        pass
+
+    class FakePageReader:
+        pass
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return [candidate]
+
+    async def fake_evaluate_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        return {
+            "verified": True,
+            "duplicate": False,
+            "job_score": 92,
+            "recommendation": "SØK",
+        }
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 9),
+        db_path=db_path,
+        search_service=FakeSearchService(),
+        page_reader=FakePageReader(),
+        search_jobs_func=fake_search_jobs,
+        evaluate_candidate_func=fake_evaluate_candidate,
+        persist_candidate_func=None,
+    )
+
+    assert result["recommendations"][0] == {
+        "source": "action_queue",
+        "job": result["action_queue"][0],
+    }
+
+    assert result["recommendations"][1] == {
+        "source": "new_candidate",
+        "candidate": candidate,
+        "evaluation": {
+            "verified": True,
+            "duplicate": False,
+            "job_score": 92,
+            "recommendation": "SØK",
+        },
+    }
 
 
 @pytest.mark.anyio
