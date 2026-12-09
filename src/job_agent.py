@@ -654,6 +654,27 @@ def search_jobs(
             )
             continue
 
+        if not search_results:
+            retry_query = f"jobb stilling {query}"
+
+            try:
+                search_results = search_service.search(
+                    retry_query
+                )
+            except (
+                RuntimeError,
+                OSError,
+                JSONDecodeError,
+                RequestError,
+                ResponseError,
+            ) as error:
+                logging.getLogger(__name__).warning(
+                    "Job context search query %r failed: %s",
+                    retry_query,
+                    error,
+                )
+                continue
+
         for result in search_results:
             if not is_job_source_url(result.url):
                 continue
