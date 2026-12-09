@@ -48,6 +48,22 @@ function Get-EnvValue {
     )
 }
 
+function Test-DockerEngineReady {
+    $previousErrorActionPreference = $ErrorActionPreference
+
+    try {
+        $ErrorActionPreference = "Continue"
+
+        & docker info *> $null
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
+
+    return ($exitCode -eq 0)
+}
+
 try {
     Set-Location $RepoPath
 
@@ -116,9 +132,7 @@ try {
         "C:\Program Files\Docker\Docker\Docker Desktop.exe"
     )
 
-    docker info *> $null
-
-    if ($LASTEXITCODE -ne 0) {
+    if (-not (Test-DockerEngineReady)) {
         Write-JobAgentLog "Docker engine is not ready."
 
         $dockerDesktop = Get-Process `
@@ -144,9 +158,7 @@ try {
         $dockerEngineReady = $false
 
         for ($attempt = 1; $attempt -le 60; $attempt++) {
-            docker info *> $null
-
-            if ($LASTEXITCODE -eq 0) {
+            if (Test-DockerEngineReady) {
                 $dockerEngineReady = $true
                 break
             }
