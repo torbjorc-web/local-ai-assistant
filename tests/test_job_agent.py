@@ -7569,6 +7569,74 @@ async def test_daily_job_workflow_marks_next_day_deadline_as_urgent(
 
 
 @pytest.mark.anyio
+async def test_daily_job_workflow_plans_action_queue_job_due_in_two_days(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                Applied,
+                Status,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                118,
+                "Systemforvalter",
+                "Example AS",
+                "2026-12-11",
+                0,
+                "Vurderes",
+                "Høy",
+            ),
+        )
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 9),
+        db_path=db_path,
+        search_service=object(),
+        page_reader=object(),
+        search_jobs_func=lambda *args, **kwargs: [],
+        persist_candidate_func=None,
+    )
+
+    recommendation = result["recommendations"][0]
+
+    assert recommendation["source"] == "action_queue"
+    assert recommendation["urgency"] == "PLANLEGG"
+    assert recommendation["action"] == "PLANLEGG"
+
+
+@pytest.mark.anyio
 async def test_daily_job_workflow_explains_new_candidate_job_score(
     tmp_path,
 ):
