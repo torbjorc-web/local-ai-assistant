@@ -862,6 +862,9 @@ async def run_daily_job_workflow(
             duplicate_count += 1
             continue
 
+        if evaluation.get("verified") is False:
+            continue
+
         if evaluation.get("recommendation") == "STYR UNNA":
             continue
 
