@@ -35,6 +35,147 @@ def test_job_profile_allows_65_minute_commute():
     assert profile["max_commute_minutes"] == 65
 
 
+def test_load_job_search_profile_reads_toml(tmp_path):
+    from src.job_agent import load_job_search_profile
+
+    config_path = tmp_path / "job_search.toml"
+
+    config_path.write_text(
+        """
+preferred_roles = [
+    "applikasjonsforvalter",
+    "systemforvalter",
+    "Power BI",
+]
+preferred_locations = [
+    "Drammen",
+    "Asker",
+    "Oslo",
+]
+excluded_locations = [
+    "Østfold",
+]
+max_commute_minutes = 65
+""".strip(),
+        encoding="utf-8",
+    )
+
+    profile = load_job_search_profile(config_path)
+
+    assert profile == {
+        "preferred_roles": [
+            "applikasjonsforvalter",
+            "systemforvalter",
+            "Power BI",
+        ],
+        "preferred_locations": [
+            "Drammen",
+            "Asker",
+            "Oslo",
+        ],
+        "excluded_locations": [
+            "Østfold",
+        ],
+        "max_commute_minutes": 65,
+    }
+
+
+def test_default_job_search_profile_reads_configured_toml(tmp_path):
+    from src.job_agent import default_job_search_profile
+
+    config_path = tmp_path / "job_search.toml"
+
+    config_path.write_text(
+        """
+preferred_roles = [
+    "systemforvalter",
+    "Power BI",
+]
+preferred_locations = [
+    "Drammen",
+    "Asker",
+]
+excluded_locations = [
+    "Østfold",
+]
+max_commute_minutes = 60
+""".strip(),
+        encoding="utf-8",
+    )
+
+    profile = default_job_search_profile(
+        config_path=config_path,
+    )
+
+    assert profile == {
+        "preferred_roles": [
+            "systemforvalter",
+            "Power BI",
+        ],
+        "preferred_locations": [
+            "Drammen",
+            "Asker",
+        ],
+        "excluded_locations": [
+            "Østfold",
+        ],
+        "max_commute_minutes": 60,
+    }
+
+
+def test_default_job_search_profile_loads_repository_config(
+    monkeypatch,
+    tmp_path,
+):
+    import src.job_agent as module
+
+    config_path = tmp_path / "job_search.toml"
+
+    config_path.write_text(
+        """
+preferred_roles = [
+    "applikasjonsforvalter",
+    "systemforvalter",
+    "Power BI",
+]
+preferred_locations = [
+    "Drammen",
+    "Asker",
+    "Oslo",
+]
+excluded_locations = [
+    "Østfold",
+]
+max_commute_minutes = 65
+""".strip(),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        module,
+        "DEFAULT_JOB_SEARCH_CONFIG_PATH",
+        config_path,
+    )
+
+    profile = module.default_job_search_profile()
+
+    assert profile == module.load_job_search_profile(
+        config_path,
+    )
+
+
+def test_repository_job_search_config_exists_and_is_default():
+    import src.job_agent as module
+
+    assert module.DEFAULT_JOB_SEARCH_CONFIG_PATH.is_file()
+
+    profile = module.default_job_search_profile()
+
+    assert profile == module.load_job_search_profile(
+        module.DEFAULT_JOB_SEARCH_CONFIG_PATH,
+    )
+
+
 def test_default_job_search_profile_is_broad():
     from src.job_agent import (
         build_job_search_queries,
