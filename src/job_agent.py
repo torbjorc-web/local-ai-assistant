@@ -1001,10 +1001,16 @@ async def run_daily_job_workflow(
                 else "PLANLEGG"
             )
 
+        action = (
+            "SØK I DAG"
+            if urgency == "HASTER"
+            else "PLANLEGG"
+        )
+
         recommendations.append(
             {
                 "source": "action_queue",
-                "action": "SØK I DAG",
+                "action": action,
                 "reason": reason,
                 "urgency": urgency,
                 "job": job,
