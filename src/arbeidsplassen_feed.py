@@ -133,6 +133,7 @@ class ArbeidsplassenJobProvider:
 
             candidates.append(
                 {
+                    "source": "arbeidsplassen",
                     "title": item["title"],
                     "url": item["url"],
                     "content": item["content_text"],

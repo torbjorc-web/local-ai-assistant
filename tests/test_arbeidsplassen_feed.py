@@ -43,6 +43,7 @@ def test_arbeidsplassen_provider_normalizes_feed_line():
 
     assert candidates == [
         {
+            "source": "arbeidsplassen",
             "title": "Systemforvalter",
             "url": (
                 "https://example.test/"
@@ -127,6 +128,7 @@ def test_arbeidsplassen_provider_fetches_feed():
 
     assert candidates == [
         {
+            "source": "arbeidsplassen",
             "title": "Systemforvalter",
             "url": (
                 "https://example.test/"
@@ -189,6 +191,7 @@ def test_arbeidsplassen_provider_filters_inactive_feed_lines():
 
     assert candidates == [
         {
+            "source": "arbeidsplassen",
             "title": "Systemforvalter",
             "url": (
                 "https://example.test/"
@@ -585,6 +588,7 @@ def test_arbeidsplassen_provider_filters_feed_by_profile_relevance():
 
     assert candidates == [
         {
+            "source": "arbeidsplassen",
             "title": "Systemforvalter",
             "url": (
                 "https://example.test/"
@@ -649,6 +653,7 @@ def test_arbeidsplassen_provider_fetch_feed_accepts_profile():
 
     assert candidates == [
         {
+            "source": "arbeidsplassen",
             "title": "Systemforvalter",
             "url": "https://example.test/systemforvalter",
             "content": "Relevant stillingsannonse",
