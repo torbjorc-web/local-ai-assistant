@@ -44,6 +44,7 @@ def test_arbeidsplassen_provider_normalizes_feed_line():
     assert candidates == [
         {
             "source": "arbeidsplassen",
+            "source_id": "job-123",
             "title": "Systemforvalter",
             "url": (
                 "https://example.test/"
@@ -122,13 +123,14 @@ def test_arbeidsplassen_provider_fetches_feed():
     candidates = provider.fetch_feed()
 
     assert observed == {
-        "url": "https://example.test/api/v1/feed",
+        "url": "https://example.test/api/v1/feed?last=true",
         "timeout": 9.0,
     }
 
     assert candidates == [
         {
             "source": "arbeidsplassen",
+            "source_id": "job-123",
             "title": "Systemforvalter",
             "url": (
                 "https://example.test/"
@@ -192,6 +194,7 @@ def test_arbeidsplassen_provider_filters_inactive_feed_lines():
     assert candidates == [
         {
             "source": "arbeidsplassen",
+            "source_id": "job-active",
             "title": "Systemforvalter",
             "url": (
                 "https://example.test/"
@@ -589,6 +592,7 @@ def test_arbeidsplassen_provider_filters_feed_by_profile_relevance():
     assert candidates == [
         {
             "source": "arbeidsplassen",
+            "source_id": "job-relevant",
             "title": "Systemforvalter",
             "url": (
                 "https://example.test/"
@@ -659,3 +663,495 @@ def test_arbeidsplassen_provider_fetch_feed_accepts_profile():
             "content": "Relevant stillingsannonse",
         }
     ]
+
+
+def test_arbeidsplassen_provider_maps_active_last_page_to_candidate_with_source_id():
+    import io
+    import json
+
+    from src.arbeidsplassen_feed import (
+        ArbeidsplassenJobProvider,
+    )
+
+    payload = {
+        "next_url": None,
+        "items": [
+            {
+                "id": "entry-active",
+                "url": (
+                    "https://example.test/"
+                    "api/v1/feedentry/entry-active"
+                ),
+                "title": "Systemforvalter",
+                "content_text": "Aktiv relevant annonse",
+                "_feed_entry": {
+                    "uuid": "job-active",
+                    "status": "ACTIVE",
+                    "title": "Systemforvalter",
+                    "businessName": "Relevant AS",
+                    "municipal": "Drammen",
+                    "sistEndret": "2026-12-09T09:00:00Z",
+                },
+            }
+        ],
+    }
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def fake_opener(
+        request,
+        timeout=None,
+    ):
+        return FakeResponse(
+            json.dumps(payload).encode("utf-8")
+        )
+
+    provider = ArbeidsplassenJobProvider(
+        base_url="https://example.test",
+        opener=fake_opener,
+    )
+
+    candidates = provider.fetch_feed(
+        profile={
+            "preferred_roles": [
+                "systemforvalter",
+            ],
+            "preferred_locations": [
+                "Drammen",
+            ],
+        }
+    )
+
+    assert candidates == [
+        {
+            "source": "arbeidsplassen",
+            "source_id": "job-active",
+            "title": "Systemforvalter",
+            "url": (
+                "https://example.test/"
+                "api/v1/feedentry/entry-active"
+            ),
+            "content": "Aktiv relevant annonse",
+        }
+    ]
+
+
+def test_arbeidsplassen_provider_follows_next_url_when_first_page_has_no_candidates():
+    import io
+    import json
+
+    from src.arbeidsplassen_feed import (
+        ArbeidsplassenJobProvider,
+    )
+
+    first_url = (
+        "https://example.test/api/v1/feed?last=true"
+    )
+    next_url = (
+        "https://example.test/api/v1/feed/page-2"
+    )
+
+    first_payload = {
+        "next_url": next_url,
+        "items": [
+            {
+                "id": "entry-inactive",
+                "url": (
+                    "https://example.test/"
+                    "api/v1/feedentry/entry-inactive"
+                ),
+                "title": "Systemforvalter",
+                "content_text": "Inaktiv annonse",
+                "_feed_entry": {
+                    "uuid": "job-inactive",
+                    "status": "INACTIVE",
+                    "title": "Systemforvalter",
+                    "businessName": "Example AS",
+                    "municipal": "Drammen",
+                    "sistEndret": "2026-12-09T08:00:00Z",
+                },
+            }
+        ],
+    }
+
+    second_payload = {
+        "next_url": None,
+        "items": [
+            {
+                "id": "entry-active",
+                "url": (
+                    "https://example.test/"
+                    "api/v1/feedentry/entry-active"
+                ),
+                "title": "Systemforvalter",
+                "content_text": "Aktiv relevant annonse",
+                "_feed_entry": {
+                    "uuid": "job-active",
+                    "status": "ACTIVE",
+                    "title": "Systemforvalter",
+                    "businessName": "Relevant AS",
+                    "municipal": "Drammen",
+                    "sistEndret": "2026-12-09T09:00:00Z",
+                },
+            }
+        ],
+    }
+
+    observed_urls = []
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def fake_opener(
+        request,
+        timeout=None,
+    ):
+        observed_urls.append(request.full_url)
+
+        payload = (
+            first_payload
+            if request.full_url == first_url
+            else second_payload
+        )
+
+        return FakeResponse(
+            json.dumps(payload).encode("utf-8")
+        )
+
+    provider = ArbeidsplassenJobProvider(
+        base_url="https://example.test",
+        token="test-token",
+        opener=fake_opener,
+    )
+
+    candidates = provider.fetch_feed(
+        profile={
+            "preferred_roles": [
+                "systemforvalter",
+            ],
+            "preferred_locations": [
+                "Drammen",
+            ],
+        }
+    )
+
+    assert observed_urls == [
+        first_url,
+        next_url,
+    ]
+
+    assert candidates == [
+        {
+            "source": "arbeidsplassen",
+            "source_id": "job-active",
+            "title": "Systemforvalter",
+            "url": (
+                "https://example.test/"
+                "api/v1/feedentry/entry-active"
+            ),
+            "content": "Aktiv relevant annonse",
+        }
+    ]
+
+
+def test_arbeidsplassen_provider_starts_from_supplied_cursor():
+    import io
+    import json
+
+    from src.arbeidsplassen_feed import (
+        ArbeidsplassenJobProvider,
+    )
+
+    observed_urls = []
+
+    payload = {
+        "id": "feed-current-456",
+        "next_url": None,
+        "next_id": None,
+        "items": [
+            {
+                "id": "entry-active",
+                "url": (
+                    "/api/v1/feedentry/entry-active"
+                ),
+                "title": "Systemforvalter",
+                "content_text": "Aktiv annonse",
+                "_feed_entry": {
+                    "uuid": "job-active",
+                    "status": "ACTIVE",
+                    "title": "Systemforvalter",
+                    "businessName": "Example AS",
+                    "municipal": "Drammen",
+                    "sistEndret": "2026-12-09T10:00:00Z",
+                },
+            }
+        ],
+    }
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def fake_opener(
+        request,
+        timeout=None,
+    ):
+        observed_urls.append(request.full_url)
+
+        return FakeResponse(
+            json.dumps(payload).encode("utf-8")
+        )
+
+    provider = ArbeidsplassenJobProvider(
+        base_url="https://example.test",
+        cursor="/api/v1/feed/feed-saved-123",
+        opener=fake_opener,
+    )
+
+    candidates = provider.fetch_feed(
+        profile={
+            "preferred_roles": [
+                "systemforvalter",
+            ],
+            "preferred_locations": [
+                "Drammen",
+            ],
+        }
+    )
+
+    assert observed_urls == [
+        (
+            "https://example.test/"
+            "api/v1/feed/feed-saved-123"
+        ),
+    ]
+
+    assert candidates == [
+        {
+            "source": "arbeidsplassen",
+            "source_id": "job-active",
+            "title": "Systemforvalter",
+            "url": (
+                "https://example.test/"
+                "api/v1/feedentry/entry-active"
+            ),
+            "content": "Aktiv annonse",
+        }
+    ]
+
+
+def test_arbeidsplassen_provider_bootstraps_from_last_feed_position():
+    import io
+    import json
+
+    from src.arbeidsplassen_feed import (
+        ArbeidsplassenJobProvider,
+    )
+
+    observed_urls = []
+
+    payload = {
+        "id": "feed-last-123",
+        "next_url": None,
+        "next_id": None,
+        "items": [
+            {
+                "id": "entry-active",
+                "url": (
+                    "/api/v1/feedentry/entry-active"
+                ),
+                "title": "Systemforvalter",
+                "content_text": "Aktiv annonse",
+                "_feed_entry": {
+                    "uuid": "job-active",
+                    "status": "ACTIVE",
+                    "title": "Systemforvalter",
+                    "businessName": "Example AS",
+                    "municipal": "Drammen",
+                    "sistEndret": "2026-12-09T09:00:00Z",
+                },
+            }
+        ],
+    }
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def fake_opener(
+        request,
+        timeout=None,
+    ):
+        observed_urls.append(request.full_url)
+
+        return FakeResponse(
+            json.dumps(payload).encode("utf-8")
+        )
+
+    provider = ArbeidsplassenJobProvider(
+        base_url="https://example.test",
+        opener=fake_opener,
+    )
+
+    candidates = provider.fetch_feed(
+        profile={
+            "preferred_roles": [
+                "systemforvalter",
+            ],
+            "preferred_locations": [
+                "Drammen",
+            ],
+        }
+    )
+
+    assert observed_urls == [
+        "https://example.test/api/v1/feed?last=true",
+    ]
+
+    assert candidates == [
+        {
+            "source": "arbeidsplassen",
+            "source_id": "job-active",
+            "title": "Systemforvalter",
+            "url": (
+                "https://example.test/"
+                "api/v1/feedentry/entry-active"
+            ),
+            "content": "Aktiv annonse",
+        }
+    ]
+
+
+def test_arbeidsplassen_provider_fetch_feed_walks_next_pages():
+    import io
+    import json
+
+    from src.arbeidsplassen_feed import (
+        ArbeidsplassenJobProvider,
+    )
+
+    pages = [
+        {
+            "items": [],
+            "next_url": "/api/v1/feed/page2",
+            "next_id": "page2",
+        },
+        {
+            "items": [
+                {
+                    "title": "Systemforvalter",
+                    "url": "/api/v1/feedentry/entry-123",
+                    "content_text": "Relevant stillingsannonse",
+                    "_feed_entry": {
+                        "status": "ACTIVE",
+                        "title": "Systemforvalter",
+                        "municipal": "Drammen",
+                    },
+                },
+            ],
+            "next_url": None,
+            "next_id": None,
+        },
+    ]
+
+    observed_urls = []
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def fake_opener(
+        request,
+        timeout=None,
+    ):
+        observed_urls.append(request.full_url)
+        return FakeResponse(
+            json.dumps(
+                pages[len(observed_urls) - 1]
+            ).encode("utf-8")
+        )
+
+    provider = ArbeidsplassenJobProvider(
+        base_url="https://example.test",
+        opener=fake_opener,
+    )
+
+    candidates = provider.fetch_feed()
+
+    assert observed_urls == [
+        "https://example.test/api/v1/feed?last=true",
+        "https://example.test/api/v1/feed/page2",
+    ]
+    assert candidates[0]["url"] == (
+        "https://example.test/api/v1/feedentry/entry-123"
+    )
+
+
+def test_arbeidsplassen_provider_fetch_feed_entry_accepts_json_wrapper():
+    import io
+    import json
+
+    from src.arbeidsplassen_feed import (
+        ArbeidsplassenJobProvider,
+    )
+
+    payload = {
+        "uuid": "job-123",
+        "json": {
+            "title": "Systemforvalter",
+            "description": "Vi søker en systemforvalter.",
+            "employer": {"name": "Example AS"},
+            "workLocations": [
+                {"municipal": "Drammen"},
+            ],
+            "applicationDue": "2026-12-15",
+            "sourceurl": (
+                "https://example.test/"
+                "stillinger/stilling/job-123"
+            ),
+        },
+    }
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def fake_opener(
+        request,
+        timeout=None,
+    ):
+        return FakeResponse(
+            json.dumps(payload).encode("utf-8")
+        )
+
+    provider = ArbeidsplassenJobProvider(
+        base_url="https://example.test",
+        opener=fake_opener,
+    )
+
+    ad_content = provider.fetch_feed_entry(
+        "/api/v1/feedentry/entry-123"
+    )
+
+    assert ad_content == payload["json"]

@@ -18,6 +18,9 @@ from src.services.job_database import find_job_by_url
 from src.services.job_advertisement import (
     structure_job_advertisement,
 )
+from src.arbeidsplassen_feed import (
+    ArbeidsplassenJobProvider,
+)
 from src.web_search import WebSearchService
 from src.web_result_ranker import WebResultRanker
 
@@ -717,13 +720,25 @@ def discover_job_candidates(
     candidates = []
     seen_urls = set()
 
-    arbeidsplassen_candidates = (
-        arbeidsplassen_provider.fetch_feed(
-            profile=profile,
-        )
-        if arbeidsplassen_provider is not None
-        else []
-    )
+    arbeidsplassen_candidates = []
+
+    if arbeidsplassen_provider is not None:
+        try:
+            arbeidsplassen_candidates = (
+                arbeidsplassen_provider.fetch_feed(
+                    profile=profile,
+                )
+            )
+        except (
+            OSError,
+            JSONDecodeError,
+            RequestError,
+            ResponseError,
+        ) as error:
+            logging.getLogger(__name__).warning(
+                "Arbeidsplassen feed query failed: %s",
+                error,
+            )
 
     if db_path is not None:
         arbeidsplassen_candidates = [
@@ -865,6 +880,7 @@ class JobAgentRuntime:
     search_service: object
     page_reader: object
     db_path: object
+    arbeidsplassen_provider: object
 
     async def readiness(self) -> dict:
         from pathlib import Path
@@ -922,6 +938,7 @@ def create_job_agent_runtime(
     search_service=None,
     page_reader=None,
     db_path=None,
+    arbeidsplassen_provider=None,
 ) -> JobAgentRuntime:
     if search_service is None:
         search_service = WebSearchService()
@@ -932,6 +949,11 @@ def create_job_agent_runtime(
     if db_path is None:
         db_path = os.environ["JOB_AGENT_DB_PATH"]
 
+    if arbeidsplassen_provider is None:
+        arbeidsplassen_provider = (
+            ArbeidsplassenJobProvider()
+        )
+
     if not callable(getattr(page_reader, "read_page", None)):
         raise TypeError("page_reader must provide read_page")
 
@@ -939,6 +961,9 @@ def create_job_agent_runtime(
         search_service=search_service,
         page_reader=page_reader,
         db_path=db_path,
+        arbeidsplassen_provider=(
+            arbeidsplassen_provider
+        ),
     )
 
 
