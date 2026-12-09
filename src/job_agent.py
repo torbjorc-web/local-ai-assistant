@@ -829,6 +829,37 @@ async def evaluate_job_candidate(
     )
 
 
+async def evaluate_arbeidsplassen_candidate(
+    candidate: dict,
+    arbeidsplassen_provider,
+    db_path,
+    candidate_profile: dict | None = None,
+) -> dict:
+    from src.services.job_evaluation import evaluate_job_ad
+
+    job_ad = arbeidsplassen_provider.fetch_job_ad(
+        candidate
+    )
+
+    if not isinstance(job_ad, dict):
+        return {
+            "verified": False,
+            "continue_evaluation": False,
+            "recommendation": None,
+        }
+
+    job_ad.setdefault(
+        "url",
+        candidate["url"],
+    )
+
+    return evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+        candidate_profile=candidate_profile,
+    )
+
+
 @dataclass
 class JobAgentRuntime:
     search_service: object
@@ -992,6 +1023,9 @@ async def run_daily_job_workflow(
     arbeidsplassen_provider=None,
     discover_candidates_func=discover_job_candidates,
     evaluate_candidate_func=evaluate_job_candidate,
+    evaluate_arbeidsplassen_candidate_func=(
+        evaluate_arbeidsplassen_candidate
+    ),
     persist_candidate_func=add_job_candidate,
 ) -> dict:
     from datetime import date
@@ -1017,12 +1051,24 @@ async def run_daily_job_workflow(
     created_count = 0
 
     for candidate in new_candidates:
-        evaluation = await evaluate_candidate_func(
-            candidate,
-            page_reader=page_reader,
-            db_path=db_path,
-            candidate_profile=candidate_profile,
-        )
+        if candidate.get("source") == "arbeidsplassen":
+            evaluation = (
+                await evaluate_arbeidsplassen_candidate_func(
+                    candidate,
+                    arbeidsplassen_provider=(
+                        arbeidsplassen_provider
+                    ),
+                    db_path=db_path,
+                    candidate_profile=candidate_profile,
+                )
+            )
+        else:
+            evaluation = await evaluate_candidate_func(
+                candidate,
+                page_reader=page_reader,
+                db_path=db_path,
+                candidate_profile=candidate_profile,
+            )
 
         evaluated_candidates.append(
             {

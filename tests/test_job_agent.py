@@ -4759,6 +4759,73 @@ async def test_evaluate_job_candidate_reads_structures_and_evaluates(
     ]
 
 @pytest.mark.anyio
+async def test_evaluate_arbeidsplassen_candidate_uses_structured_job_ad(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.job_agent import (
+        evaluate_arbeidsplassen_candidate,
+    )
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                JobURL TEXT
+            )
+            """
+        )
+
+    candidate = {
+        "title": "Systemforvalter",
+        "url": (
+            "https://example.test/"
+            "api/v1/feedentry/entry-123"
+        ),
+        "content": "Arbeidsplassen candidate",
+    }
+
+    job_ad = {
+        "position": "Systemforvalter",
+        "company": "Example AS",
+        "location": "Drammen",
+        "deadline": "2026-12-15",
+        "url": (
+            "https://arbeidsplassen.nav.no/"
+            "stillinger/stilling/job-123"
+        ),
+        "description": "Vi søker en systemforvalter.",
+        "requirements": [],
+    }
+
+    class FakeArbeidsplassenProvider:
+        def fetch_job_ad(
+            self,
+            feed_line,
+        ):
+            assert feed_line == candidate
+            return job_ad
+
+    result = await evaluate_arbeidsplassen_candidate(
+        candidate,
+        arbeidsplassen_provider=(
+            FakeArbeidsplassenProvider()
+        ),
+        db_path=db_path,
+        candidate_profile=None,
+    )
+
+    assert result["duplicate"] is False
+    assert result["continue_evaluation"] is True
+
+
+@pytest.mark.anyio
 async def test_evaluate_job_candidate_rejects_unverified_ad(
     tmp_path,
 ):
@@ -7168,6 +7235,126 @@ async def test_daily_job_workflow_reads_new_candidate_pages(
     ]
 
     assert len(result["new_candidates"]) == 1
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_routes_candidates_by_source(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    arbeidsplassen_candidate = {
+        "source": "arbeidsplassen",
+        "title": "Systemforvalter",
+        "url": (
+            "https://example.test/"
+            "api/v1/feedentry/entry-123"
+        ),
+        "content": "Arbeidsplassen candidate",
+    }
+
+    web_candidate = {
+        "source": "web",
+        "title": "Applikasjonsforvalter",
+        "url": "https://www.finn.no/job/ad/123",
+        "content": "Web candidate",
+    }
+
+    observed = {
+        "arbeidsplassen": [],
+        "web": [],
+    }
+
+    def fake_discover_job_candidates(
+        profile,
+        *,
+        search_service,
+        arbeidsplassen_provider,
+        db_path,
+    ):
+        return [
+            arbeidsplassen_candidate,
+            web_candidate,
+        ]
+
+    async def fake_evaluate_arbeidsplassen_candidate(
+        candidate,
+        *,
+        arbeidsplassen_provider,
+        db_path,
+        candidate_profile,
+    ):
+        observed["arbeidsplassen"].append(candidate)
+
+        return {
+            "verified": False,
+            "continue_evaluation": False,
+            "recommendation": None,
+        }
+
+    async def fake_evaluate_web_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        observed["web"].append(candidate)
+
+        return {
+            "verified": False,
+            "continue_evaluation": False,
+            "recommendation": None,
+        }
+
+    await run_daily_job_workflow(
+        today=date(2026, 12, 9),
+        db_path=db_path,
+        search_service=object(),
+        page_reader=object(),
+        arbeidsplassen_provider=object(),
+        discover_candidates_func=(
+            fake_discover_job_candidates
+        ),
+        evaluate_candidate_func=(
+            fake_evaluate_web_candidate
+        ),
+        evaluate_arbeidsplassen_candidate_func=(
+            fake_evaluate_arbeidsplassen_candidate
+        ),
+        persist_candidate_func=None,
+    )
+
+    assert observed == {
+        "arbeidsplassen": [
+            arbeidsplassen_candidate,
+        ],
+        "web": [
+            web_candidate,
+        ],
+    }
 
 
 @pytest.mark.anyio
