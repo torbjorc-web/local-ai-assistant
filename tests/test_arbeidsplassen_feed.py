@@ -1,0 +1,656 @@
+def test_arbeidsplassen_provider_normalizes_feed_line():
+    from src.arbeidsplassen_feed import (
+        ArbeidsplassenJobProvider,
+    )
+
+    feed_payload = {
+        "version": "https://jsonfeed.org/version/1.1",
+        "title": "Arbeidsplassen",
+        "home_page_url": "https://arbeidsplassen.nav.no",
+        "feed_url": "https://example.test/api/v1/feed",
+        "description": "Stillinger",
+        "id": "feed-id",
+        "items": [
+            {
+                "id": "entry-123",
+                "url": (
+                    "https://example.test/"
+                    "api/v1/feedentry/entry-123"
+                ),
+                "title": "Systemforvalter",
+                "content_text": (
+                    "Vi søker en systemforvalter "
+                    "til vårt team."
+                ),
+                "date_modified": "2026-12-09T08:00:00Z",
+                "_feed_entry": {
+                    "uuid": "job-123",
+                    "status": "ACTIVE",
+                    "title": "Systemforvalter",
+                    "businessName": "Example AS",
+                    "municipal": "Drammen",
+                    "sistEndret": "2026-12-09T08:00:00Z",
+                },
+            }
+        ],
+    }
+
+    provider = ArbeidsplassenJobProvider()
+
+    candidates = provider.normalize_feed(
+        feed_payload
+    )
+
+    assert candidates == [
+        {
+            "title": "Systemforvalter",
+            "url": (
+                "https://example.test/"
+                "api/v1/feedentry/entry-123"
+            ),
+            "content": (
+                "Vi søker en systemforvalter "
+                "til vårt team."
+            ),
+        }
+    ]
+
+
+def test_arbeidsplassen_provider_fetches_feed():
+    import io
+    import json
+
+    from src.arbeidsplassen_feed import (
+        ArbeidsplassenJobProvider,
+    )
+
+    payload = {
+        "version": "https://jsonfeed.org/version/1.1",
+        "title": "Arbeidsplassen",
+        "home_page_url": "https://arbeidsplassen.nav.no",
+        "feed_url": "https://example.test/api/v1/feed",
+        "description": "Stillinger",
+        "id": "feed-id",
+        "items": [
+            {
+                "id": "entry-123",
+                "url": (
+                    "https://example.test/"
+                    "api/v1/feedentry/entry-123"
+                ),
+                "title": "Systemforvalter",
+                "content_text": "Stillingsannonse",
+                "_feed_entry": {
+                    "uuid": "job-123",
+                    "status": "ACTIVE",
+                    "title": "Systemforvalter",
+                    "businessName": "Example AS",
+                    "municipal": "Drammen",
+                    "sistEndret": "2026-12-09T08:00:00Z",
+                },
+            }
+        ],
+    }
+
+    observed = {}
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def fake_opener(
+        request,
+        timeout=None,
+    ):
+        observed["url"] = request.full_url
+        observed["timeout"] = timeout
+
+        return FakeResponse(
+            json.dumps(payload).encode("utf-8")
+        )
+
+    provider = ArbeidsplassenJobProvider(
+        base_url="https://example.test",
+        opener=fake_opener,
+        timeout=9.0,
+    )
+
+    candidates = provider.fetch_feed()
+
+    assert observed == {
+        "url": "https://example.test/api/v1/feed",
+        "timeout": 9.0,
+    }
+
+    assert candidates == [
+        {
+            "title": "Systemforvalter",
+            "url": (
+                "https://example.test/"
+                "api/v1/feedentry/entry-123"
+            ),
+            "content": "Stillingsannonse",
+        }
+    ]
+
+
+def test_arbeidsplassen_provider_filters_inactive_feed_lines():
+    from src.arbeidsplassen_feed import (
+        ArbeidsplassenJobProvider,
+    )
+
+    feed_payload = {
+        "items": [
+            {
+                "id": "entry-active",
+                "url": (
+                    "https://example.test/"
+                    "api/v1/feedentry/entry-active"
+                ),
+                "title": "Systemforvalter",
+                "content_text": "Aktiv stillingsannonse",
+                "_feed_entry": {
+                    "uuid": "job-active",
+                    "status": "ACTIVE",
+                    "title": "Systemforvalter",
+                    "businessName": "Example AS",
+                    "municipal": "Drammen",
+                    "sistEndret": "2026-12-09T08:00:00Z",
+                },
+            },
+            {
+                "id": "entry-inactive",
+                "url": (
+                    "https://example.test/"
+                    "api/v1/feedentry/entry-inactive"
+                ),
+                "title": "Utgått systemforvalter",
+                "content_text": "Inaktiv stillingsannonse",
+                "_feed_entry": {
+                    "uuid": "job-inactive",
+                    "status": "INACTIVE",
+                    "title": "Utgått systemforvalter",
+                    "businessName": "Example AS",
+                    "municipal": "Drammen",
+                    "sistEndret": "2026-12-09T08:00:00Z",
+                },
+            },
+        ],
+    }
+
+    provider = ArbeidsplassenJobProvider()
+
+    candidates = provider.normalize_feed(
+        feed_payload
+    )
+
+    assert candidates == [
+        {
+            "title": "Systemforvalter",
+            "url": (
+                "https://example.test/"
+                "api/v1/feedentry/entry-active"
+            ),
+            "content": "Aktiv stillingsannonse",
+        }
+    ]
+
+
+def test_arbeidsplassen_provider_sends_bearer_token():
+    import io
+    import json
+
+    from src.arbeidsplassen_feed import (
+        ArbeidsplassenJobProvider,
+    )
+
+    observed = {}
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def fake_opener(
+        request,
+        timeout=None,
+    ):
+        observed["authorization"] = request.get_header(
+            "Authorization"
+        )
+        observed["accept"] = request.get_header(
+            "Accept"
+        )
+
+        return FakeResponse(
+            json.dumps(
+                {
+                    "items": [],
+                }
+            ).encode("utf-8")
+        )
+
+    provider = ArbeidsplassenJobProvider(
+        base_url="https://example.test",
+        token="test-token",
+        opener=fake_opener,
+    )
+
+    provider.fetch_feed()
+
+    assert observed == {
+        "authorization": "Bearer test-token",
+        "accept": "application/json",
+    }
+
+
+def test_arbeidsplassen_provider_reads_token_from_environment(
+    monkeypatch,
+):
+    from src.arbeidsplassen_feed import (
+        ArbeidsplassenJobProvider,
+    )
+
+    monkeypatch.setenv(
+        "ARBEIDSPLASSEN_FEED_TOKEN",
+        "environment-token",
+    )
+
+    provider = ArbeidsplassenJobProvider()
+
+    assert provider.token == "environment-token"
+
+
+def test_arbeidsplassen_provider_fetches_feed_entry_content():
+    import io
+    import json
+
+    from src.arbeidsplassen_feed import (
+        ArbeidsplassenJobProvider,
+    )
+
+    entry_url = (
+        "https://example.test/"
+        "api/v1/feedentry/entry-123"
+    )
+
+    payload = {
+        "uuid": "job-123",
+        "sistEndret": "2026-12-09T08:00:00Z",
+        "status": "ACTIVE",
+        "ad_content": {
+            "uuid": "job-123",
+            "published": "2026-12-01T08:00:00Z",
+            "expires": "2026-12-15T23:59:59Z",
+            "updated": "2026-12-09T08:00:00Z",
+            "title": "Systemforvalter",
+            "description": "Vi søker en systemforvalter.",
+            "sourceurl": (
+                "https://arbeidsplassen.nav.no/"
+                "stillinger/stilling/job-123"
+            ),
+            "applicationUrl": None,
+            "applicationDue": "2026-12-15",
+            "link": (
+                "https://arbeidsplassen.nav.no/"
+                "stillinger/stilling/job-123"
+            ),
+            "workLocations": [
+                {
+                    "country": "NORGE",
+                    "city": "Drammen",
+                    "municipal": "Drammen",
+                }
+            ],
+            "contactList": [],
+            "occupationCategories": [],
+            "categoryList": [],
+            "employer": {
+                "name": "Example AS",
+            },
+        },
+    }
+
+    observed = {}
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def fake_opener(request, timeout=None):
+        observed["url"] = request.full_url
+        observed["authorization"] = request.get_header(
+            "Authorization"
+        )
+
+        return FakeResponse(
+            json.dumps(payload).encode("utf-8")
+        )
+
+    provider = ArbeidsplassenJobProvider(
+        token="test-token",
+        opener=fake_opener,
+    )
+
+    ad_content = provider.fetch_feed_entry(
+        entry_url
+    )
+
+    assert observed["url"] == entry_url
+    assert observed["authorization"] == (
+        "Bearer test-token"
+    )
+
+    assert ad_content == payload["ad_content"]
+
+
+def test_arbeidsplassen_provider_normalizes_feed_ad():
+    from src.arbeidsplassen_feed import (
+        ArbeidsplassenJobProvider,
+    )
+
+    feed_ad = {
+        "uuid": "job-123",
+        "published": "2026-12-01T08:00:00Z",
+        "expires": "2026-12-15T23:59:59Z",
+        "updated": "2026-12-09T08:00:00Z",
+        "title": "Systemforvalter",
+        "description": "Vi søker en systemforvalter.",
+        "sourceurl": (
+            "https://arbeidsplassen.nav.no/"
+            "stillinger/stilling/job-123"
+        ),
+        "applicationUrl": (
+            "https://example.no/apply/job-123"
+        ),
+        "applicationDue": "2026-12-15",
+        "link": (
+            "https://arbeidsplassen.nav.no/"
+            "stillinger/stilling/job-123"
+        ),
+        "workLocations": [
+            {
+                "country": "NORGE",
+                "city": "Drammen",
+                "municipal": "Drammen",
+            }
+        ],
+        "contactList": [],
+        "occupationCategories": [],
+        "categoryList": [],
+        "employer": {
+            "name": "Example AS",
+        },
+    }
+
+    provider = ArbeidsplassenJobProvider()
+
+    job_ad = provider.normalize_feed_ad(
+        feed_ad
+    )
+
+    assert job_ad == {
+        "position": "Systemforvalter",
+        "company": "Example AS",
+        "location": "Drammen",
+        "deadline": "2026-12-15",
+        "url": (
+            "https://arbeidsplassen.nav.no/"
+            "stillinger/stilling/job-123"
+        ),
+        "description": "Vi søker en systemforvalter.",
+    }
+
+
+def test_arbeidsplassen_provider_fetches_job_ad():
+    import io
+    import json
+
+    from src.arbeidsplassen_feed import (
+        ArbeidsplassenJobProvider,
+    )
+
+    entry_url = (
+        "https://example.test/"
+        "api/v1/feedentry/entry-123"
+    )
+
+    feed_line = {
+        "id": "entry-123",
+        "url": entry_url,
+        "title": "Systemforvalter",
+        "content_text": "Stillingsannonse",
+        "_feed_entry": {
+            "uuid": "job-123",
+            "status": "ACTIVE",
+            "title": "Systemforvalter",
+            "businessName": "Example AS",
+            "municipal": "Drammen",
+            "sistEndret": "2026-12-09T08:00:00Z",
+        },
+    }
+
+    entry_payload = {
+        "uuid": "job-123",
+        "sistEndret": "2026-12-09T08:00:00Z",
+        "status": "ACTIVE",
+        "ad_content": {
+            "uuid": "job-123",
+            "published": "2026-12-01T08:00:00Z",
+            "expires": "2026-12-15T23:59:59Z",
+            "updated": "2026-12-09T08:00:00Z",
+            "title": "Systemforvalter",
+            "description": "Vi søker en systemforvalter.",
+            "sourceurl": (
+                "https://arbeidsplassen.nav.no/"
+                "stillinger/stilling/job-123"
+            ),
+            "applicationUrl": (
+                "https://example.no/apply/job-123"
+            ),
+            "applicationDue": "2026-12-15",
+            "link": (
+                "https://arbeidsplassen.nav.no/"
+                "stillinger/stilling/job-123"
+            ),
+            "workLocations": [
+                {
+                    "country": "NORGE",
+                    "city": "Drammen",
+                    "municipal": "Drammen",
+                }
+            ],
+            "contactList": [],
+            "occupationCategories": [],
+            "categoryList": [],
+            "employer": {
+                "name": "Example AS",
+            },
+        },
+    }
+
+    observed = {}
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def fake_opener(
+        request,
+        timeout=None,
+    ):
+        observed["url"] = request.full_url
+
+        return FakeResponse(
+            json.dumps(entry_payload).encode("utf-8")
+        )
+
+    provider = ArbeidsplassenJobProvider(
+        token="test-token",
+        opener=fake_opener,
+    )
+
+    job_ad = provider.fetch_job_ad(
+        feed_line
+    )
+
+    assert observed["url"] == entry_url
+
+    assert job_ad == {
+        "position": "Systemforvalter",
+        "company": "Example AS",
+        "location": "Drammen",
+        "deadline": "2026-12-15",
+        "url": (
+            "https://arbeidsplassen.nav.no/"
+            "stillinger/stilling/job-123"
+        ),
+        "description": "Vi søker en systemforvalter.",
+    }
+
+
+def test_arbeidsplassen_provider_filters_feed_by_profile_relevance():
+    from src.arbeidsplassen_feed import (
+        ArbeidsplassenJobProvider,
+    )
+
+    feed_payload = {
+        "items": [
+            {
+                "id": "entry-relevant",
+                "url": (
+                    "https://example.test/"
+                    "api/v1/feedentry/entry-relevant"
+                ),
+                "title": "Systemforvalter",
+                "content_text": "Relevant stillingsannonse",
+                "_feed_entry": {
+                    "uuid": "job-relevant",
+                    "status": "ACTIVE",
+                    "title": "Systemforvalter",
+                    "businessName": "Example AS",
+                    "municipal": "Drammen",
+                    "sistEndret": "2026-12-09T08:00:00Z",
+                },
+            },
+            {
+                "id": "entry-irrelevant",
+                "url": (
+                    "https://example.test/"
+                    "api/v1/feedentry/entry-irrelevant"
+                ),
+                "title": "Butikkmedarbeider",
+                "content_text": "Ikke relevant stillingsannonse",
+                "_feed_entry": {
+                    "uuid": "job-irrelevant",
+                    "status": "ACTIVE",
+                    "title": "Butikkmedarbeider",
+                    "businessName": "Example AS",
+                    "municipal": "Bergen",
+                    "sistEndret": "2026-12-09T08:00:00Z",
+                },
+            },
+        ],
+    }
+
+    profile = {
+        "preferred_roles": [
+            "systemforvalter",
+            "applikasjonsforvalter",
+        ],
+        "preferred_locations": [
+            "Drammen",
+            "Asker",
+            "Oslo",
+        ],
+    }
+
+    provider = ArbeidsplassenJobProvider()
+
+    candidates = provider.normalize_feed(
+        feed_payload,
+        profile=profile,
+    )
+
+    assert candidates == [
+        {
+            "title": "Systemforvalter",
+            "url": (
+                "https://example.test/"
+                "api/v1/feedentry/entry-relevant"
+            ),
+            "content": "Relevant stillingsannonse",
+        }
+    ]
+
+
+def test_arbeidsplassen_provider_fetch_feed_accepts_profile():
+    import io
+    import json
+
+    from src.arbeidsplassen_feed import (
+        ArbeidsplassenJobProvider,
+    )
+
+    payload = {
+        "items": [
+            {
+                "title": "Systemforvalter",
+                "url": "https://example.test/systemforvalter",
+                "content_text": "Relevant stillingsannonse",
+                "_feed_entry": {
+                    "status": "ACTIVE",
+                    "title": "Systemforvalter",
+                    "municipal": "Drammen",
+                },
+            },
+        ],
+    }
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def fake_opener(
+        request,
+        timeout=None,
+    ):
+        return FakeResponse(
+            json.dumps(payload).encode("utf-8")
+        )
+
+    profile = {
+        "preferred_roles": ["systemforvalter"],
+        "preferred_locations": ["Drammen"],
+    }
+
+    provider = ArbeidsplassenJobProvider(
+        base_url="https://example.test",
+        opener=fake_opener,
+    )
+
+    candidates = provider.fetch_feed(
+        profile=profile,
+    )
+
+    assert candidates == [
+        {
+            "title": "Systemforvalter",
+            "url": "https://example.test/systemforvalter",
+            "content": "Relevant stillingsannonse",
+        }
+    ]

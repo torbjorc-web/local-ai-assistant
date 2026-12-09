@@ -706,6 +706,59 @@ def search_jobs(
     return results
 
 
+def discover_job_candidates(
+    profile: dict,
+    *,
+    search_service,
+    arbeidsplassen_provider=None,
+    search_jobs_func=search_jobs,
+    db_path=None,
+) -> list:
+    candidates = []
+    seen_urls = set()
+
+    arbeidsplassen_candidates = (
+        arbeidsplassen_provider.fetch_feed(
+            profile=profile,
+        )
+        if arbeidsplassen_provider is not None
+        else []
+    )
+
+    if db_path is not None:
+        arbeidsplassen_candidates = [
+            candidate
+            for candidate in arbeidsplassen_candidates
+            if find_job_by_url(
+                db_path,
+                candidate["url"],
+            )
+            is None
+        ]
+
+    web_candidates = search_jobs_func(
+        profile,
+        search_service=search_service,
+        db_path=db_path,
+    )
+
+    for candidate in (
+        arbeidsplassen_candidates
+        + web_candidates
+    ):
+        url = candidate.get("url")
+
+        if url and url in seen_urls:
+            continue
+
+        if url:
+            seen_urls.add(url)
+
+        candidates.append(candidate)
+
+    return candidates
+
+
 async def read_job_page(
     candidate: dict,
     page_reader,
@@ -936,15 +989,27 @@ async def run_daily_job_workflow(
     page_reader,
     candidate_profile=None,
     search_jobs_func=search_jobs,
+    arbeidsplassen_provider=None,
+    discover_candidates_func=discover_job_candidates,
     evaluate_candidate_func=evaluate_job_candidate,
     persist_candidate_func=add_job_candidate,
 ) -> dict:
     from datetime import date
 
-    new_candidates = search_jobs_func(
+    discovery_kwargs = {
+        "search_service": search_service,
+        "arbeidsplassen_provider": arbeidsplassen_provider,
+        "db_path": db_path,
+    }
+
+    if discover_candidates_func is discover_job_candidates:
+        discovery_kwargs["search_jobs_func"] = (
+            search_jobs_func
+        )
+
+    new_candidates = discover_candidates_func(
         default_job_search_profile(),
-        search_service=search_service,
-        db_path=db_path,
+        **discovery_kwargs,
     )
 
     evaluated_candidates = []
