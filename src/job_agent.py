@@ -876,6 +876,8 @@ async def run_daily_job_workflow(
     evaluate_candidate_func=evaluate_job_candidate,
     persist_candidate_func=add_job_candidate,
 ) -> dict:
+    from datetime import date
+
     new_candidates = search_jobs_func(
         default_job_search_profile(),
         search_service=search_service,
@@ -929,17 +931,48 @@ async def run_daily_job_workflow(
         today=today,
     )
 
-    recommendations = [
-        {
-            "source": "action_queue",
-            "job": job,
-        }
-        for job in action_queue
-    ]
+    recommendations = []
+
+    for job in action_queue:
+        deadline = job.get("Deadline")
+
+        reason = (
+            f"Søknadsfristen er {deadline}."
+            if deadline is not None
+            else "Jobben har høy prioritet."
+        )
+
+        urgency = "HASTER"
+        if deadline is not None:
+            deadline_date = date.fromisoformat(str(deadline))
+            urgency = (
+                "HASTER"
+                if deadline_date <= date.fromordinal(
+                    today.toordinal() + 1
+                )
+                else "PLANLEGG"
+            )
+        else:
+            urgency = (
+                "HASTER"
+                if "snarest" in str(job.get("Notes") or "").lower()
+                else "PLANLEGG"
+            )
+
+        recommendations.append(
+            {
+                "source": "action_queue",
+                "action": "SØK I DAG",
+                "reason": reason,
+                "urgency": urgency,
+                "job": job,
+            }
+        )
 
     new_recommendations = [
         {
             "source": "new_candidate",
+            "action": item["evaluation"].get("recommendation"),
             "candidate": item["candidate"],
             "evaluation": item["evaluation"],
         }
