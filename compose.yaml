@@ -36,6 +36,7 @@ services:
       LOKAL_BOOKING_DRAMMEN_PROJECT_ROOT: /projects/lokal-booking-drammen
       JOB_AGENT_DB_PATH: /job-agent/jobs.db
       JOB_AGENT_CV_PATH: /job-agent/candidate.docx
+      ARBEIDSPLASSEN_FEED_TOKEN: ${ARBEIDSPLASSEN_FEED_TOKEN}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-embeddinggemma}
       SEARXNG_URL: http://searxng:8080
       TESSERACT_COMMAND: /usr/bin/tesseract

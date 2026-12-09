@@ -55,6 +55,11 @@ class DailyJobStartupRunner:
                     "db_path": self.runtime.db_path,
                     "search_service": self.runtime.search_service,
                     "page_reader": self.runtime.page_reader,
+                    "arbeidsplassen_provider": getattr(
+                        self.runtime,
+                        "arbeidsplassen_provider",
+                        None,
+                    ),
                 }
 
                 if self.dry_run:
