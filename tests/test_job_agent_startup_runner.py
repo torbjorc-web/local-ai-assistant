@@ -547,3 +547,197 @@ def test_cli_prints_daily_recommendation_summary(
         "Systemforvalter\n"
         "Jobbscore 78 gir anbefalingen VURDER."
     )
+
+
+def test_cli_persists_daily_recommendation_summary(
+    monkeypatch,
+    tmp_path,
+):
+    import src.job_agent_startup_runner as module
+
+    output_path = (
+        tmp_path / "daily-job-recommendations.txt"
+    )
+
+    result = {
+        "action_queue": [],
+        "new_candidates": [],
+        "evaluated_candidates": [],
+        "recommendations": [
+            {
+                "source": "new_candidate",
+                "action": "VURDER",
+                "reason": (
+                    "Jobbscore 78 gir anbefalingen VURDER."
+                ),
+                "candidate": {
+                    "title": "Systemforvalter",
+                    "url": (
+                        "https://example.com/jobs/"
+                        "systemforvalter"
+                    ),
+                },
+                "evaluation": {
+                    "verified": True,
+                    "job_score": 78,
+                    "recommendation": "VURDER",
+                },
+            }
+        ],
+        "duplicate_count": 0,
+        "created_count": 0,
+    }
+
+    async def fake_main(
+        *,
+        dry_run=False,
+    ):
+        assert dry_run is False
+        return result
+
+    monkeypatch.setattr(
+        module,
+        "main",
+        fake_main,
+    )
+
+    module.run_cli(
+        [],
+        output_path=output_path,
+    )
+
+    assert output_path.read_text(
+        encoding="utf-8",
+    ) == (
+        "VURDER\n"
+        "Systemforvalter\n"
+        "Jobbscore 78 gir anbefalingen VURDER."
+    )
+
+
+def test_cli_persists_daily_summary_to_default_path(
+    monkeypatch,
+    tmp_path,
+):
+    import src.job_agent_startup_runner as module
+
+    output_path = (
+        tmp_path / "daily-job-recommendations.txt"
+    )
+
+    monkeypatch.setattr(
+        module,
+        "DEFAULT_DAILY_SUMMARY_PATH",
+        output_path,
+    )
+
+    result = {
+        "action_queue": [],
+        "new_candidates": [],
+        "evaluated_candidates": [],
+        "recommendations": [
+            {
+                "source": "new_candidate",
+                "action": "VURDER",
+                "reason": (
+                    "Jobbscore 78 gir anbefalingen VURDER."
+                ),
+                "candidate": {
+                    "title": "Systemforvalter",
+                    "url": (
+                        "https://example.com/jobs/"
+                        "systemforvalter"
+                    ),
+                },
+                "evaluation": {
+                    "verified": True,
+                    "job_score": 78,
+                    "recommendation": "VURDER",
+                },
+            }
+        ],
+        "duplicate_count": 0,
+        "created_count": 0,
+    }
+
+    async def fake_main(
+        *,
+        dry_run=False,
+    ):
+        assert dry_run is False
+        return result
+
+    monkeypatch.setattr(
+        module,
+        "main",
+        fake_main,
+    )
+
+    module.run_cli([])
+
+    assert output_path.read_text(
+        encoding="utf-8",
+    ) == (
+        "VURDER\n"
+        "Systemforvalter\n"
+        "Jobbscore 78 gir anbefalingen VURDER."
+    )
+
+
+def test_cli_dry_run_does_not_overwrite_daily_summary(
+    monkeypatch,
+    tmp_path,
+):
+    import src.job_agent_startup_runner as module
+
+    output_path = (
+        tmp_path / "daily-job-recommendations.txt"
+    )
+
+    existing_summary = (
+        "SØK I DAG\n"
+        "Systemforvalter – Example AS\n"
+        "HASTER\n"
+        "Søknadsfristen er 2026-12-10."
+    )
+
+    output_path.write_text(
+        existing_summary,
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        module,
+        "DEFAULT_DAILY_SUMMARY_PATH",
+        output_path,
+    )
+
+    result = {
+        "action_queue": [],
+        "new_candidates": [],
+        "evaluated_candidates": [],
+        "recommendations": [],
+        "duplicate_count": 0,
+        "created_count": 0,
+    }
+
+    async def fake_main(
+        *,
+        dry_run=False,
+    ):
+        assert dry_run is True
+        return result
+
+    monkeypatch.setattr(
+        module,
+        "main",
+        fake_main,
+    )
+
+    module.run_cli(
+        ["--dry-run"],
+    )
+
+    assert output_path.read_text(
+        encoding="utf-8",
+    ) == existing_summary
