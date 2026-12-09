@@ -4069,9 +4069,13 @@ def test_search_jobs_runs_multiple_queries_in_priority_order():
 
     assert search_service.queries == [
         "systemforvalter Drammen",
+        "jobb stilling systemforvalter Drammen",
         "applikasjonsforvalter Drammen",
+        "jobb stilling applikasjonsforvalter Drammen",
         "systemforvalter Asker",
+        "jobb stilling systemforvalter Asker",
         "applikasjonsforvalter Asker",
+        "jobb stilling applikasjonsforvalter Asker",
     ]
 
     assert results == []
@@ -4113,6 +4117,69 @@ def test_search_jobs_continues_when_one_query_returns_no_results():
         "https://www.finn.no/job/ad/123456789"
     )
     assert results[0]["query"] == "systemforvalter Oslo"
+
+
+def test_search_jobs_retries_empty_query_with_job_context():
+    from types import SimpleNamespace
+
+    from src.job_agent import search_jobs
+
+    class FakeSearchService:
+        def __init__(self):
+            self.queries = []
+
+        def search(self, query):
+            self.queries.append(query)
+
+            if query == "systemforvalter Drammen":
+                return []
+
+            if query == "jobb stilling systemforvalter Drammen":
+                return [
+                    SimpleNamespace(
+                        title="Systemforvalter",
+                        url=(
+                            "https://arbeidsplassen.nav.no/"
+                            "stillinger/stilling/123"
+                        ),
+                        content="Relevant stillingsannonse",
+                    )
+                ]
+
+            return []
+
+    profile = {
+        "preferred_roles": [
+            "systemforvalter",
+        ],
+        "preferred_locations": [
+            "Drammen",
+        ],
+    }
+
+    search_service = FakeSearchService()
+
+    results = search_jobs(
+        profile,
+        search_service=search_service,
+    )
+
+    assert search_service.queries == [
+        "systemforvalter Drammen",
+        "jobb stilling systemforvalter Drammen",
+    ]
+
+    assert results == [
+        {
+            "query": "systemforvalter Drammen",
+            "title": "Systemforvalter",
+            "url": (
+                "https://arbeidsplassen.nav.no/"
+                "stillinger/stilling/123"
+            ),
+            "content": "Relevant stillingsannonse",
+        }
+    ]
 
 
 def test_search_jobs_deduplicates_same_job_across_queries():
