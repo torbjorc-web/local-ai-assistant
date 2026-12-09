@@ -969,16 +969,32 @@ async def run_daily_job_workflow(
             }
         )
 
-    new_recommendations = [
-        {
-            "source": "new_candidate",
-            "action": item["evaluation"].get("recommendation"),
-            "candidate": item["candidate"],
-            "evaluation": item["evaluation"],
-        }
-        for item in evaluated_candidates
-        if item["evaluation"].get("verified") is True
-    ]
+    new_recommendations = []
+
+    for item in evaluated_candidates:
+        evaluation = item["evaluation"]
+
+        if evaluation.get("verified") is not True:
+            continue
+
+        job_score = evaluation.get("job_score")
+        action = evaluation.get("recommendation")
+
+        reason = (
+            f"Jobbscore {job_score} gir anbefalingen {action}."
+            if job_score is not None
+            else f"Anbefalingen er {action}."
+        )
+
+        new_recommendations.append(
+            {
+                "source": "new_candidate",
+                "action": action,
+                "reason": reason,
+                "candidate": item["candidate"],
+                "evaluation": evaluation,
+            }
+        )
 
     new_recommendations.sort(
         key=lambda item: item["evaluation"].get(
