@@ -149,7 +149,12 @@ def run_cli(
             else DEFAULT_DAILY_SUMMARY_PATH
         )
 
-        Path(resolved_output_path).write_text(
+        resolved_output_path = Path(resolved_output_path)
+        resolved_output_path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+        resolved_output_path.write_text(
             formatted_recommendations,
             encoding="utf-8",
         )

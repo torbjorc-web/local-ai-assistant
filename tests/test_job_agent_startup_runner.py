@@ -341,6 +341,7 @@ async def test_startup_main_creates_runtime_and_runs_runner(
 
 def test_cli_runs_async_main(
     monkeypatch,
+    tmp_path,
 ):
     import src.job_agent_startup_runner as module
 
@@ -383,7 +384,10 @@ def test_cli_runs_async_main(
         fake_asyncio_run,
     )
 
-    result = module.run_cli([])
+    result = module.run_cli(
+        [],
+        output_path=tmp_path / "summary.txt",
+    )
 
     assert observed["asyncio_run_called"] is True
     assert observed["coroutine"] is not None
@@ -496,6 +500,7 @@ def test_cli_prints_dry_run_summary(
 def test_cli_prints_daily_recommendation_summary(
     monkeypatch,
     capsys,
+    tmp_path,
 ):
     import src.job_agent_startup_runner as module
 
@@ -538,7 +543,10 @@ def test_cli_prints_daily_recommendation_summary(
         fake_main,
     )
 
-    module.run_cli([])
+    module.run_cli(
+        [],
+        output_path=tmp_path / "summary.txt",
+    )
 
     output = capsys.readouterr().out.strip()
 
@@ -556,7 +564,7 @@ def test_cli_persists_daily_recommendation_summary(
     import src.job_agent_startup_runner as module
 
     output_path = (
-        tmp_path / "daily-job-recommendations.txt"
+        tmp_path / "nested" / "logs" / "daily-job-recommendations.txt"
     )
 
     result = {
@@ -622,7 +630,7 @@ def test_cli_persists_daily_summary_to_default_path(
     import src.job_agent_startup_runner as module
 
     output_path = (
-        tmp_path / "daily-job-recommendations.txt"
+        tmp_path / "nested" / "logs" / "daily-job-recommendations.txt"
     )
 
     monkeypatch.setattr(
