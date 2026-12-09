@@ -6953,6 +6953,109 @@ async def test_daily_job_workflow_does_not_persist_duplicate_candidate(
 
 
 @pytest.mark.anyio
+async def test_daily_job_workflow_does_not_persist_unverified_candidate(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    candidate = {
+        "title": "Systemforvalter",
+        "url": "https://example.com/jobs/systemforvalter",
+        "query": "systemforvalter Drammen",
+    }
+
+    class FakeSearchService:
+        pass
+
+    class FakePageReader:
+        pass
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return [candidate]
+
+    async def fake_evaluate_job_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        return {
+            "verified": False,
+            "continue_evaluation": False,
+            "recommendation": None,
+        }
+
+    persisted = []
+
+    def fake_persist_candidate(
+        *,
+        db_path,
+        position,
+        company_name,
+        location=None,
+        deadline=None,
+        job_url=None,
+    ):
+        persisted.append(
+            {
+                "position": position,
+                "company_name": company_name,
+            }
+        )
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 9),
+        db_path=db_path,
+        search_service=FakeSearchService(),
+        page_reader=FakePageReader(),
+        search_jobs_func=fake_search_jobs,
+        evaluate_candidate_func=fake_evaluate_job_candidate,
+        persist_candidate_func=fake_persist_candidate,
+    )
+
+    assert persisted == []
+    assert result["created_count"] == 0
+    assert result["evaluated_candidates"] == [
+        {
+            "candidate": candidate,
+            "evaluation": {
+                "verified": False,
+                "continue_evaluation": False,
+                "recommendation": None,
+            },
+        }
+    ]
+
+
+@pytest.mark.anyio
 async def test_daily_job_workflow_persists_relevant_new_candidate(
     tmp_path,
 ):
