@@ -80,6 +80,200 @@ max_commute_minutes = 65
     }
 
 
+def test_load_job_search_profile_rejects_negative_max_commute(
+    tmp_path,
+):
+    import pytest
+
+    from src.job_agent import load_job_search_profile
+
+    config_path = tmp_path / "job_search.toml"
+
+    config_path.write_text(
+        """
+preferred_roles = [
+    "systemforvalter",
+]
+preferred_locations = [
+    "Drammen",
+]
+excluded_locations = [
+    "Østfold",
+]
+max_commute_minutes = -1
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="max_commute_minutes",
+    ):
+        load_job_search_profile(config_path)
+
+
+def test_load_job_search_profile_rejects_non_integer_max_commute(
+    tmp_path,
+):
+    import pytest
+
+    from src.job_agent import load_job_search_profile
+
+    config_path = tmp_path / "job_search.toml"
+
+    config_path.write_text(
+        """
+preferred_roles = [
+    "systemforvalter",
+]
+preferred_locations = [
+    "Drammen",
+]
+excluded_locations = [
+    "Østfold",
+]
+max_commute_minutes = "65"
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="max_commute_minutes",
+    ):
+        load_job_search_profile(config_path)
+
+
+def test_load_job_search_profile_rejects_missing_max_commute(
+    tmp_path,
+):
+    import pytest
+
+    from src.job_agent import load_job_search_profile
+
+    config_path = tmp_path / "job_search.toml"
+
+    config_path.write_text(
+        """
+preferred_roles = [
+    "systemforvalter",
+]
+preferred_locations = [
+    "Drammen",
+]
+excluded_locations = [
+    "Østfold",
+]
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="max_commute_minutes",
+    ):
+        load_job_search_profile(config_path)
+
+
+def test_load_job_search_profile_rejects_non_list_preferred_roles(
+    tmp_path,
+):
+    import pytest
+
+    from src.job_agent import load_job_search_profile
+
+    config_path = tmp_path / "job_search.toml"
+
+    config_path.write_text(
+        """
+preferred_roles = "systemforvalter"
+
+preferred_locations = [
+    "Drammen",
+]
+
+excluded_locations = [
+    "Østfold",
+]
+
+max_commute_minutes = 65
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="preferred_roles",
+    ):
+        load_job_search_profile(config_path)
+
+
+def test_load_job_search_profile_rejects_non_list_preferred_locations(
+    tmp_path,
+):
+    import pytest
+
+    from src.job_agent import load_job_search_profile
+
+    config_path = tmp_path / "job_search.toml"
+
+    config_path.write_text(
+        """
+preferred_roles = [
+    "systemforvalter",
+]
+
+preferred_locations = "Drammen"
+
+excluded_locations = [
+    "Østfold",
+]
+
+max_commute_minutes = 65
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="preferred_locations",
+    ):
+        load_job_search_profile(config_path)
+
+
+def test_load_job_search_profile_rejects_non_list_excluded_locations(
+    tmp_path,
+):
+    import pytest
+
+    from src.job_agent import load_job_search_profile
+
+    config_path = tmp_path / "job_search.toml"
+
+    config_path.write_text(
+        """
+preferred_roles = [
+    "systemforvalter",
+]
+
+preferred_locations = [
+    "Drammen",
+]
+
+excluded_locations = "Østfold"
+
+max_commute_minutes = 65
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="excluded_locations",
+    ):
+        load_job_search_profile(config_path)
+
+
 def test_default_job_search_profile_reads_configured_toml(tmp_path):
     from src.job_agent import default_job_search_profile
 
