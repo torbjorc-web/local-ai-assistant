@@ -31,7 +31,50 @@ DEFAULT_JOB_SEARCH_CONFIG_PATH = (
 
 def load_job_search_profile(config_path) -> dict:
     with open(config_path, "rb") as config_file:
-        return tomllib.load(config_file)
+        profile = tomllib.load(config_file)
+
+    preferred_roles = profile.get(
+        "preferred_roles"
+    )
+
+    if not isinstance(preferred_roles, list):
+        raise ValueError(
+            "preferred_roles must be a list"
+        )
+
+    preferred_locations = profile.get(
+        "preferred_locations"
+    )
+
+    if not isinstance(preferred_locations, list):
+        raise ValueError(
+            "preferred_locations must be a list"
+        )
+
+    excluded_locations = profile.get(
+        "excluded_locations"
+    )
+
+    if not isinstance(excluded_locations, list):
+        raise ValueError(
+            "excluded_locations must be a list"
+        )
+
+    max_commute_minutes = profile.get(
+        "max_commute_minutes"
+    )
+
+    if not isinstance(max_commute_minutes, int):
+        raise ValueError(
+            "max_commute_minutes must be an integer"
+        )
+
+    if max_commute_minutes < 0:
+        raise ValueError(
+            "max_commute_minutes must not be negative"
+        )
+
+    return profile
 
 
 def get_job_profile() -> dict:
