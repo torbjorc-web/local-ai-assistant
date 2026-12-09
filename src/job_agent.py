@@ -674,7 +674,14 @@ async def evaluate_job_candidate(
         page_reader=page_reader,
     )
 
-    job_ad = structure_job_page(page)
+    try:
+        job_ad = structure_job_page(page)
+    except ValueError:
+        return {
+            "verified": False,
+            "continue_evaluation": False,
+            "recommendation": None,
+        }
 
     return evaluate_job_ad(
         job_ad,

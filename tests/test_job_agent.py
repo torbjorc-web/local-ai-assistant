@@ -4196,6 +4196,66 @@ async def test_evaluate_job_candidate_reads_structures_and_evaluates(
         }
     ]
 
+@pytest.mark.anyio
+async def test_evaluate_job_candidate_rejects_unverified_ad(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.job_agent import evaluate_job_candidate
+    from src.services.ego_browser import EgoBrowserReadResult
+
+    db_path = tmp_path / "jobs.db"
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+    class FakePageReader:
+        async def read_page(
+            self,
+            url: str,
+            **kwargs,
+        ):
+            return EgoBrowserReadResult(
+                task_space_id=1,
+                page="job-page",
+                title="FINN",
+                url=url,
+                snapshot=(
+                    '{"browser-warning":{"content":"Hei"},'
+                    '"onboarding.dialog":{"content":{}}}'
+                ),
+            )
+
+    candidate = {
+        "query": "systemforvalter Drammen",
+        "title": "Systemforvalter",
+        "url": "https://example.com/jobs/123",
+        "content": "Systemforvalter i Drammen",
+    }
+
+    result = await evaluate_job_candidate(
+        candidate,
+        page_reader=FakePageReader(),
+        db_path=db_path,
+        candidate_profile={"skills": {}},
+    )
+
+    assert result["verified"] is False
+    assert result["continue_evaluation"] is False
+    assert result["recommendation"] is None
+
 
 @pytest.mark.anyio
 async def test_run_daily_job_search_searches_and_evaluates_new_candidate(
