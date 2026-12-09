@@ -6627,6 +6627,9 @@ async def test_daily_job_workflow_returns_action_queue_and_new_candidates(
         "recommendations": [
             {
                 "source": "action_queue",
+                "action": "SØK I DAG",
+                "reason": "Jobben har høy prioritet.",
+                "urgency": "HASTER",
                 "job": action_queue[0],
             }
         ],
@@ -7153,11 +7156,13 @@ async def test_daily_job_workflow_returns_prioritized_verified_recommendations(
     assert result["recommendations"] == [
         {
             "source": "new_candidate",
+            "action": "SØK",
             "candidate": candidates[1],
             "evaluation": evaluations[candidates[1]["url"]],
         },
         {
             "source": "new_candidate",
+            "action": "VURDER",
             "candidate": candidates[0],
             "evaluation": evaluations[candidates[0]["url"]],
         },
@@ -7264,11 +7269,15 @@ async def test_daily_job_workflow_prioritizes_urgent_action_queue_job(
 
     assert result["recommendations"][0] == {
         "source": "action_queue",
+        "action": "SØK I DAG",
+        "reason": "Søknadsfristen er 2026-12-10.",
+        "urgency": "HASTER",
         "job": result["action_queue"][0],
     }
 
     assert result["recommendations"][1] == {
         "source": "new_candidate",
+        "action": "SØK",
         "candidate": candidate,
         "evaluation": {
             "verified": True,
@@ -7277,6 +7286,283 @@ async def test_daily_job_workflow_prioritizes_urgent_action_queue_job(
             "recommendation": "SØK",
         },
     }
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_marks_action_queue_job_apply_today(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                Applied,
+                Status,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                118,
+                "Systemforvalter",
+                "Example AS",
+                "2026-12-10",
+                0,
+                "Vurderes",
+                "Høy",
+            ),
+        )
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 9),
+        db_path=db_path,
+        search_service=object(),
+        page_reader=object(),
+        search_jobs_func=lambda *args, **kwargs: [],
+        persist_candidate_func=None,
+    )
+
+    assert result["recommendations"][0]["action"] == "SØK I DAG"
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_marks_new_candidate_as_consider(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    candidate = {
+        "title": "Systemforvalter",
+        "url": "https://example.com/jobs/systemforvalter",
+        "query": "systemforvalter Drammen",
+    }
+
+    class FakeSearchService:
+        pass
+
+    class FakePageReader:
+        pass
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return [candidate]
+
+    async def fake_evaluate_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        return {
+            "verified": True,
+            "duplicate": False,
+            "job_score": 78,
+            "recommendation": "VURDER",
+        }
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 9),
+        db_path=db_path,
+        search_service=FakeSearchService(),
+        page_reader=FakePageReader(),
+        search_jobs_func=fake_search_jobs,
+        evaluate_candidate_func=fake_evaluate_candidate,
+        persist_candidate_func=None,
+    )
+
+    assert result["recommendations"][0]["action"] == "VURDER"
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_explains_action_queue_deadline_priority(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                Applied,
+                Status,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                118,
+                "Systemforvalter",
+                "Example AS",
+                "2026-12-10",
+                0,
+                "Vurderes",
+                "Høy",
+            ),
+        )
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 9),
+        db_path=db_path,
+        search_service=object(),
+        page_reader=object(),
+        search_jobs_func=lambda *args, **kwargs: [],
+        persist_candidate_func=None,
+    )
+
+    recommendation = result["recommendations"][0]
+
+    assert recommendation["source"] == "action_queue"
+    assert recommendation["action"] == "SØK I DAG"
+    assert recommendation["reason"] == (
+        "Søknadsfristen er 2026-12-10."
+    )
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_marks_next_day_deadline_as_urgent(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                Applied,
+                Status,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                118,
+                "Systemforvalter",
+                "Example AS",
+                "2026-12-10",
+                0,
+                "Vurderes",
+                "Høy",
+            ),
+        )
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 9),
+        db_path=db_path,
+        search_service=object(),
+        page_reader=object(),
+        search_jobs_func=lambda *args, **kwargs: [],
+        persist_candidate_func=None,
+    )
+
+    recommendation = result["recommendations"][0]
+
+    assert recommendation["source"] == "action_queue"
+    assert recommendation["action"] == "SØK I DAG"
+    assert recommendation["urgency"] == "HASTER"
 
 
 @pytest.mark.anyio
