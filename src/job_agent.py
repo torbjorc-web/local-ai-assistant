@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import logging
 import os
+import tomllib
 from dataclasses import dataclass
 from json import JSONDecodeError
+from pathlib import Path
 from urllib.parse import urlparse
 
 from ollama import RequestError, ResponseError
@@ -18,6 +20,18 @@ from src.services.job_advertisement import (
 )
 from src.web_search import WebSearchService
 from src.web_result_ranker import WebResultRanker
+
+
+DEFAULT_JOB_SEARCH_CONFIG_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "data"
+    / "job_search.toml"
+)
+
+
+def load_job_search_profile(config_path) -> dict:
+    with open(config_path, "rb") as config_file:
+        return tomllib.load(config_file)
 
 
 def get_job_profile() -> dict:
@@ -448,7 +462,15 @@ def is_requirements_match_known(
     return not bool(requirement_match["unknown"])
 
 
-def default_job_search_profile() -> dict:
+def default_job_search_profile(
+    config_path=None,
+) -> dict:
+    if config_path is None:
+        config_path = DEFAULT_JOB_SEARCH_CONFIG_PATH
+
+    if config_path.exists():
+        return load_job_search_profile(config_path)
+
     return {
         "preferred_roles": [
             "applikasjonsforvalter",
