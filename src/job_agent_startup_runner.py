@@ -5,6 +5,7 @@ from datetime import date
 
 from src.job_agent import (
     create_job_agent_runtime,
+    format_daily_job_recommendations,
     run_daily_job_workflow,
 )
 
@@ -98,27 +99,34 @@ def run_cli(argv=None):
         )
     )
 
-    summary = {
-        "dry_run": args.dry_run,
-        "created_count": result["created_count"],
-        "duplicate_count": result["duplicate_count"],
-        "new_candidates_count": len(
-            result["new_candidates"]
-        ),
-        "evaluated_candidates_count": len(
-            result["evaluated_candidates"]
-        ),
-        "action_queue_count": len(
-            result["action_queue"]
-        ),
-    }
+    if args.dry_run:
+        summary = {
+            "dry_run": args.dry_run,
+            "created_count": result["created_count"],
+            "duplicate_count": result["duplicate_count"],
+            "new_candidates_count": len(
+                result["new_candidates"]
+            ),
+            "evaluated_candidates_count": len(
+                result["evaluated_candidates"]
+            ),
+            "action_queue_count": len(
+                result["action_queue"]
+            ),
+        }
 
-    print(
-        json.dumps(
-            summary,
-            ensure_ascii=False,
+        print(
+            json.dumps(
+                summary,
+                ensure_ascii=False,
+            )
         )
-    )
+    else:
+        print(
+            format_daily_job_recommendations(
+                result.get("recommendations", [])
+            )
+        )
 
     return result
 

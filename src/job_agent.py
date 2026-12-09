@@ -865,6 +865,48 @@ async def run_daily_job_search(
     return results
 
 
+def format_daily_job_recommendations(
+    recommendations: list[dict],
+) -> str:
+    if not recommendations:
+        return "Ingen jobber å prioritere i dag."
+
+    formatted = []
+
+    for recommendation in recommendations:
+        if recommendation["source"] == "action_queue":
+            job = recommendation["job"]
+
+            formatted.append(
+                "\n".join(
+                    [
+                        recommendation["action"],
+                        (
+                            f'{job["Position"]} – '
+                            f'{job["CompanyName"]}'
+                        ),
+                        recommendation["urgency"],
+                        recommendation["reason"],
+                    ]
+                )
+            )
+            continue
+
+        candidate = recommendation["candidate"]
+
+        formatted.append(
+            "\n".join(
+                [
+                    recommendation["action"],
+                    candidate["title"],
+                    recommendation["reason"],
+                ]
+            )
+        )
+
+    return "\n\n".join(formatted)
+
+
 async def run_daily_job_workflow(
     *,
     today,

@@ -7649,6 +7649,134 @@ async def test_daily_job_workflow_explains_new_candidate_job_score(
     )
 
 
+def test_format_daily_job_recommendations_formats_action_queue_job():
+    from src.job_agent import format_daily_job_recommendations
+
+    recommendations = [
+        {
+            "source": "action_queue",
+            "action": "SØK I DAG",
+            "reason": "Søknadsfristen er 2026-12-10.",
+            "urgency": "HASTER",
+            "job": {
+                "JobID": 118,
+                "Position": "Systemforvalter",
+                "CompanyName": "Example AS",
+                "Deadline": "2026-12-10",
+            },
+        }
+    ]
+
+    result = format_daily_job_recommendations(
+        recommendations
+    )
+
+    assert result == (
+        "SØK I DAG\n"
+        "Systemforvalter – Example AS\n"
+        "HASTER\n"
+        "Søknadsfristen er 2026-12-10."
+    )
+
+
+def test_format_daily_job_recommendations_formats_new_candidate():
+    from src.job_agent import format_daily_job_recommendations
+
+    recommendations = [
+        {
+            "source": "new_candidate",
+            "action": "VURDER",
+            "reason": (
+                "Jobbscore 78 gir anbefalingen VURDER."
+            ),
+            "candidate": {
+                "title": "Systemforvalter",
+                "url": (
+                    "https://example.com/jobs/"
+                    "systemforvalter"
+                ),
+                "query": "systemforvalter Drammen",
+            },
+            "evaluation": {
+                "verified": True,
+                "duplicate": False,
+                "job_score": 78,
+                "recommendation": "VURDER",
+            },
+        }
+    ]
+
+    result = format_daily_job_recommendations(
+        recommendations
+    )
+
+    assert result == (
+        "VURDER\n"
+        "Systemforvalter\n"
+        "Jobbscore 78 gir anbefalingen VURDER."
+    )
+
+
+def test_format_daily_job_recommendations_formats_multiple_recommendations():
+    from src.job_agent import format_daily_job_recommendations
+
+    recommendations = [
+        {
+            "source": "action_queue",
+            "action": "SØK I DAG",
+            "reason": "Søknadsfristen er 2026-12-10.",
+            "urgency": "HASTER",
+            "job": {
+                "JobID": 118,
+                "Position": "Systemforvalter",
+                "CompanyName": "Example AS",
+                "Deadline": "2026-12-10",
+            },
+        },
+        {
+            "source": "new_candidate",
+            "action": "VURDER",
+            "reason": (
+                "Jobbscore 78 gir anbefalingen VURDER."
+            ),
+            "candidate": {
+                "title": "Digitaliseringsrådgiver",
+                "url": "https://example.com/jobs/digitalisering",
+                "query": "digitaliseringsrådgiver Drammen",
+            },
+            "evaluation": {
+                "verified": True,
+                "duplicate": False,
+                "job_score": 78,
+                "recommendation": "VURDER",
+            },
+        },
+    ]
+
+    result = format_daily_job_recommendations(
+        recommendations
+    )
+
+    assert result == (
+        "SØK I DAG\n"
+        "Systemforvalter – Example AS\n"
+        "HASTER\n"
+        "Søknadsfristen er 2026-12-10.\n"
+        "\n"
+        "VURDER\n"
+        "Digitaliseringsrådgiver\n"
+        "Jobbscore 78 gir anbefalingen VURDER."
+    )
+
+
+def test_format_daily_job_recommendations_handles_empty_list():
+    from src.job_agent import format_daily_job_recommendations
+
+    result = format_daily_job_recommendations([])
+
+    assert result == "Ingen jobber å prioritere i dag."
+
+
 @pytest.mark.anyio
 async def test_daily_job_workflow_does_not_persist_duplicate_candidate(
     tmp_path,
