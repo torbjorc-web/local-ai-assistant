@@ -2,11 +2,19 @@ import argparse
 import asyncio
 import json
 from datetime import date
+from pathlib import Path
 
 from src.job_agent import (
     create_job_agent_runtime,
     format_daily_job_recommendations,
     run_daily_job_workflow,
+)
+
+DEFAULT_DAILY_SUMMARY_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "data"
+    / "logs"
+    / "daily-job-recommendations.txt"
 )
 
 
@@ -82,7 +90,10 @@ async def main(
     return await runner.run()
 
 
-def run_cli(argv=None):
+def run_cli(
+    argv=None,
+    output_path=None,
+):
     parser = argparse.ArgumentParser()
 
     parser.add_argument(
@@ -122,10 +133,30 @@ def run_cli(argv=None):
             )
         )
     else:
-        print(
+        formatted_recommendations = (
             format_daily_job_recommendations(
                 result.get("recommendations", [])
             )
+        )
+
+        print(
+            formatted_recommendations
+        )
+
+        resolved_output_path = (
+            output_path
+            if output_path is not None
+            else DEFAULT_DAILY_SUMMARY_PATH
+        )
+
+        resolved_output_path = Path(resolved_output_path)
+        resolved_output_path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+        resolved_output_path.write_text(
+            formatted_recommendations,
+            encoding="utf-8",
         )
 
     return result
