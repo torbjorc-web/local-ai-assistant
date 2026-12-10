@@ -5400,6 +5400,171 @@ def test_is_job_source_url_rejects_arbeidsplassen_search_pages():
         "https://arbeidsplassen.nav.no/stillinger?counties=BUSKERUD"
     ) is False
 
+def test_structure_job_advertisement_extracts_position_from_finn_html():
+    from src.services.job_advertisement import (
+        structure_job_advertisement,
+    )
+
+    html = (
+        "<!DOCTYPE html>"
+        '<html lang="nb">'
+        "<head>"
+        "<title>"
+        "Teknisk systemforvalter ERP | FINN.no"
+        "</title>"
+        '<meta content="481788180" name="adid">'
+        "</head>"
+        "<body></body>"
+        "</html>"
+    )
+
+    result = structure_job_advertisement(html)
+
+    assert result["position"] == "Teknisk systemforvalter ERP"
+
+
+def test_structure_job_advertisement_extracts_finn_jobposting_json_ld():
+    import json
+
+    from src.services.job_advertisement import (
+        structure_job_advertisement,
+    )
+
+    job_posting = {
+        "@context": "https://schema.org",
+        "@type": "JobPosting",
+        "title": "Teknisk systemforvalter ERP",
+        "hiringOrganization": {
+            "@type": "Organization",
+            "name": "Etterretningstjenesten",
+        },
+        "jobLocation": {
+            "@type": "Place",
+            "address": {
+                "@type": "PostalAddress",
+                "addressLocality": "Oslo",
+                "postalCode": "0154",
+            },
+        },
+        "validThrough": "2026-12-10",
+    }
+
+    html = (
+        '<script type="application/ld+json">'
+        + json.dumps(
+            {"script:ld+json": job_posting},
+            ensure_ascii=False,
+        )
+        + "</script>"
+    )
+
+    result = structure_job_advertisement(html)
+
+    assert result["position"] == "Teknisk systemforvalter ERP"
+    assert result["company"] == "Etterretningstjenesten"
+    assert result["location"] == "Oslo"
+    assert result["deadline"] == "2026-12-10"
+
+
+def test_structure_job_advertisement_extracts_html_escaped_finn_jobposting_json_ld():
+    import html
+    import json
+
+    from src.services.job_advertisement import (
+        structure_job_advertisement,
+    )
+
+    job_posting = {
+        "@context": "https://schema.org",
+        "@type": "JobPosting",
+        "title": "Teknisk systemforvalter ERP",
+        "hiringOrganization": {
+            "@type": "Organization",
+            "name": "Etterretningstjenesten",
+        },
+        "jobLocation": {
+            "@type": "Place",
+            "address": {
+                "@type": "PostalAddress",
+                "addressLocality": "Oslo",
+            },
+        },
+        "validThrough": "2026-12-10",
+    }
+
+    payload = json.dumps(
+        {"script:ld+json": job_posting},
+        ensure_ascii=False,
+    )
+
+    snapshot = (
+        '<script type="application/ld+json">'
+        + html.escape(payload)
+        + "</script>"
+    )
+
+    result = structure_job_advertisement(snapshot)
+
+    assert result["position"] == "Teknisk systemforvalter ERP"
+    assert result["company"] == "Etterretningstjenesten"
+    assert result["location"] == "Oslo"
+    assert result["deadline"] == "2026-12-10"
+
+
+def test_structure_job_advertisement_skips_non_jobposting_json_ld():
+    import html
+    import json
+
+    from src.services.job_advertisement import (
+        structure_job_advertisement,
+    )
+
+    breadcrumb = {
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        "itemListElement": [],
+    }
+
+    job_posting = {
+        "@context": "https://schema.org",
+        "@type": "JobPosting",
+        "title": "Teknisk systemforvalter ERP",
+        "hiringOrganization": {
+            "@type": "Organization",
+            "name": "Etterretningstjenesten",
+        },
+        "jobLocation": {
+            "@type": "Place",
+            "address": {
+                "@type": "PostalAddress",
+                "addressLocality": "Oslo",
+            },
+        },
+        "validThrough": "2026-12-10",
+    }
+
+    def script(payload):
+        encoded = html.escape(
+            json.dumps(
+                {"script:ld+json": payload},
+                ensure_ascii=False,
+            )
+        )
+        return (
+            '<script type="application/ld+json">'
+            + encoded
+            + "</script>"
+        )
+
+    snapshot = script(breadcrumb) + script(job_posting)
+
+    result = structure_job_advertisement(snapshot)
+
+    assert result["position"] == "Teknisk systemforvalter ERP"
+    assert result["company"] == "Etterretningstjenesten"
+    assert result["location"] == "Oslo"
+    assert result["deadline"] == "2026-12-10"
+
 
 def test_structure_job_advertisement_extracts_position_from_finn_snapshot():
     from src.services.job_advertisement import (
