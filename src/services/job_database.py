@@ -1,6 +1,38 @@
 from __future__ import annotations
 
 import sqlite3
+from html.parser import HTMLParser
+
+
+class _StoredJobUrlParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.hrefs: list[str] = []
+        self.text_parts: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() == "a":
+            for name, value in attrs:
+                if name.lower() == "href" and value:
+                    self.hrefs.append(value.strip())
+
+    def handle_data(self, data):
+        text = data.strip()
+        if text:
+            self.text_parts.append(text)
+
+
+def _job_url_matches(stored_url: str, job_url: str) -> bool:
+    stored_url = stored_url.strip()
+    job_url = job_url.strip()
+
+    if stored_url == job_url:
+        return True
+
+    parser = _StoredJobUrlParser()
+    parser.feed(stored_url)
+    candidates = parser.hrefs + parser.text_parts
+    return any(candidate.strip() == job_url for candidate in candidates)
 
 
 def find_job_by_url(db_path, job_url: str):
@@ -18,10 +50,22 @@ def find_job_by_url(db_path, job_url: str):
             (job_url,),
         ).fetchone()
 
-        if row is None:
-            return None
+        if row is not None:
+            return dict(row)
 
-        return dict(row)
+        rows = db.execute(
+            """
+            SELECT *
+            FROM Jobs
+            WHERE JobURL IS NOT NULL
+            """
+        ).fetchall()
+
+        for candidate_row in rows:
+            if _job_url_matches(candidate_row["JobURL"], job_url):
+                return dict(candidate_row)
+
+        return None
     finally:
         db.close()
 

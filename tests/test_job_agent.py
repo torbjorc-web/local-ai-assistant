@@ -645,6 +645,67 @@ def test_find_job_by_url_returns_existing_job(tmp_path):
     assert job["CompanyName"] == "Lindum AS"
 
 
+def test_find_job_by_url_matches_html_wrapped_stored_url(tmp_path):
+    import sqlite3
+
+    from src.services.job_database import find_job_by_url
+
+    db_path = tmp_path / "jobs.db"
+
+    scheme = "https" + "://"
+    clean_url = scheme + "example.test/jobs/dataanalytiker"
+    stored_url = (
+        '<a href="' + clean_url + '" target="_blank">'
+        + clean_url
+        + "</a>"
+    )
+
+    db = sqlite3.connect(db_path)
+    db.execute(
+        """
+        CREATE TABLE Jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            JobURL TEXT,
+            Applied INTEGER DEFAULT 0,
+            Status TEXT DEFAULT 'Vurderes'
+        )
+        """
+    )
+    db.execute(
+        """
+        INSERT INTO Jobs (
+            Position,
+            CompanyName,
+            JobURL,
+            Applied,
+            Status
+        )
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            "Dataanalytiker i Osloskolen",
+            "Oslo kommune, Utdanningsetaten",
+            stored_url,
+            1,
+            "Søkt",
+        ),
+    )
+    db.commit()
+    db.close()
+
+    job = find_job_by_url(
+        db_path,
+        clean_url,
+    )
+
+    assert job is not None
+    assert job["Position"] == "Dataanalytiker i Osloskolen"
+    assert job["Applied"] == 1
+    assert job["Status"] == "Søkt"
+
+
 def test_find_job_by_url_returns_none_when_missing(tmp_path):
     import sqlite3
 
