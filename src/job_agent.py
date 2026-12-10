@@ -1109,6 +1109,18 @@ async def run_daily_job_workflow(
         if evaluation.get("verified") is False:
             continue
 
+        if evaluation.get("continue_evaluation") is not True:
+            continue
+
+        if (
+            evaluation.get("job_score") is None
+            or evaluation.get("recommendation") not in (
+                "SØK",
+                "VURDER",
+            )
+        ):
+            continue
+
         if evaluation.get("recommendation") == "STYR UNNA":
             continue
 
