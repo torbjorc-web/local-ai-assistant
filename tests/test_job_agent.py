@@ -1327,7 +1327,7 @@ def test_calculate_professional_match_returns_full_score_when_all_matched():
     assert score == 30
 
 
-def test_professional_match_does_not_penalize_unknown_requirements():
+def test_professional_match_returns_none_when_any_requirement_is_unknown():
     from src.job_agent import calculate_professional_match
 
     requirement_match = {
@@ -1344,7 +1344,7 @@ def test_professional_match_does_not_penalize_unknown_requirements():
         requirement_match,
     )
 
-    assert score == 30
+    assert score is None
 
 
 def test_professional_match_returns_none_when_all_unknown():
@@ -1364,6 +1364,35 @@ def test_professional_match_returns_none_when_all_unknown():
     )
 
     assert score is None
+
+
+def test_partial_unknown_requirements_do_not_receive_full_match_scores():
+    from src.job_agent import (
+        calculate_professional_match,
+        calculate_requirements_match,
+    )
+
+    requirement_match = {
+        "matched": [
+            "SQL",
+        ],
+        "unknown": [
+            "ERP-løsninger",
+            "integrasjoner mellom virksomhetssystemer",
+            "database og dataforvaltning",
+            "IKT-teknisk drift av virksomhetsapplikasjoner",
+        ],
+    }
+
+    professional_match = calculate_professional_match(
+        requirement_match
+    )
+    requirements_match = calculate_requirements_match(
+        requirement_match
+    )
+
+    assert professional_match is None
+    assert requirements_match is None
 
 
 def test_professional_match_is_not_fully_known_with_unknown_requirements():
@@ -3716,7 +3745,7 @@ def test_calculate_requirements_match_returns_none_when_all_unknown():
     assert score is None
 
 
-def test_calculate_requirements_match_does_not_penalize_unknown_requirements():
+def test_calculate_requirements_match_returns_none_when_any_requirement_is_unknown():
     from src.job_agent import calculate_requirements_match
 
     requirement_match = {
@@ -3733,7 +3762,7 @@ def test_calculate_requirements_match_does_not_penalize_unknown_requirements():
         requirement_match,
     )
 
-    assert score == 15
+    assert score is None
 
 
 def test_evaluate_job_ad_calculates_requirements_match(
@@ -3925,7 +3954,8 @@ def test_evaluate_job_ad_confidence_excludes_unknown_requirements_match(
         known_fields=known_fields,
     )
 
-    assert result["requirements_match"] == 15
+    assert result["requirements_match"] is None
+    assert result["requirements_match_known"] is False
     assert result["confidence_score"] == 55
 
 
