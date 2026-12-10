@@ -9571,7 +9571,12 @@ async def test_daily_job_workflow_is_idempotent_for_same_candidate(
         "deadline": date(2026, 12, 10),
         "url": candidate["url"],
         "commute_minutes": 45,
-        "requirements": [],
+        "requirements": [
+            {
+                "skill": "Power BI",
+                "required": True,
+            }
+        ],
     }
 
     class FakeSearchService:
@@ -9624,7 +9629,17 @@ async def test_daily_job_workflow_is_idempotent_for_same_candidate(
         "search_jobs_func": fake_search_jobs,
         "evaluate_candidate_func": fake_evaluate_job_candidate,
         "candidate_profile": {
-            "skills": {},
+            "skills": {
+                "Power BI": {
+                    "status": "documented",
+                    "evidence": [
+                        "Data og BI: Power BI, DAX og Power Query."
+                    ],
+                    "evidence_types": [
+                        "competence"
+                    ],
+                }
+            },
         },
     }
 
@@ -9952,6 +9967,88 @@ async def test_daily_job_workflow_preserves_applied_job_state(
         "Høy",
     )
     assert count == 1
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_does_not_persist_incomplete_evaluation(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    candidate = {
+        "title": "Systemforvalter",
+        "url": "job-url",
+        "query": "systemforvalter Drammen",
+    }
+
+    persisted = []
+
+    def fake_discover_candidates(
+        profile,
+        *,
+        search_service,
+        arbeidsplassen_provider,
+        db_path,
+    ):
+        return [candidate]
+
+    async def fake_evaluate_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        return {
+            "verified": True,
+            "duplicate": False,
+            "continue_evaluation": True,
+            "job_ad": {
+                "position": "Systemforvalter",
+                "company": "Example AS",
+                "location": "Drammen",
+                "deadline": "2026-12-20",
+                "url": candidate["url"],
+            },
+        }
+
+    def fake_persist_candidate(**kwargs):
+        persisted.append(kwargs)
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 10),
+        db_path=db_path,
+        search_service=object(),
+        page_reader=object(),
+        discover_candidates_func=fake_discover_candidates,
+        evaluate_candidate_func=fake_evaluate_candidate,
+        persist_candidate_func=fake_persist_candidate,
+    )
+
+    assert persisted == []
+    assert result["created_count"] == 0
 
 
 @pytest.mark.anyio
