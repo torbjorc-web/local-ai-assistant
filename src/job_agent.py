@@ -162,6 +162,43 @@ def calculate_job_score(scores: dict[str, int]) -> int:
     return sum(scores.values())
 
 
+def calculate_known_job_score(
+    scores: dict[str, int],
+) -> dict[str, int]:
+    weights = get_job_score_weights()
+
+    raw_score = 0
+    known_weight = 0
+
+    for name, score in scores.items():
+        max_score = weights[name]
+
+        if score < 0:
+            raise ValueError(
+                f"{name} cannot be negative"
+            )
+
+        if score > max_score:
+            raise ValueError(
+                f"{name} cannot exceed {max_score}"
+            )
+
+        raw_score += score
+        known_weight += max_score
+
+    job_score = (
+        round(raw_score * 100 / known_weight)
+        if known_weight
+        else 0
+    )
+
+    return {
+        "raw_score": raw_score,
+        "known_weight": known_weight,
+        "job_score": job_score,
+    }
+
+
 def recommend_job(
     job_score: int,
     commute_minutes: int | None = None,
