@@ -759,17 +759,23 @@ def discover_job_candidates(
     arbeidsplassen_provider=None,
     search_jobs_func=search_jobs,
     db_path=None,
+    diagnostics=None,
 ) -> list:
     candidates = []
     seen_urls = set()
 
     arbeidsplassen_candidates = []
+    arbeidsplassen_database_duplicates = 0
+    arbeidsplassen_provider_diagnostics = (
+        {} if diagnostics is not None else None
+    )
 
     if arbeidsplassen_provider is not None:
         try:
             arbeidsplassen_candidates = (
                 arbeidsplassen_provider.fetch_feed(
                     profile=profile,
+                    diagnostics=arbeidsplassen_provider_diagnostics,
                 )
             )
         except (
@@ -783,22 +789,47 @@ def discover_job_candidates(
                 error,
             )
 
+    arbeidsplassen_before_database_filter = len(
+        arbeidsplassen_candidates
+    )
+
     if db_path is not None:
-        arbeidsplassen_candidates = [
-            candidate
-            for candidate in arbeidsplassen_candidates
+        filtered_candidates = []
+
+        for candidate in arbeidsplassen_candidates:
             if find_job_by_url(
                 db_path,
                 candidate["url"],
-            )
-            is None
-        ]
+            ) is not None:
+                arbeidsplassen_database_duplicates += 1
+                continue
+
+            filtered_candidates.append(candidate)
+
+        arbeidsplassen_candidates = filtered_candidates
 
     web_candidates = search_jobs_func(
         profile,
         search_service=search_service,
         db_path=db_path,
     )
+
+    if diagnostics is not None:
+        diagnostics["arbeidsplassen"] = {
+            **arbeidsplassen_provider_diagnostics,
+            "before_database_filter": (
+                arbeidsplassen_before_database_filter
+            ),
+            "database_duplicates": (
+                arbeidsplassen_database_duplicates
+            ),
+            "returned": len(arbeidsplassen_candidates),
+        }
+        diagnostics["web"] = {
+            "returned": len(web_candidates),
+        }
+
+    url_duplicates = 0
 
     for candidate in (
         arbeidsplassen_candidates
@@ -807,12 +838,19 @@ def discover_job_candidates(
         url = candidate.get("url")
 
         if url and url in seen_urls:
+            url_duplicates += 1
             continue
 
         if url:
             seen_urls.add(url)
 
         candidates.append(candidate)
+
+    if diagnostics is not None:
+        diagnostics["combined"] = {
+            "url_duplicates": url_duplicates,
+            "accepted": len(candidates),
+        }
 
     return candidates
 
@@ -1098,10 +1136,12 @@ async def run_daily_job_workflow(
 ) -> dict:
     from datetime import date
 
+    discovery_diagnostics = {}
     discovery_kwargs = {
         "search_service": search_service,
         "arbeidsplassen_provider": arbeidsplassen_provider,
         "db_path": db_path,
+        "diagnostics": discovery_diagnostics,
     }
 
     if discover_candidates_func is discover_job_candidates:
@@ -1270,6 +1310,7 @@ async def run_daily_job_workflow(
         "action_queue": action_queue,
         "new_candidates": new_candidates,
         "evaluated_candidates": evaluated_candidates,
+        "discovery_diagnostics": discovery_diagnostics,
         "recommendations": recommendations,
         "duplicate_count": duplicate_count,
         "created_count": created_count,

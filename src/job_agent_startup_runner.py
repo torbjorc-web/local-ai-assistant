@@ -143,6 +143,9 @@ def run_cli(
             summary["evaluated_candidates"] = result[
                 "evaluated_candidates"
             ]
+            summary["discovery_diagnostics"] = result[
+                "discovery_diagnostics"
+            ]
 
         print(
             json.dumps(

@@ -77,9 +77,22 @@ class ArbeidsplassenJobProvider:
         self,
         *,
         profile: dict | None = None,
+        diagnostics: dict | None = None,
     ) -> list[dict]:
         candidates = []
         self.inactive_uuids = []
+        diagnostic_keys = (
+            "items",
+            "active",
+            "inactive",
+            "role_rejected",
+            "location_rejected",
+            "returned",
+        )
+        if diagnostics is not None:
+            diagnostics.update({key: 0 for key in diagnostic_keys})
+            diagnostics["role_rejected_titles"] = []
+
         path = (
             self.cursor
             if self.cursor is not None
@@ -116,6 +129,9 @@ class ArbeidsplassenJobProvider:
                 )
 
                 if feed_entry.get("status") != "ACTIVE":
+                    if diagnostics is not None:
+                        diagnostics["items"] += 1
+                        diagnostics["inactive"] += 1
                     if uuid:
                         self.inactive_uuids.append(
                             str(uuid)
@@ -138,12 +154,20 @@ class ArbeidsplassenJobProvider:
                 ],
             }
 
-            candidates.extend(
-                self.normalize_feed(
-                    normalized_payload,
-                    profile=profile,
-                )
+            page_diagnostics = {} if diagnostics is not None else None
+            normalized_candidates = self.normalize_feed(
+                normalized_payload,
+                profile=profile,
+                diagnostics=page_diagnostics,
             )
+            candidates.extend(normalized_candidates)
+
+            if diagnostics is not None and page_diagnostics is not None:
+                for key in diagnostic_keys:
+                    diagnostics[key] += page_diagnostics[key]
+                diagnostics["role_rejected_titles"].extend(
+                    page_diagnostics["role_rejected_titles"]
+                )
 
             next_url = feed_payload.get(
                 "next_url"
@@ -182,14 +206,25 @@ class ArbeidsplassenJobProvider:
         self,
         feed_payload: dict,
         profile: dict | None = None,
+        diagnostics: dict | None = None,
     ) -> list[dict]:
         candidates = []
+        items_count = 0
+        active_count = 0
+        inactive_count = 0
+        role_rejected = 0
+        role_rejected_titles = []
+        location_rejected = 0
 
         for item in feed_payload.get("items", []):
+            items_count += 1
             feed_entry = item.get("_feed_entry", {})
 
             if feed_entry.get("status") != "ACTIVE":
+                inactive_count += 1
                 continue
+
+            active_count += 1
 
             if profile is not None:
                 title = str(
@@ -226,7 +261,19 @@ class ArbeidsplassenJobProvider:
                     for preferred in preferred_locations
                 )
 
-                if not role_matches or not location_matches:
+                if not role_matches:
+                    role_rejected += 1
+                    role_rejected_titles.append(
+                        str(
+                            feed_entry.get("title")
+                            or item.get("title")
+                            or ""
+                        )
+                    )
+                    continue
+
+                if not location_matches:
+                    location_rejected += 1
                     continue
 
             candidate = {
@@ -244,6 +291,19 @@ class ArbeidsplassenJobProvider:
                 candidate["source_id"] = str(source_id)
 
             candidates.append(candidate)
+
+        if diagnostics is not None:
+            diagnostics.update(
+                {
+                    "items": items_count,
+                    "active": active_count,
+                    "inactive": inactive_count,
+                    "role_rejected": role_rejected,
+                    "role_rejected_titles": role_rejected_titles,
+                    "location_rejected": location_rejected,
+                    "returned": len(candidates),
+                }
+            )
 
         return candidates
 

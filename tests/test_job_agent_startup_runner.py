@@ -531,6 +531,7 @@ def test_cli_dry_run_can_print_candidate_evaluation_details(
                 "evaluation": evaluation,
             }
         ],
+        "discovery_diagnostics": {},
         "action_queue": [],
         "recommendations": [],
     }
@@ -570,6 +571,52 @@ def test_cli_dry_run_can_print_candidate_evaluation_details(
             "evaluation": evaluation,
         }
     ]
+
+
+def test_cli_dry_run_details_include_same_run_discovery_diagnostics(
+    monkeypatch,
+    capsys,
+):
+    import json
+
+    from src import job_agent_startup_runner
+
+    candidate = {"title": "Systemforvalter", "url": "job-url"}
+    evaluation = {"recommendation": None}
+    discovery_diagnostics = {
+        "arbeidsplassen": {"items": 1, "returned": 1},
+        "web": {"returned": 0},
+        "combined": {"url_duplicates": 0, "accepted": 1},
+    }
+    calls = []
+
+    async def fake_main(*, dry_run=False):
+        calls.append(dry_run)
+        return {
+            "created_count": 0,
+            "duplicate_count": 0,
+            "new_candidates": [candidate],
+            "evaluated_candidates": [
+                {"candidate": candidate, "evaluation": evaluation}
+            ],
+            "discovery_diagnostics": discovery_diagnostics,
+            "action_queue": [],
+            "recommendations": [],
+        }
+
+    monkeypatch.setattr(job_agent_startup_runner, "main", fake_main)
+
+    job_agent_startup_runner.run_cli(["--dry-run", "--details"])
+
+    output = json.loads(capsys.readouterr().out)
+    assert calls == [True]
+    assert output["new_candidates_count"] == 1
+    assert output["evaluated_candidates_count"] == 1
+    assert output["new_candidates"] == [candidate]
+    assert output["evaluated_candidates"] == [
+        {"candidate": candidate, "evaluation": evaluation}
+    ]
+    assert output["discovery_diagnostics"] == discovery_diagnostics
 
 
 def test_cli_prints_daily_recommendation_summary(
