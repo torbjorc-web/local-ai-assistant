@@ -5676,6 +5676,113 @@ def test_structure_job_advertisement_extracts_finn_jobposting_json_ld():
     assert result["deadline"] == "2026-12-10"
 
 
+def test_structure_job_advertisement_extracts_required_from_finn_description():
+    import json
+
+    from src.services.job_advertisement import (
+        structure_job_advertisement,
+    )
+
+    job_posting = {
+        "@context": "https://schema.org",
+        "@type": "JobPosting",
+        "title": "Teknisk systemforvalter ERP",
+        "description": (
+            "<h3>Kvalifikasjoner</h3>"
+            "<p><strong>"
+            "Stillingen har følgende krav som må innfris "
+            "for å bli vurdert som aktuell søker:"
+            "</strong></p>"
+            "<p>For begge:</p>"
+            "<ul>"
+            "<li>Erfaring med ERP-løsninger</li>"
+            "<li>Erfaring innen teknisk systemforvaltning</li>"
+            "<li>Erfaring med SQL</li>"
+            "</ul>"
+            "<p><strong>"
+            "I tillegg er det ønskelig om du har:"
+            "</strong></p>"
+            "<ul>"
+            "<li>Erfaring med prosessforbedring</li>"
+            "</ul>"
+            "<h3>Personlige egenskaper</h3>"
+        ),
+    }
+
+    snapshot = (
+        '<script type="application/ld+json">'
+        + json.dumps(
+            {"script:ld+json": job_posting},
+            ensure_ascii=False,
+        )
+        + "</script>"
+    )
+
+    result = structure_job_advertisement(snapshot)
+
+    assert result["required"] == [
+        "Erfaring med ERP-løsninger",
+        "Erfaring innen teknisk systemforvaltning",
+        "Erfaring med SQL",
+    ]
+
+
+def test_structure_job_advertisement_extracts_requirements_from_finn_description():
+    import json
+
+    from src.services.job_advertisement import (
+        structure_job_advertisement,
+    )
+
+    job_posting = {
+        "@context": "https://schema.org",
+        "@type": "JobPosting",
+        "title": "Teknisk systemforvalter ERP",
+        "description": (
+            "<h3>Kvalifikasjoner</h3>"
+            "<p><strong>"
+            "Stillingen har følgende krav som må innfris "
+            "for å bli vurdert som aktuell søker:"
+            "</strong></p>"
+            "<p>For begge:</p>"
+            "<ul>"
+            "<li>Erfaring med ERP-løsninger</li>"
+            "<li>Erfaring innen teknisk systemforvaltning</li>"
+            "<li>Erfaring med SQL</li>"
+            "</ul>"
+            "<p><strong>"
+            "I tillegg er det ønskelig om du har:"
+            "</strong></p>"
+            "<ul>"
+            "<li>Erfaring med prosessforbedring</li>"
+            "</ul>"
+            "<h3>Personlige egenskaper</h3>"
+        ),
+    }
+
+    snapshot = (
+        '<script type="application/ld+json">'
+        + json.dumps(
+            {"script:ld+json": job_posting},
+            ensure_ascii=False,
+        )
+        + "</script>"
+    )
+
+    result = structure_job_advertisement(snapshot)
+
+    assert result["requirements"] == [
+        {
+            "skill": "ERP-løsninger",
+            "required": True,
+        },
+        {
+            "skill": "SQL",
+            "required": True,
+        },
+    ]
+
+
 def test_structure_job_advertisement_extracts_html_escaped_finn_jobposting_json_ld():
     import html
     import json

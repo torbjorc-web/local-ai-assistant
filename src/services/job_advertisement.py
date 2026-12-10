@@ -94,6 +94,64 @@ def structure_job_advertisement(text: str) -> dict:
             if isinstance(title, str) and title.strip():
                 result["position"] = title.strip()
 
+        if not result["required"]:
+            description = job_posting.get("description")
+            if isinstance(description, str) and description.strip():
+                description = html.unescape(description)
+
+                qualifications_match = re.search(
+                    r"<h3[^>]*>\s*Kvalifikasjoner\s*</h3>"
+                    r"(.*?)"
+                    r"(?:<h3[^>]*>|$)",
+                    description,
+                    flags=re.IGNORECASE | re.DOTALL,
+                )
+
+                if qualifications_match:
+                    qualifications = qualifications_match.group(1)
+                    preferred_match = re.search(
+                        r"I\s+tillegg\s+.{0,100}ønskelig",
+                        qualifications,
+                        flags=re.IGNORECASE | re.DOTALL,
+                    )
+                    if preferred_match:
+                        qualifications = qualifications[:preferred_match.start()]
+
+                    for item_match in re.finditer(
+                        r"<li[^>]*>(.*?)</li>",
+                        qualifications,
+                        flags=re.IGNORECASE | re.DOTALL,
+                    ):
+                        item = re.sub(
+                            r"<[^>]+>",
+                            "",
+                            item_match.group(1),
+                        )
+                        item = html.unescape(item)
+                        item = " ".join(item.split())
+                        if item:
+                            result["required"].append(item)
+
+                            with_experience = re.fullmatch(
+                                r"Erfaring med (.+)",
+                                item,
+                                flags=re.IGNORECASE,
+                            )
+                            if with_experience:
+                                result["requirements"].append(
+                                    {
+                                        "skill": with_experience.group(1).strip(),
+                                        "required": True,
+                                    }
+                                )
+                            elif item.upper() == "SQL":
+                                result["requirements"].append(
+                                    {
+                                        "skill": "SQL",
+                                        "required": True,
+                                    }
+                                )
+
         if result["company"] is None:
             organization = job_posting.get("hiringOrganization")
             if isinstance(organization, dict):
