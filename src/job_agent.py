@@ -449,8 +449,9 @@ def calculate_professional_match(
 ) -> int | None:
     matched = requirement_match["matched"]
     unknown = requirement_match["unknown"]
+    partial = requirement_match.get("partial", [])
 
-    if matched and not unknown:
+    if matched and not unknown and not partial:
         return 30
 
     return None
@@ -459,7 +460,10 @@ def calculate_professional_match(
 def is_professional_match_known(
     requirement_match: dict,
 ) -> bool:
-    return not bool(requirement_match["unknown"])
+    return not bool(
+        requirement_match["unknown"]
+        or requirement_match.get("partial", [])
+    )
 
 
 def calculate_technology_communication_match(
@@ -530,8 +534,9 @@ def calculate_requirements_match(
 ) -> int | None:
     matched = requirement_match["matched"]
     unknown = requirement_match["unknown"]
+    partial = requirement_match.get("partial", [])
 
-    if matched and not unknown:
+    if matched and not unknown and not partial:
         return 15
 
     return None
@@ -540,7 +545,10 @@ def calculate_requirements_match(
 def is_requirements_match_known(
     requirement_match: dict,
 ) -> bool:
-    return not bool(requirement_match["unknown"])
+    return not bool(
+        requirement_match["unknown"]
+        or requirement_match.get("partial", [])
+    )
 
 
 def default_job_search_profile(

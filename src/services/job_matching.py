@@ -10,7 +10,22 @@
     elif skill_evidence and skill_evidence.get("status") == "documented":
         status = "matched"
     else:
-        status = "unknown"
+        parts = [
+            part.strip()
+            for part in skill.lower().replace("/", " og ").split(" og ")
+            if part.strip()
+        ]
+        documented_parts = [
+            part
+            for part in parts
+            if candidate_profile.get("skills", {}).get(part, {}).get("status")
+            == "documented"
+        ]
+
+        if len(parts) > 1 and documented_parts:
+            status = "partial"
+        else:
+            status = "unknown"
 
     return {
         "skill": skill,
@@ -32,7 +47,7 @@ def match_job_ad_requirements(
 def summarize_requirement_matches(
     matches: list[dict],
 ) -> dict:
-    return {
+    result = {
         "matched": [
             match["skill"]
             for match in matches
@@ -44,3 +59,18 @@ def summarize_requirement_matches(
             if match["status"] == "unknown"
         ],
     }
+
+    partial = [
+        match["skill"]
+        for match in matches
+        if match["status"] == "partial"
+    ]
+    if partial:
+        result["partial"] = partial
+        result = {
+            "matched": result["matched"],
+            "partial": partial,
+            "unknown": result["unknown"],
+        }
+
+    return result

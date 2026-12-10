@@ -1395,6 +1395,41 @@ def test_partial_unknown_requirements_do_not_receive_full_match_scores():
     assert requirements_match is None
 
 
+def test_partial_requirements_do_not_receive_full_match_scores():
+    from src.job_agent import (
+        calculate_professional_match,
+        calculate_requirements_match,
+        is_professional_match_known,
+        is_requirements_match_known,
+    )
+
+    requirement_match = {
+        "matched": [
+            "SQL",
+        ],
+        "partial": [
+            "database og dataforvaltning",
+        ],
+        "unknown": [],
+    }
+
+    assert calculate_professional_match(
+        requirement_match
+    ) is None
+
+    assert calculate_requirements_match(
+        requirement_match
+    ) is None
+
+    assert is_professional_match_known(
+        requirement_match
+    ) is False
+
+    assert is_requirements_match_known(
+        requirement_match
+    ) is False
+
+
 def test_professional_match_is_not_fully_known_with_unknown_requirements():
     from src.job_agent import (
         is_professional_match_known,
@@ -1598,6 +1633,99 @@ def test_match_requirement_matches_documented_skill_without_years_requirement():
     assert result["required"] is True
 
 
+def test_match_requirement_marks_composite_skill_as_partial_when_part_is_documented():
+    from src.services.job_matching import match_requirement
+
+    requirement = {
+        "skill": "database og dataforvaltning",
+        "required": True,
+    }
+
+    candidate_profile = {
+        "skills": {
+            "database": {
+                "status": "documented",
+                "evidence": [
+                    "Databaser og verktøy: SQLite, PostgreSQL, Git og GitHub."
+                ],
+                "evidence_types": [
+                    "competence",
+                ],
+            },
+            "dataforvaltning": {
+                "status": "unknown",
+                "evidence": None,
+                "evidence_types": [],
+            },
+        }
+    }
+
+    result = match_requirement(
+        requirement,
+        candidate_profile,
+    )
+
+    assert result["skill"] == "database og dataforvaltning"
+    assert result["status"] == "partial"
+    assert result["required"] is True
+
+
+def test_composite_database_requirement_uses_documented_component_evidence():
+    from src.services.candidate_profile import (
+        build_candidate_profile,
+    )
+    from src.services.job_matching import match_requirement
+
+    cv_text = (
+        "Databaser og verktøy: "
+        "SQLite, PostgreSQL, Git, GitHub, testing og CI/CD."
+    )
+
+    requirement = {
+        "skill": "database og dataforvaltning",
+        "required": True,
+    }
+
+    candidate_profile = build_candidate_profile(
+        cv_text,
+        [
+            requirement["skill"],
+        ],
+    )
+
+    result = match_requirement(
+        requirement,
+        candidate_profile,
+    )
+
+    assert result["skill"] == "database og dataforvaltning"
+    assert result["status"] == "partial"
+    assert result["required"] is True
+
+    assert (
+        candidate_profile["skills"][
+            "database og dataforvaltning"
+        ]["status"]
+        != "documented"
+    )
+
+    assert candidate_profile["skills"]["database"]["status"] == (
+        "documented"
+    )
+
+
+def test_composite_database_requirement_without_database_evidence_remains_unknown():
+    from src.services.candidate_profile import build_candidate_profile
+    from src.services.job_matching import match_requirement
+
+    skills = ["database og dataforvaltning"]
+    profile = build_candidate_profile("Arbeid med SQL og Git.", skills)
+
+    assert skills == ["database og dataforvaltning"]
+    assert profile["skills"]["database"]["status"] == "unknown"
+    assert match_requirement({"skill": skills[0]}, profile)["status"] == "unknown"
+
+
 def test_job_ad_requirement_chain_matches_against_candidate_profile():
     from src.services.candidate_profile import build_candidate_profile
     from src.services.job_advertisement import structure_job_advertisement
@@ -1662,6 +1790,38 @@ def test_summarize_structured_requirement_matches_for_professional_score():
     assert result == {
         "matched": ["Power BI"],
         "unknown": ["Microsoft Azure"],
+    }
+
+
+def test_summarize_requirement_matches_preserves_partial_matches():
+    from src.services.job_matching import (
+        summarize_requirement_matches,
+    )
+
+    matches = [
+        {
+            "skill": "SQL",
+            "status": "matched",
+            "required": True,
+        },
+        {
+            "skill": "database og dataforvaltning",
+            "status": "partial",
+            "required": True,
+        },
+        {
+            "skill": "ERP-løsninger",
+            "status": "unknown",
+            "required": True,
+        },
+    ]
+
+    result = summarize_requirement_matches(matches)
+
+    assert result == {
+        "matched": ["SQL"],
+        "partial": ["database og dataforvaltning"],
+        "unknown": ["ERP-løsninger"],
     }
 
 
