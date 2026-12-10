@@ -450,11 +450,8 @@ def calculate_professional_match(
     matched = requirement_match["matched"]
     unknown = requirement_match["unknown"]
 
-    if matched:
+    if matched and not unknown:
         return 30
-
-    if unknown:
-        return None
 
     return None
 
@@ -532,8 +529,9 @@ def calculate_requirements_match(
     requirement_match: dict,
 ) -> int | None:
     matched = requirement_match["matched"]
+    unknown = requirement_match["unknown"]
 
-    if matched:
+    if matched and not unknown:
         return 15
 
     return None
