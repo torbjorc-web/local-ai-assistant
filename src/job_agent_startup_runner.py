@@ -106,6 +106,11 @@ def run_cli(
         action="store_true",
         help="Run the daily workflow without persisting new candidates.",
     )
+    parser.add_argument(
+        "--details",
+        action="store_true",
+        help="Include candidate and evaluation details in dry-run output.",
+    )
 
     args = parser.parse_args(argv)
 
@@ -130,6 +135,14 @@ def run_cli(
                 result["action_queue"]
             ),
         }
+
+        if args.details:
+            summary["new_candidates"] = result[
+                "new_candidates"
+            ]
+            summary["evaluated_candidates"] = result[
+                "evaluated_candidates"
+            ]
 
         print(
             json.dumps(

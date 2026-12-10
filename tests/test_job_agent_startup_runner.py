@@ -497,6 +497,81 @@ def test_cli_prints_dry_run_summary(
     )
 
 
+def test_cli_dry_run_can_print_candidate_evaluation_details(
+    monkeypatch,
+    capsys,
+):
+    import json
+
+    from src import job_agent_startup_runner
+
+    candidate = {
+        "title": "Systemforvalter",
+        "url": "job-url",
+        "source": "web",
+    }
+
+    evaluation = {
+        "duplicate": False,
+        "continue_evaluation": True,
+        "known_weight": 50,
+        "job_score": 90,
+        "recommendation": None,
+    }
+
+    workflow_result = {
+        "created_count": 0,
+        "duplicate_count": 0,
+        "new_candidates": [
+            candidate,
+        ],
+        "evaluated_candidates": [
+            {
+                "candidate": candidate,
+                "evaluation": evaluation,
+            }
+        ],
+        "action_queue": [],
+        "recommendations": [],
+    }
+
+    async def fake_main(*, dry_run=False):
+        assert dry_run is True
+        return workflow_result
+
+    monkeypatch.setattr(
+        job_agent_startup_runner,
+        "main",
+        fake_main,
+    )
+
+    job_agent_startup_runner.run_cli(
+        [
+            "--dry-run",
+            "--details",
+        ]
+    )
+
+    output = json.loads(
+        capsys.readouterr().out
+    )
+
+    assert output["dry_run"] is True
+    assert output["new_candidates_count"] == 1
+    assert output["evaluated_candidates_count"] == 1
+
+    assert output["new_candidates"] == [
+        candidate,
+    ]
+
+    assert output["evaluated_candidates"] == [
+        {
+            "candidate": candidate,
+            "evaluation": evaluation,
+        }
+    ]
+
+
 def test_cli_prints_daily_recommendation_summary(
     monkeypatch,
     capsys,
