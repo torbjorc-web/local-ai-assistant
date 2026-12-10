@@ -4481,6 +4481,7 @@ def test_discover_job_candidates_includes_arbeidsplassen_candidates():
         *,
         search_service,
         db_path=None,
+        diagnostics=None,
     ):
         return [
             web_candidate
@@ -4534,6 +4535,7 @@ def test_discover_job_candidates_collects_same_run_diagnostics():
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return [web_candidate]
 
@@ -4566,6 +4568,67 @@ def test_discover_job_candidates_collects_same_run_diagnostics():
             "url_duplicates": 0,
             "accepted": 2,
         },
+    }
+
+
+def test_discovery_diagnostics_include_web_search_filters():
+    from src.job_agent import discover_job_candidates
+
+    candidate = {
+        "source": "web",
+        "title": "Systemforvalter",
+        "url": "web-job-url",
+    }
+
+    expected_web_diagnostics = {
+        "search_results": 4,
+        "source_url_rejected": 1,
+        "url_duplicates": 1,
+        "database_duplicates": 1,
+        "returned": 1,
+    }
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+        diagnostics=None,
+    ):
+        diagnostics.update(
+            expected_web_diagnostics
+        )
+        return [candidate]
+
+    diagnostics = {}
+
+    result = discover_job_candidates(
+        {
+            "preferred_roles": [
+                "systemforvalter",
+            ],
+            "preferred_locations": [
+                "Drammen",
+            ],
+        },
+        search_service=object(),
+        arbeidsplassen_provider=None,
+        search_jobs_func=fake_search_jobs,
+        db_path=None,
+        diagnostics=diagnostics,
+    )
+
+    assert result == [
+        candidate,
+    ]
+
+    assert diagnostics["web"] == (
+        expected_web_diagnostics
+    )
+
+    assert diagnostics["combined"] == {
+        "url_duplicates": 0,
+        "accepted": 1,
     }
 
 
@@ -4713,7 +4776,7 @@ def test_discovery_diagnostics_count_duplicate_urls_and_keep_missing_urls():
         def fetch_feed(self, *, profile, diagnostics=None):
             return feed
 
-    def fake_search(profile, *, search_service, db_path):
+    def fake_search(profile, *, search_service, db_path, diagnostics=None):
         return web
 
     diagnostics = {}
@@ -4879,6 +4942,7 @@ def test_discover_job_candidates_excludes_existing_arbeidsplassen_job(
         *,
         search_service,
         db_path=None,
+        diagnostics=None,
     ):
         return []
 
@@ -5102,10 +5166,12 @@ def test_search_jobs_retries_empty_query_with_job_context():
     }
 
     search_service = FakeSearchService()
+    diagnostics = {}
 
     results = search_jobs(
         profile,
         search_service=search_service,
+        diagnostics=diagnostics,
     )
 
     assert search_service.queries == [
@@ -5124,6 +5190,14 @@ def test_search_jobs_retries_empty_query_with_job_context():
             "content": "Relevant stillingsannonse",
         }
     ]
+    assert diagnostics == {
+        "search_results": 1,
+        "source_url_rejected": 0,
+        "source_url_rejected_samples": [],
+        "url_duplicates": 0,
+        "database_duplicates": 0,
+        "returned": 1,
+    }
 
 
 def test_search_jobs_deduplicates_same_job_across_queries():
@@ -5248,6 +5322,178 @@ def test_search_jobs_deduplicates_results_by_url():
             ),
             "content": "Microsoft 365 og Azure",
         }
+    ]
+
+
+def test_search_jobs_collects_filter_diagnostics(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.job_agent import search_jobs
+
+    db_path = tmp_path / "jobs.db"
+
+    scheme = "https" + "://"
+    valid_url = scheme + "www.finn.no/job/ad/123"
+    existing_url = scheme + "www.finn.no/job/ad/456"
+    rejected_url = scheme + "example.com/search"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE Jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                JobURL TEXT
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO Jobs (
+                Position,
+                CompanyName,
+                JobURL
+            )
+            VALUES (?, ?, ?)
+            """,
+            (
+                "Existing job",
+                "Example AS",
+                existing_url,
+            ),
+        )
+
+    class SearchResult:
+        def __init__(
+            self,
+            title,
+            url,
+            content="",
+        ):
+            self.title = title
+            self.url = url
+            self.content = content
+
+    valid_result = SearchResult(
+        "Systemforvalter",
+        valid_url,
+    )
+
+    duplicate_result = SearchResult(
+        "Systemforvalter duplicate",
+        valid_url,
+    )
+
+    existing_result = SearchResult(
+        "Existing job",
+        existing_url,
+    )
+
+    rejected_result = SearchResult(
+        "Search page",
+        rejected_url,
+    )
+
+    class FakeSearchService:
+        def search(self, query):
+            return [
+                valid_result,
+                duplicate_result,
+                existing_result,
+                rejected_result,
+            ]
+
+    profile = {
+        "preferred_roles": [
+            "systemforvalter",
+        ],
+        "preferred_locations": [
+            "Drammen",
+        ],
+    }
+
+    diagnostics = {}
+
+    result = search_jobs(
+        profile,
+        search_service=FakeSearchService(),
+        db_path=db_path,
+        diagnostics=diagnostics,
+    )
+
+    assert result == [
+        {
+            "query": "systemforvalter Drammen",
+            "title": "Systemforvalter",
+            "url": valid_url,
+            "content": "",
+        }
+    ]
+
+    assert diagnostics == {
+        "search_results": 4,
+        "source_url_rejected": 1,
+        "source_url_rejected_samples": [
+            {"title": "Search page", "url": rejected_url}
+        ],
+        "url_duplicates": 1,
+        "database_duplicates": 1,
+        "returned": 1,
+    }
+
+
+def test_search_jobs_diagnostics_include_limited_rejected_source_samples():
+    from src.job_agent import search_jobs
+
+    scheme = "https" + "://"
+
+    class SearchResult:
+        def __init__(self, title, url):
+            self.title = title
+            self.url = url
+            self.content = ""
+
+    rejected_results = [
+        SearchResult(
+            f"Rejected result {index}",
+            scheme + f"example.com/result/{index}",
+        )
+        for index in range(12)
+    ]
+
+    class FakeSearchService:
+        def search(self, query):
+            return rejected_results
+
+    diagnostics = {}
+
+    result = search_jobs(
+        {
+            "preferred_roles": [
+                "systemforvalter",
+            ],
+            "preferred_locations": [
+                "Drammen",
+            ],
+        },
+        search_service=FakeSearchService(),
+        diagnostics=diagnostics,
+    )
+
+    assert result == []
+
+    assert diagnostics["search_results"] == 12
+    assert diagnostics["source_url_rejected"] == 12
+
+    assert diagnostics["source_url_rejected_samples"] == [
+        {
+            "title": f"Rejected result {index}",
+            "url": scheme + f"example.com/result/{index}",
+        }
+        for index in range(10)
     ]
 
 
@@ -7939,6 +8185,7 @@ async def test_daily_job_workflow_returns_action_queue_and_new_candidates(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return new_candidates
 
@@ -8056,6 +8303,7 @@ async def test_daily_job_workflow_loads_action_queue_from_database(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return []
 
@@ -8121,6 +8369,7 @@ async def test_daily_job_workflow_searches_for_new_candidates(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return expected_candidates
 
@@ -8187,6 +8436,7 @@ async def test_daily_job_workflow_uses_default_search_profile(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         observed["profile"] = profile
         return []
@@ -8272,6 +8522,7 @@ async def test_daily_job_workflow_reads_new_candidate_pages(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return candidates
 
@@ -8668,6 +8919,7 @@ async def test_daily_job_workflow_evaluates_new_candidates(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return candidates
 
@@ -8791,6 +9043,7 @@ async def test_daily_job_workflow_returns_prioritized_verified_recommendations(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return candidates
 
@@ -8902,6 +9155,7 @@ async def test_daily_job_workflow_prioritizes_urgent_action_queue_job(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return [candidate]
 
@@ -9060,6 +9314,7 @@ async def test_daily_job_workflow_marks_new_candidate_as_consider(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return [candidate]
 
@@ -9341,6 +9596,7 @@ async def test_daily_job_workflow_explains_new_candidate_job_score(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return [candidate]
 
@@ -9550,6 +9806,7 @@ async def test_daily_job_workflow_does_not_persist_duplicate_candidate(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return [candidate]
 
@@ -9652,6 +9909,7 @@ async def test_daily_job_workflow_does_not_persist_unverified_candidate(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return [candidate]
 
@@ -9769,6 +10027,7 @@ async def test_daily_job_workflow_persists_relevant_new_candidate(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return [candidate]
 
@@ -9873,6 +10132,7 @@ async def test_daily_job_workflow_does_not_persist_rejected_candidate(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return [candidate]
 
@@ -9985,6 +10245,7 @@ async def test_daily_job_workflow_persists_candidate_to_review(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return [candidate]
 
@@ -10176,6 +10437,7 @@ async def test_daily_job_workflow_v1_acceptance(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return candidates
 
@@ -10395,6 +10657,7 @@ async def test_daily_job_workflow_rebuilds_action_queue_after_persist(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return [candidate]
 
@@ -10508,6 +10771,7 @@ async def test_daily_job_workflow_is_idempotent_for_same_candidate(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return [candidate]
 
@@ -10663,6 +10927,7 @@ async def test_daily_job_workflow_preserves_applied_job_status(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return [candidate]
 
@@ -10824,6 +11089,7 @@ async def test_daily_job_workflow_preserves_applied_job_state(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return [candidate]
 
@@ -11016,6 +11282,7 @@ async def test_daily_job_workflow_persists_relevant_candidate_to_database(
         *,
         search_service,
         db_path,
+        diagnostics=None,
     ):
         return [candidate]
 
