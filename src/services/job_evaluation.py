@@ -5,6 +5,7 @@ from src.job_agent import (
     calculate_commute_score,
     calculate_deadline_priority,
     calculate_job_score,
+    calculate_known_job_score,
     calculate_professional_match,
     calculate_requirements_match,
     calculate_technology_communication_match,
@@ -122,6 +123,32 @@ def evaluate_job_ad(
                         "commute_minutes"
                     ),
                 )
+        else:
+            known_scores = {
+                name: result[name]
+                for name in (
+                    "professional_match",
+                    "requirements_match",
+                    "technology_communication",
+                    "commute",
+                    "deadline_priority",
+                )
+                if result.get(name) is not None
+            }
+
+            if known_scores:
+                normalized = calculate_known_job_score(
+                    known_scores
+                )
+                result.update(normalized)
+                result["recommendation"] = None
+                if result["known_weight"] >= 60:
+                    result["recommendation"] = recommend_job(
+                        result["job_score"],
+                        commute_minutes=job_ad.get(
+                            "commute_minutes"
+                        ),
+                    )
 
         result["professional_match_known"] = (
             is_professional_match_known(

@@ -501,6 +501,40 @@ def test_job_score_weights_total_100():
     assert sum(weights.values()) == 100
 
 
+def test_calculate_known_job_score_normalizes_only_known_scores():
+    from src.job_agent import calculate_known_job_score
+
+    scores = {
+        "professional_match": 30,
+        "requirements_match": 15,
+        "technology_communication": 5,
+        "deadline_priority": 5,
+    }
+
+    result = calculate_known_job_score(scores)
+
+    assert result["raw_score"] == 55
+    assert result["known_weight"] == 55
+    assert result["job_score"] == 100
+
+
+def test_calculate_known_job_score_normalizes_partial_known_scores():
+    from src.job_agent import calculate_known_job_score
+
+    scores = {
+        "professional_match": 15,
+        "requirements_match": 15,
+        "technology_communication": 5,
+        "deadline_priority": 0,
+    }
+
+    result = calculate_known_job_score(scores)
+
+    assert result["raw_score"] == 35
+    assert result["known_weight"] == 55
+    assert result["job_score"] == 64
+
+
 def test_calculate_job_score_returns_100_for_full_scores():
     from src.job_agent import calculate_job_score
 
@@ -2265,6 +2299,182 @@ def test_evaluate_job_ad_recommends_search_from_job_score(
     )
 
     assert result["job_score"] == 93
+    assert result["recommendation"] == "SØK"
+
+
+def test_evaluate_job_ad_scores_only_known_criteria(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE Jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                JobURL TEXT
+            )
+            """
+        )
+
+    job_ad = {
+        "position": "Systemforvalter",
+        "company": "Example AS",
+        "url": "job-url",
+        "deadline": date(2026, 12, 15),
+        "commute_minutes": 45,
+        "requirements": [
+            {
+                "skill": "Power BI",
+                "required": True,
+            }
+        ],
+        "communication": [
+            "Opplæring og veiledning av brukere",
+        ],
+    }
+
+    candidate_profile = {
+        "skills": {
+            "Power BI": {
+                "status": "documented",
+                "evidence": [
+                    "Data og BI: Power BI, DAX og Power Query."
+                ],
+                "evidence_types": [
+                    "competence",
+                ],
+            }
+        }
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+        candidate_profile=candidate_profile,
+        today=date(2026, 12, 10),
+    )
+
+    assert result["professional_match"] == 30
+    assert result["requirements_match"] == 15
+    assert result["technology_communication"] == 5
+    assert result["commute"] == 10
+    assert result["deadline_priority"] == 5
+
+    assert result["raw_score"] == 65
+    assert result["known_weight"] == 65
+    assert result["job_score"] == 100
+    assert result["recommendation"] == "SØK"
+
+
+def test_evaluate_job_ad_does_not_recommend_with_insufficient_known_weight(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE Jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                JobURL TEXT
+            )
+            """
+        )
+
+    job_ad = {
+        "position": "Systemforvalter",
+        "company": "Example AS",
+        "url": "job-url",
+        "requirements": [],
+        "communication": [],
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+        candidate_profile={"skills": {}},
+    )
+
+    assert result["raw_score"] == 0
+    assert result["known_weight"] == 5
+    assert result["job_score"] == 0
+    assert result["recommendation"] is None
+
+
+def test_evaluate_job_ad_recommends_at_minimum_known_weight(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE Jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                JobURL TEXT
+            )
+            """
+        )
+
+    job_ad = {
+        "position": "Systemforvalter",
+        "company": "Example AS",
+        "url": "job-url",
+        "commute_minutes": 45,
+        "requirements": [
+            {
+                "skill": "Power BI",
+                "required": True,
+            }
+        ],
+        "communication": [
+            "Opplæring og veiledning av brukere",
+        ],
+    }
+
+    candidate_profile = {
+        "skills": {
+            "Power BI": {
+                "status": "documented",
+                "evidence": [
+                    "Data og BI: Power BI, DAX og Power Query."
+                ],
+                "evidence_types": [
+                    "competence",
+                ],
+            }
+        }
+    }
+
+    result = evaluate_job_ad(
+        job_ad,
+        db_path=db_path,
+        candidate_profile=candidate_profile,
+    )
+
+    assert result["raw_score"] == 60
+    assert result["known_weight"] == 60
+    assert result["job_score"] == 100
     assert result["recommendation"] == "SØK"
 
 
