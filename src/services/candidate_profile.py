@@ -75,11 +75,21 @@ def build_candidate_profile(
         "skills": {},
     }
 
-    for skill in skills:
+    expanded_skills = list(skills)
+    if any(
+        skill.strip().lower() == "database og dataforvaltning"
+        for skill in skills
+    ):
+        expanded_skills.extend(("database", "dataforvaltning"))
+
+    for skill in dict.fromkeys(expanded_skills):
         evidence = find_skill_evidence(
             cv_text,
             skill,
         )
+
+        if evidence is None and skill == "database":
+            evidence = find_skill_evidence(cv_text, "databaser")
 
         if evidence is None:
             profile["skills"][skill] = {
