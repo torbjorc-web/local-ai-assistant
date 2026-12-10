@@ -619,6 +619,95 @@ def test_cli_dry_run_details_include_same_run_discovery_diagnostics(
     assert output["discovery_diagnostics"] == discovery_diagnostics
 
 
+def test_cli_dry_run_details_include_web_filter_diagnostics(
+    monkeypatch,
+    capsys,
+    tmp_path,
+):
+    import json
+    import sqlite3
+    from datetime import date
+    from types import SimpleNamespace
+
+    from src import job_agent, job_agent_startup_runner
+
+    db_path = tmp_path / "jobs.db"
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    calls = []
+
+    class FakeSearchService:
+        def search(self, query):
+            calls.append(query)
+            return [
+                SimpleNamespace(
+                    title="Systemforvalter",
+                    url="https://www.finn.no/job/ad/123",
+                    content="",
+                ),
+                SimpleNamespace(
+                    title="Search page",
+                    url="https://example.test/search",
+                ),
+            ]
+
+    async def fake_evaluate(candidate, **kwargs):
+        return {"continue_evaluation": False}
+
+    async def fake_main(*, dry_run=False):
+        assert dry_run is True
+        return await job_agent.run_daily_job_workflow(
+            today=date(2026, 12, 10),
+            db_path=db_path,
+            search_service=FakeSearchService(),
+            page_reader=object(),
+            evaluate_candidate_func=fake_evaluate,
+            persist_candidate_func=None,
+        )
+
+    monkeypatch.setattr(
+        job_agent,
+        "default_job_search_profile",
+        lambda: {
+            "preferred_roles": ["systemforvalter"],
+            "preferred_locations": ["Drammen"],
+        },
+    )
+    monkeypatch.setattr(job_agent_startup_runner, "main", fake_main)
+
+    job_agent_startup_runner.run_cli(["--dry-run", "--details"])
+
+    output = json.loads(capsys.readouterr().out)
+    assert calls == ["systemforvalter Drammen"]
+    assert output["new_candidates_count"] == 1
+    assert output["evaluated_candidates_count"] == 1
+    assert output["discovery_diagnostics"]["web"] == {
+        "search_results": 2,
+        "source_url_rejected": 1,
+        "source_url_rejected_samples": [
+            {"title": "Search page", "url": "https://example.test/search"}
+        ],
+        "url_duplicates": 0,
+        "database_duplicates": 0,
+        "returned": 1,
+    }
+
+
 def test_cli_prints_daily_recommendation_summary(
     monkeypatch,
     capsys,

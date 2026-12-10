@@ -677,11 +677,17 @@ def search_jobs(
     profile: dict,
     search_service,
     db_path=None,
+    diagnostics=None,
 ) -> list:
     queries = build_job_search_queries(profile)
 
     results = []
     seen_urls = set()
+    search_results_count = 0
+    source_url_rejected = 0
+    source_url_rejected_samples = []
+    url_duplicates = 0
+    database_duplicates = 0
 
     for query in queries:
         try:
@@ -721,11 +727,22 @@ def search_jobs(
                 )
                 continue
 
+        search_results_count += len(search_results)
+
         for result in search_results:
             if not is_job_source_url(result.url):
+                source_url_rejected += 1
+                if len(source_url_rejected_samples) < 10:
+                    source_url_rejected_samples.append(
+                        {
+                            "title": result.title,
+                            "url": result.url,
+                        }
+                    )
                 continue
 
             if result.url in seen_urls:
+                url_duplicates += 1
                 continue
 
             seen_urls.add(result.url)
@@ -738,6 +755,7 @@ def search_jobs(
                 )
                 is not None
             ):
+                database_duplicates += 1
                 continue
 
             results.append(
@@ -748,6 +766,20 @@ def search_jobs(
                     "content": result.content,
                 }
             )
+
+    if diagnostics is not None:
+        diagnostics.update(
+            {
+                "search_results": search_results_count,
+                "source_url_rejected": source_url_rejected,
+                "source_url_rejected_samples": (
+                    source_url_rejected_samples
+                ),
+                "url_duplicates": url_duplicates,
+                "database_duplicates": database_duplicates,
+                "returned": len(results),
+            }
+        )
 
     return results
 
@@ -808,10 +840,14 @@ def discover_job_candidates(
 
         arbeidsplassen_candidates = filtered_candidates
 
+    web_diagnostics = (
+        {} if diagnostics is not None else None
+    )
     web_candidates = search_jobs_func(
         profile,
         search_service=search_service,
         db_path=db_path,
+        diagnostics=web_diagnostics,
     )
 
     if diagnostics is not None:
@@ -826,6 +862,7 @@ def discover_job_candidates(
             "returned": len(arbeidsplassen_candidates),
         }
         diagnostics["web"] = {
+            **web_diagnostics,
             "returned": len(web_candidates),
         }
 
