@@ -1,4 +1,55 @@
-﻿import re
+﻿import html
+import json
+import re
+
+
+def _find_job_postings(value):
+    if isinstance(value, list):
+        for item in value:
+            yield from _find_job_postings(item)
+        return
+
+    if not isinstance(value, dict):
+        return
+
+    item_type = value.get("@type")
+    if item_type == "JobPosting" or (
+        isinstance(item_type, list)
+        and "JobPosting" in item_type
+    ):
+        yield value
+
+    for key in ("@graph", "script:ld+json"):
+        if key in value:
+            yield from _find_job_postings(value[key])
+
+    for nested in value.values():
+        if isinstance(nested, (dict, list)):
+            yield from _find_job_postings(nested)
+
+
+def _extract_json_ld_job_posting(text: str):
+    for script_match in re.finditer(
+        r"<script[^>]*type=[\"']application/ld\+json[\"'][^>]*>(.*?)</script>",
+        text,
+        flags=re.IGNORECASE | re.DOTALL,
+    ):
+        try:
+            payload = html.unescape(
+                script_match.group(1).strip()
+            )
+            data = json.loads(payload)
+        except (json.JSONDecodeError, AttributeError):
+            continue
+
+        job_posting = next(
+            _find_job_postings(data),
+            None,
+        )
+        if job_posting is not None:
+            return job_posting
+
+    return None
 
 
 def _append_english_experience_requirement(
@@ -35,6 +86,50 @@ def structure_job_advertisement(text: str) -> dict:
         "communication": [],
     }
 
+    job_posting = _extract_json_ld_job_posting(text)
+
+    if job_posting:
+        if result["position"] is None:
+            title = job_posting.get("title")
+            if isinstance(title, str) and title.strip():
+                result["position"] = title.strip()
+
+        if result["company"] is None:
+            organization = job_posting.get("hiringOrganization")
+            if isinstance(organization, dict):
+                organization = organization.get("name")
+            if isinstance(organization, str) and organization.strip():
+                result["company"] = organization.strip()
+
+        if result["location"] is None:
+            job_location = job_posting.get("jobLocation")
+            locations = (
+                job_location
+                if isinstance(job_location, list)
+                else [job_location]
+            )
+
+            for location in locations:
+                if isinstance(location, str) and location.strip():
+                    result["location"] = location.strip()
+                    break
+
+                if isinstance(location, dict):
+                    address = location.get("address")
+                    if isinstance(address, dict):
+                        address_locality = address.get("addressLocality")
+                        if isinstance(address_locality, str) and address_locality.strip():
+                            result["location"] = address_locality.strip()
+                            break
+                    elif isinstance(address, str) and address.strip():
+                        result["location"] = address.strip()
+                        break
+
+        if result["deadline"] is None:
+            valid_through = job_posting.get("validThrough")
+            if isinstance(valid_through, str) and valid_through.strip():
+                result["deadline"] = valid_through.strip()
+
     field_map = {
         "Stilling": "position",
         "Arbeidsgiver": "company",
@@ -49,6 +144,25 @@ def structure_job_advertisement(text: str) -> dict:
             prefix = f"{label}:"
             if line.startswith(prefix):
                 result[field] = line[len(prefix):].strip()
+
+    if result["position"] is None:
+        title_match = re.search(
+            r"<title[^>]*>(.*?)</title>",
+            text,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+
+        if title_match:
+            title = html.unescape(title_match.group(1))
+            title = re.sub(
+                r"\s*\|\s*FINN\.no\s*$",
+                "",
+                title,
+                flags=re.IGNORECASE,
+            ).strip()
+
+            if title:
+                result["position"] = title
 
     if result["position"] is None:
         in_job_details = False
