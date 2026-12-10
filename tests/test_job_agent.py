@@ -4461,6 +4461,7 @@ def test_discover_job_candidates_includes_arbeidsplassen_candidates():
             self,
             *,
             profile=None,
+            diagnostics=None,
         ):
             assert profile == {
                 "preferred_roles": [
@@ -4498,6 +4499,320 @@ def test_discover_job_candidates_includes_arbeidsplassen_candidates():
         arbeidsplassen_candidate,
         web_candidate,
     ]
+
+
+def test_discover_job_candidates_collects_same_run_diagnostics():
+    from src.job_agent import discover_job_candidates
+
+    profile = {
+        "preferred_roles": [
+            "systemforvalter",
+        ],
+        "preferred_locations": [
+            "Drammen",
+        ],
+    }
+
+    feed_candidate = {
+        "source": "arbeidsplassen",
+        "title": "Systemforvalter",
+        "url": "feed-job-url",
+    }
+
+    web_candidate = {
+        "source": "web",
+        "title": "IT-rådgiver",
+        "url": "web-job-url",
+    }
+
+    class FakeArbeidsplassenProvider:
+        def fetch_feed(self, *, profile, diagnostics=None):
+            return [feed_candidate]
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path,
+    ):
+        return [web_candidate]
+
+    diagnostics = {}
+
+    result = discover_job_candidates(
+        profile,
+        search_service=object(),
+        arbeidsplassen_provider=FakeArbeidsplassenProvider(),
+        search_jobs_func=fake_search_jobs,
+        db_path=None,
+        diagnostics=diagnostics,
+    )
+
+    assert result == [
+        feed_candidate,
+        web_candidate,
+    ]
+
+    assert diagnostics == {
+        "arbeidsplassen": {
+            "before_database_filter": 1,
+            "database_duplicates": 0,
+            "returned": 1,
+        },
+        "web": {
+            "returned": 1,
+        },
+        "combined": {
+            "url_duplicates": 0,
+            "accepted": 2,
+        },
+    }
+
+
+def test_discovery_diagnostics_include_arbeidsplassen_provider_filters():
+    from src.job_agent import discover_job_candidates
+
+    candidate = {
+        "source": "arbeidsplassen",
+        "title": "Systemforvalter",
+        "url": "feed-job-url",
+    }
+
+    class FakeArbeidsplassenProvider:
+        def fetch_feed(
+            self,
+            *,
+            profile,
+            diagnostics=None,
+        ):
+            diagnostics.update(
+                {
+                    "items": 4,
+                    "active": 3,
+                    "inactive": 1,
+                    "role_rejected": 1,
+                    "location_rejected": 1,
+                    "returned": 1,
+                }
+            )
+            return [candidate]
+
+    diagnostics = {}
+
+    result = discover_job_candidates(
+        {
+            "preferred_roles": ["systemforvalter"],
+            "preferred_locations": ["Drammen"],
+        },
+        search_service=object(),
+        arbeidsplassen_provider=FakeArbeidsplassenProvider(),
+        search_jobs_func=lambda *args, **kwargs: [],
+        db_path=None,
+        diagnostics=diagnostics,
+    )
+
+    assert result == [candidate]
+
+    assert diagnostics["arbeidsplassen"] == {
+        "items": 4,
+        "active": 3,
+        "inactive": 1,
+        "role_rejected": 1,
+        "location_rejected": 1,
+        "before_database_filter": 1,
+        "database_duplicates": 0,
+        "returned": 1,
+    }
+
+
+def test_discovery_diagnostics_include_real_feed_and_database_filter(tmp_path):
+    import io
+    import json
+    import sqlite3
+
+    from src.arbeidsplassen_feed import ArbeidsplassenJobProvider
+    from src.job_agent import discover_job_candidates
+
+    db_path = tmp_path / "jobs.db"
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            "CREATE TABLE Jobs (Position TEXT, CompanyName TEXT, JobURL TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO Jobs VALUES (?, ?, ?)",
+            ("Systemforvalter", "Example AS", "https://example.test/existing"),
+        )
+
+    def item(identifier, status, title, municipal):
+        return {
+            "title": title,
+            "url": f"/{identifier}",
+            "content_text": "Stilling",
+            "_feed_entry": {
+                "uuid": identifier,
+                "status": status,
+                "title": title,
+                "municipal": municipal,
+            },
+        }
+
+    payload = {
+        "items": [
+            item("existing", "ACTIVE", "Systemforvalter", "Drammen"),
+            item("new", "ACTIVE", "Systemforvalter", "Drammen"),
+            item("role", "ACTIVE", "Sykepleier", "Drammen"),
+            item("location", "ACTIVE", "Systemforvalter", "Bergen"),
+            item("inactive", "INACTIVE", "Systemforvalter", "Drammen"),
+        ]
+    }
+    observed_urls = []
+
+    def fake_opener(request, timeout=None):
+        observed_urls.append(request.full_url)
+        return io.BytesIO(json.dumps(payload).encode("utf-8"))
+
+    provider = ArbeidsplassenJobProvider(
+        base_url="https://example.test",
+        opener=fake_opener,
+    )
+    diagnostics = {}
+    candidates = discover_job_candidates(
+        {
+            "preferred_roles": ["systemforvalter"],
+            "preferred_locations": ["Drammen"],
+        },
+        search_service=object(),
+        arbeidsplassen_provider=provider,
+        search_jobs_func=lambda *args, **kwargs: [],
+        db_path=db_path,
+        diagnostics=diagnostics,
+    )
+
+    assert observed_urls == ["https://example.test/api/v1/feed?last=true"]
+    assert [candidate["source_id"] for candidate in candidates] == ["new"]
+    assert diagnostics["arbeidsplassen"] == {
+        "items": 5,
+        "active": 4,
+        "inactive": 1,
+        "role_rejected": 1,
+        "role_rejected_titles": ["Sykepleier"],
+        "location_rejected": 1,
+        "before_database_filter": 2,
+        "database_duplicates": 1,
+        "returned": 1,
+    }
+
+
+def test_discovery_diagnostics_count_duplicate_urls_and_keep_missing_urls():
+    from src.job_agent import discover_job_candidates
+
+    feed = [{"url": "same"}, {"title": "Feed without URL"}]
+    web = [{"url": "same"}, {"url": "same"}, {"title": "Web without URL"}]
+
+    class FakeProvider:
+        def fetch_feed(self, *, profile, diagnostics=None):
+            return feed
+
+    def fake_search(profile, *, search_service, db_path):
+        return web
+
+    diagnostics = {}
+    result = discover_job_candidates(
+        {},
+        search_service=object(),
+        arbeidsplassen_provider=FakeProvider(),
+        search_jobs_func=fake_search,
+        diagnostics=diagnostics,
+    )
+
+    assert result == [feed[0], feed[1], web[2]]
+    assert diagnostics == {
+        "arbeidsplassen": {
+            "before_database_filter": 2,
+            "database_duplicates": 0,
+            "returned": 2,
+        },
+        "web": {"returned": 3},
+        "combined": {"url_duplicates": 2, "accepted": 3},
+    }
+
+
+def test_discovery_diagnostics_counts_arbeidsplassen_database_duplicates(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.job_agent import discover_job_candidates
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE Jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                JobURL TEXT
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO Jobs (
+                Position,
+                CompanyName,
+                JobURL
+            )
+            VALUES (?, ?, ?)
+            """,
+            (
+                "Systemforvalter",
+                "Existing AS",
+                "existing-url",
+            ),
+        )
+
+    feed_candidates = [
+        {
+            "source": "arbeidsplassen",
+            "title": "Systemforvalter",
+            "url": "existing-url",
+        },
+        {
+            "source": "arbeidsplassen",
+            "title": "IT-rådgiver",
+            "url": "new-url",
+        },
+    ]
+
+    class FakeArbeidsplassenProvider:
+        def fetch_feed(self, *, profile, diagnostics=None):
+            return feed_candidates
+
+    diagnostics = {}
+
+    result = discover_job_candidates(
+        {
+            "preferred_roles": ["systemforvalter"],
+            "preferred_locations": ["Drammen"],
+        },
+        search_service=object(),
+        arbeidsplassen_provider=FakeArbeidsplassenProvider(),
+        search_jobs_func=lambda *args, **kwargs: [],
+        db_path=db_path,
+        diagnostics=diagnostics,
+    )
+
+    assert result == [
+        feed_candidates[1],
+    ]
+
+    assert diagnostics["arbeidsplassen"] == {
+        "before_database_filter": 2,
+        "database_duplicates": 1,
+        "returned": 1,
+    }
 
 
 def test_discover_job_candidates_excludes_existing_arbeidsplassen_job(
@@ -4553,6 +4868,7 @@ def test_discover_job_candidates_excludes_existing_arbeidsplassen_job(
             self,
             *,
             profile=None,
+            diagnostics=None,
         ):
             return [
                 arbeidsplassen_candidate
@@ -4575,6 +4891,7 @@ def test_discover_job_candidates_excludes_existing_arbeidsplassen_job(
         ],
     }
 
+    diagnostics = {}
     candidates = discover_job_candidates(
         profile,
         search_service=object(),
@@ -4583,9 +4900,15 @@ def test_discover_job_candidates_excludes_existing_arbeidsplassen_job(
         ),
         search_jobs_func=fake_search_jobs,
         db_path=db_path,
+        diagnostics=diagnostics,
     )
 
     assert candidates == []
+    assert diagnostics["arbeidsplassen"] == {
+        "before_database_filter": 1,
+        "database_duplicates": 1,
+        "returned": 0,
+    }
 
 
 def test_search_jobs_runs_profile_query_through_search_service():
@@ -7651,6 +7974,15 @@ async def test_daily_job_workflow_returns_action_queue_and_new_candidates(
                 },
             }
         ],
+        "discovery_diagnostics": {
+            "arbeidsplassen": {
+                "before_database_filter": 0,
+                "database_duplicates": 0,
+                "returned": 0,
+            },
+            "web": {"returned": 1},
+            "combined": {"url_duplicates": 0, "accepted": 1},
+        },
         "recommendations": [
             {
                 "source": "action_queue",
@@ -8026,6 +8358,7 @@ async def test_daily_job_workflow_routes_candidates_by_source(
         search_service,
         arbeidsplassen_provider,
         db_path,
+        diagnostics=None,
     ):
         return [
             arbeidsplassen_candidate,
@@ -8135,6 +8468,7 @@ async def test_daily_job_workflow_uses_combined_discovery(
         search_service,
         arbeidsplassen_provider,
         db_path,
+        diagnostics=None,
     ):
         observed["profile"] = profile
         observed["search_service"] = search_service
@@ -8190,6 +8524,83 @@ async def test_daily_job_workflow_uses_combined_discovery(
     assert result["new_candidates"] == [
         arbeidsplassen_candidate
     ]
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_returns_discovery_diagnostics(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    expected_diagnostics = {
+        "arbeidsplassen": {
+            "items": 4,
+            "active": 3,
+            "inactive": 1,
+            "role_rejected": 1,
+            "location_rejected": 1,
+            "before_database_filter": 1,
+            "database_duplicates": 0,
+            "returned": 1,
+        },
+        "web": {
+            "returned": 0,
+        },
+        "combined": {
+            "url_duplicates": 0,
+            "accepted": 1,
+        },
+    }
+    discovery_calls = []
+
+    def fake_discover_candidates(
+        profile,
+        *,
+        search_service,
+        arbeidsplassen_provider,
+        db_path,
+        diagnostics=None,
+    ):
+        discovery_calls.append(diagnostics)
+        diagnostics.update(expected_diagnostics)
+        return []
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 10),
+        db_path=db_path,
+        search_service=object(),
+        page_reader=object(),
+        discover_candidates_func=fake_discover_candidates,
+        persist_candidate_func=None,
+    )
+
+    assert result["discovery_diagnostics"] == (
+        expected_diagnostics
+    )
+    assert len(discovery_calls) == 1
+    assert result["discovery_diagnostics"] is discovery_calls[0]
 
 
 @pytest.mark.anyio
@@ -10518,6 +10929,7 @@ async def test_daily_job_workflow_does_not_persist_incomplete_evaluation(
         search_service,
         arbeidsplassen_provider,
         db_path,
+        diagnostics=None,
     ):
         return [candidate]
 

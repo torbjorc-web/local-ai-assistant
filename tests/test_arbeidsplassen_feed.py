@@ -603,6 +603,203 @@ def test_arbeidsplassen_provider_filters_feed_by_profile_relevance():
     ]
 
 
+def test_normalize_feed_collects_profile_filter_diagnostics():
+    from src.arbeidsplassen_feed import ArbeidsplassenJobProvider
+
+    provider = ArbeidsplassenJobProvider()
+
+    feed_payload = {
+        "items": [
+            {
+                "_feed_entry": {
+                    "status": "ACTIVE",
+                    "title": "Systemforvalter",
+                    "municipal": "Drammen",
+                    "uuid": "accepted",
+                },
+                "title": "Systemforvalter",
+                "url": "accepted-url",
+                "content_text": "Relevant stilling",
+            },
+            {
+                "_feed_entry": {
+                    "status": "ACTIVE",
+                    "title": "Sykepleier",
+                    "municipal": "Drammen",
+                    "uuid": "role-rejected",
+                },
+                "title": "Sykepleier",
+                "url": "role-rejected-url",
+                "content_text": "Feil rolle",
+            },
+            {
+                "_feed_entry": {
+                    "status": "ACTIVE",
+                    "title": "Systemforvalter",
+                    "municipal": "Bergen",
+                    "uuid": "location-rejected",
+                },
+                "title": "Systemforvalter",
+                "url": "location-rejected-url",
+                "content_text": "Feil sted",
+            },
+            {
+                "_feed_entry": {
+                    "status": "INACTIVE",
+                    "title": "Systemforvalter",
+                    "municipal": "Drammen",
+                    "uuid": "inactive",
+                },
+                "title": "Systemforvalter",
+                "url": "inactive-url",
+                "content_text": "Inaktiv stilling",
+            },
+        ]
+    }
+
+    profile = {
+        "preferred_roles": [
+            "systemforvalter",
+        ],
+        "preferred_locations": [
+            "Drammen",
+        ],
+    }
+
+    diagnostics = {}
+
+    result = provider.normalize_feed(
+        feed_payload,
+        profile=profile,
+        diagnostics=diagnostics,
+    )
+
+    assert result == [
+        {
+            "source": "arbeidsplassen",
+            "title": "Systemforvalter",
+            "url": "accepted-url",
+            "content": "Relevant stilling",
+            "source_id": "accepted",
+        }
+    ]
+
+    assert diagnostics == {
+        "items": 4,
+        "active": 3,
+        "inactive": 1,
+        "role_rejected": 1,
+        "role_rejected_titles": ["Sykepleier"],
+        "location_rejected": 1,
+        "returned": 1,
+    }
+
+
+def test_normalize_feed_diagnostics_include_role_rejected_titles():
+    from src.arbeidsplassen_feed import ArbeidsplassenJobProvider
+
+    provider = ArbeidsplassenJobProvider()
+
+    feed_payload = {
+        "items": [
+            {
+                "_feed_entry": {
+                    "status": "ACTIVE",
+                    "title": "Systemforvalter",
+                    "municipal": "Drammen",
+                    "uuid": "accepted",
+                },
+                "title": "Systemforvalter",
+                "url": "accepted-url",
+                "content_text": "Relevant stilling",
+            },
+            {
+                "_feed_entry": {
+                    "status": "ACTIVE",
+                    "title": "Teknisk rådgiver",
+                    "municipal": "Drammen",
+                    "uuid": "role-rejected",
+                },
+                "title": "Teknisk rådgiver",
+                "url": "role-rejected-url",
+                "content_text": "Avvist av rollefilter",
+            },
+        ]
+    }
+
+    profile = {
+        "preferred_roles": [
+            "systemforvalter",
+        ],
+        "preferred_locations": [
+            "Drammen",
+        ],
+    }
+
+    diagnostics = {}
+
+    result = provider.normalize_feed(
+        feed_payload,
+        profile=profile,
+        diagnostics=diagnostics,
+    )
+
+    assert result == [
+        {
+            "source": "arbeidsplassen",
+            "title": "Systemforvalter",
+            "url": "accepted-url",
+            "content": "Relevant stilling",
+            "source_id": "accepted",
+        }
+    ]
+
+    assert diagnostics["role_rejected"] == 1
+    assert diagnostics["role_rejected_titles"] == [
+        "Teknisk rådgiver",
+    ]
+
+
+def test_normalize_feed_diagnostics_count_first_rejection_and_reset():
+    from src.arbeidsplassen_feed import ArbeidsplassenJobProvider
+
+    provider = ArbeidsplassenJobProvider()
+    diagnostics = {}
+    payload = {
+        "items": [
+            {
+                "_feed_entry": {
+                    "status": "ACTIVE",
+                    "title": "Sykepleier",
+                    "municipal": "Bergen",
+                }
+            }
+        ]
+    }
+
+    assert provider.normalize_feed(
+        payload,
+        profile={
+            "preferred_roles": ["systemforvalter"],
+            "preferred_locations": ["Drammen"],
+        },
+        diagnostics=diagnostics,
+    ) == []
+    assert diagnostics["role_rejected"] == 1
+    assert diagnostics["location_rejected"] == 0
+
+    assert provider.normalize_feed({}, diagnostics=diagnostics) == []
+    assert diagnostics == {
+        "items": 0,
+        "active": 0,
+        "inactive": 0,
+        "role_rejected": 0,
+        "role_rejected_titles": [],
+        "location_rejected": 0,
+        "returned": 0,
+    }
+
+
 def test_arbeidsplassen_provider_fetch_feed_accepts_profile():
     import io
     import json
@@ -663,6 +860,106 @@ def test_arbeidsplassen_provider_fetch_feed_accepts_profile():
             "content": "Relevant stillingsannonse",
         }
     ]
+
+
+def test_fetch_feed_collects_diagnostics_across_pages():
+    import io
+    import json
+
+    from src.arbeidsplassen_feed import ArbeidsplassenJobProvider
+
+    def item(identifier, status, title, municipal):
+        return {
+            "title": title,
+            "url": f"/{identifier}",
+            "content_text": "Stilling",
+            "_feed_entry": {
+                "uuid": identifier,
+                "status": status,
+                "title": title,
+                "municipal": municipal,
+            },
+        }
+
+    pages = {
+        "https://example.test/api/v1/feed?last=true": {
+            "items": [
+                item("accepted-1", "ACTIVE", "Systemforvalter", "Drammen"),
+                item("inactive", "INACTIVE", "Systemforvalter", "Drammen"),
+                item("role-rejected", "ACTIVE", "Sykepleier", "Drammen"),
+            ],
+            "next_url": "/page-2",
+        },
+        "https://example.test/page-2": {
+            "items": [
+                item("accepted-2", "ACTIVE", "Systemforvalter", "Drammen"),
+                item("location-rejected", "ACTIVE", "Systemforvalter", "Bergen"),
+                item("role-rejected-2", "ACTIVE", "Teknisk rådgiver", "Drammen"),
+            ],
+        },
+    }
+    observed_urls = []
+
+    def fake_opener(request, timeout=None):
+        observed_urls.append(request.full_url)
+        return io.BytesIO(
+            json.dumps(pages[request.full_url]).encode("utf-8")
+        )
+
+    provider = ArbeidsplassenJobProvider(
+        base_url="https://example.test",
+        opener=fake_opener,
+    )
+    diagnostics = {}
+
+    candidates = provider.fetch_feed(
+        profile={
+            "preferred_roles": ["systemforvalter"],
+            "preferred_locations": ["Drammen"],
+        },
+        diagnostics=diagnostics,
+    )
+
+    assert observed_urls == list(pages)
+    assert [candidate["source_id"] for candidate in candidates] == [
+        "accepted-1",
+        "accepted-2",
+    ]
+    assert provider.inactive_uuids == ["inactive"]
+    assert diagnostics == {
+        "items": 6,
+        "active": 5,
+        "inactive": 1,
+        "role_rejected": 2,
+        "role_rejected_titles": ["Sykepleier", "Teknisk rådgiver"],
+        "location_rejected": 1,
+        "returned": 2,
+    }
+
+
+def test_fetch_feed_resets_diagnostics_when_not_modified():
+    import io
+
+    from src.arbeidsplassen_feed import ArbeidsplassenJobProvider
+
+    def fake_opener(request, timeout=None):
+        response = io.BytesIO()
+        response.status = 304
+        return response
+
+    provider = ArbeidsplassenJobProvider(opener=fake_opener)
+    diagnostics = {"items": 99, "inactive": 99}
+
+    assert provider.fetch_feed(diagnostics=diagnostics) == []
+    assert diagnostics == {
+        "items": 0,
+        "active": 0,
+        "inactive": 0,
+        "role_rejected": 0,
+        "role_rejected_titles": [],
+        "location_rejected": 0,
+        "returned": 0,
+    }
 
 
 def test_arbeidsplassen_provider_maps_active_last_page_to_candidate_with_source_id():
