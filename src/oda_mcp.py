@@ -1,0 +1,501 @@
+import asyncio
+import json
+import os
+import webbrowser
+from contextlib import AsyncExitStack
+from pathlib import Path
+
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import PlainTextResponse
+from mcp import Client
+from mcp.client.auth import AuthorizationCodeResult, OAuthClientProvider
+from mcp.client.streamable_http import (
+    create_mcp_http_client,
+    streamable_http_client,
+)
+from mcp.shared.auth import (
+    OAuthClientInformationFull,
+    OAuthClientMetadata,
+    OAuthToken,
+)
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_ODA_OAUTH_STORAGE_PATH = (
+    PROJECT_ROOT / "data" / "secrets" / "oda-oauth.json"
+)
+
+ODA_OAUTH_CALLBACK_HOST = "127.0.0.1"
+ODA_OAUTH_CALLBACK_PORT = 8766
+ODA_OAUTH_CALLBACK_PATH = "/callback"
+ODA_OAUTH_CALLBACK_URL = (
+    f"http://{ODA_OAUTH_CALLBACK_HOST}:"
+    f"{ODA_OAUTH_CALLBACK_PORT}"
+    f"{ODA_OAUTH_CALLBACK_PATH}"
+)
+
+
+def get_oda_oauth_storage_path() -> Path:
+    configured_path = os.environ.get(
+        "ODA_OAUTH_STORAGE_PATH"
+    )
+
+    if configured_path:
+        return Path(configured_path)
+
+    return DEFAULT_ODA_OAUTH_STORAGE_PATH
+
+
+class OdaOAuthRedirectHandler:
+    def __init__(
+        self,
+        *,
+        browser_open=webbrowser.open,
+    ):
+        self.browser_open = browser_open
+
+    async def __call__(
+        self,
+        authorization_url: str,
+    ) -> None:
+        opened = self.browser_open(
+            authorization_url
+        )
+
+        if not opened:
+            raise RuntimeError(
+                "Could not open OAuth authorization URL "
+                "in the default browser"
+            )
+
+
+class OdaOAuthCallbackHandler:
+    def __init__(self):
+        self._event = asyncio.Event()
+        self._result = None
+        self._error = None
+
+    def receive(
+        self,
+        *,
+        code: str,
+        state: str,
+    ) -> None:
+        self._result = AuthorizationCodeResult(
+            code=code,
+            state=state,
+        )
+        self._event.set()
+
+    def receive_error(
+        self,
+        *,
+        error: str,
+    ) -> None:
+        self._error = RuntimeError("OAuth authorization failed")
+        self._event.set()
+
+    async def __call__(self):
+        await self._event.wait()
+        if self._error is not None:
+            raise self._error
+        return self._result
+
+
+class OdaOAuthCallbackServer:
+    def __init__(
+        self,
+        *,
+        server,
+    ):
+        self.server = server
+        self._serve_task = None
+
+    async def start(self) -> None:
+        if self._serve_task is not None:
+            return
+
+        self._serve_task = asyncio.create_task(
+            self.server.serve()
+        )
+
+        try:
+            while not self.server.started:
+                if self._serve_task.done():
+                    await self._serve_task
+                    raise RuntimeError("Callback server stopped before starting.")
+
+                await asyncio.sleep(0)
+        except BaseException:
+            self._serve_task.cancel()
+            await asyncio.gather(self._serve_task, return_exceptions=True)
+            self._serve_task = None
+            raise
+
+    async def stop(self) -> None:
+        if self._serve_task is None:
+            return
+
+        self.server.should_exit = True
+
+        try:
+            await self._serve_task
+        finally:
+            self._serve_task = None
+
+
+def create_oda_oauth_callback_server(
+    *,
+    callback_handler,
+    server_factory,
+    port: int = ODA_OAUTH_CALLBACK_PORT,
+    callback_path: str = ODA_OAUTH_CALLBACK_PATH,
+):
+    return server_factory(
+        host=ODA_OAUTH_CALLBACK_HOST,
+        port=port,
+        callback_path=callback_path,
+        callback_handler=callback_handler,
+    )
+
+
+def handle_oda_oauth_callback(
+    *,
+    query: dict,
+    callback_handler,
+) -> dict:
+    if "error" in query:
+        callback_handler.receive_error(error=query["error"])
+        return {
+            "status": 400,
+            "message": "Authorization failed.",
+        }
+
+    code = query.get("code")
+    state = query.get("state")
+
+    if not code:
+        return {
+            "status": 400,
+            "message": "Authorization code is missing.",
+        }
+
+    if not state:
+        return {
+            "status": 400,
+            "message": "Authorization state is missing.",
+        }
+
+    callback_handler.receive(
+        code=code,
+        state=state,
+    )
+
+    return {
+        "status": 200,
+        "message": (
+            "Authorization completed. "
+            "You can close this window."
+        ),
+    }
+
+
+def create_oda_oauth_callback_app(
+    *,
+    callback_handler,
+) -> FastAPI:
+    app = FastAPI()
+
+    @app.get(ODA_OAUTH_CALLBACK_PATH)
+    async def oauth_callback(
+        request: Request,
+    ):
+        result = handle_oda_oauth_callback(
+            query=dict(request.query_params),
+            callback_handler=callback_handler,
+        )
+
+        return PlainTextResponse(
+            result["message"],
+            status_code=result["status"],
+        )
+
+    return app
+
+
+def create_oda_oauth_uvicorn_server(
+    *,
+    callback_handler,
+    config_factory=uvicorn.Config,
+    server_factory=uvicorn.Server,
+):
+    app = create_oda_oauth_callback_app(
+        callback_handler=callback_handler,
+    )
+
+    config = config_factory(
+        app,
+        host=ODA_OAUTH_CALLBACK_HOST,
+        port=ODA_OAUTH_CALLBACK_PORT,
+        access_log=False,
+    )
+
+    return server_factory(
+        config
+    )
+
+
+class FileTokenStorage:
+    def __init__(
+        self,
+        *,
+        path: Path,
+    ):
+        self.path = Path(path)
+
+    def _read_data(self) -> dict:
+        if not self.path.exists():
+            return {}
+
+        with self.path.open(
+            "r",
+            encoding="utf-8",
+        ) as file:
+            return json.load(file)
+
+    def _write_data(self, data: dict) -> None:
+        self.path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        with self.path.open(
+            "w",
+            encoding="utf-8",
+        ) as file:
+            json.dump(
+                data,
+                file,
+                ensure_ascii=False,
+                indent=2,
+            )
+
+    async def get_tokens(self):
+        data = self._read_data()
+        tokens = data.get("tokens")
+
+        if tokens is None:
+            return None
+
+        return OAuthToken.model_validate(
+            tokens
+        )
+
+    async def set_tokens(self, tokens):
+        data = self._read_data()
+
+        data["tokens"] = tokens.model_dump(
+            mode="json",
+            exclude_none=True,
+        )
+
+        self._write_data(data)
+
+    async def get_client_info(self):
+        data = self._read_data()
+        client_info = data.get("client_info")
+
+        if client_info is None:
+            return None
+
+        return OAuthClientInformationFull.model_validate(
+            client_info
+        )
+
+    async def set_client_info(
+        self,
+        client_info,
+    ):
+        data = self._read_data()
+
+        data["client_info"] = client_info.model_dump(
+            mode="json",
+            exclude_none=True,
+        )
+
+        self._write_data(data)
+
+
+class OdaMcpClient:
+    def __init__(
+        self,
+        *,
+        client,
+        http_client=None,
+    ):
+        self.client = client
+        self._http_client = http_client
+
+    async def __aenter__(self):
+        async with AsyncExitStack() as stack:
+            if self._http_client is not None:
+                await stack.enter_async_context(self._http_client)
+            await stack.enter_async_context(self.client)
+            self._exit_stack = stack.pop_all()
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type,
+        exc_value,
+        traceback,
+    ):
+        return await self._exit_stack.__aexit__(
+            exc_type,
+            exc_value,
+            traceback,
+        )
+
+    async def list_tools(self) -> list[str]:
+        result = await self.client.list_tools()
+
+        return [
+            tool.name
+            for tool in result.tools
+        ]
+
+    async def call_tool(
+        self,
+        name: str,
+        arguments: dict,
+    ) -> dict:
+        result = await self.client.call_tool(
+            name,
+            arguments,
+        )
+
+        return result.structured_content
+
+
+def create_oda_mcp_client(
+    *,
+    server_url: str = "https://oda.com/mcp",
+    client_factory=None,
+) -> OdaMcpClient:
+    if client_factory is None:
+        client_factory = Client
+
+    client = client_factory(
+        server_url
+    )
+
+    return OdaMcpClient(
+        client=client,
+    )
+
+
+def create_oda_oauth_provider(
+    *,
+    storage,
+    callback_url: str,
+    redirect_handler,
+    callback_handler,
+    server_url: str = "https://oda.com/mcp",
+    provider_factory=OAuthClientProvider,
+):
+    client_metadata = OAuthClientMetadata(
+        redirect_uris=[
+            callback_url,
+        ],
+        scope="mcp",
+    )
+
+    return provider_factory(
+        server_url,
+        client_metadata,
+        storage,
+        redirect_handler=redirect_handler,
+        callback_handler=callback_handler,
+    )
+
+
+def create_oda_authenticated_client(
+    *,
+    oauth_provider,
+    server_url: str = "https://oda.com/mcp",
+    http_client_factory=create_mcp_http_client,
+    transport_factory=streamable_http_client,
+    mcp_client_factory=Client,
+) -> OdaMcpClient:
+    http_client = http_client_factory(
+        auth=oauth_provider,
+    )
+
+    transport = transport_factory(
+        server_url,
+        http_client=http_client,
+    )
+
+    client = mcp_client_factory(
+        transport,
+    )
+
+    return OdaMcpClient(
+        client=client,
+        http_client=http_client,
+    )
+
+
+async def list_oda_tools_with_oauth(
+    *,
+    callback_server,
+    oauth_client,
+) -> list[str]:
+    await callback_server.start()
+
+    try:
+        async with oauth_client as connected_client:
+            return await connected_client.list_tools()
+    finally:
+        await callback_server.stop()
+
+
+def create_oda_read_only_oauth_flow(
+    *,
+    storage_path=None,
+):
+    if storage_path is None:
+        storage_path = get_oda_oauth_storage_path()
+
+    storage = FileTokenStorage(path=storage_path)
+    callback_handler = OdaOAuthCallbackHandler()
+    redirect_handler = OdaOAuthRedirectHandler()
+    oauth_provider = create_oda_oauth_provider(
+        storage=storage,
+        callback_url=ODA_OAUTH_CALLBACK_URL,
+        redirect_handler=redirect_handler,
+        callback_handler=callback_handler,
+    )
+    oauth_client = create_oda_authenticated_client(
+        oauth_provider=oauth_provider,
+    )
+    uvicorn_server = create_oda_oauth_uvicorn_server(
+        callback_handler=callback_handler,
+    )
+    callback_server = OdaOAuthCallbackServer(
+        server=uvicorn_server,
+    )
+
+    return {
+        "callback_server": callback_server,
+        "oauth_client": oauth_client,
+    }
+
+
+async def list_oda_tools() -> list[str]:
+    flow = create_oda_read_only_oauth_flow()
+    return await list_oda_tools_with_oauth(
+        callback_server=flow["callback_server"],
+        oauth_client=flow["oauth_client"],
+    )
