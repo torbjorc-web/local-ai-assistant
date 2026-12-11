@@ -4,12 +4,14 @@ from src.tools.job_agent_tool import (
     JOB_ADD_CANDIDATE_TOOL_NAME,
     JOB_EVALUATE_TOOL_NAME,
     JOB_FIND_ADVERTISEMENT_TOOL_NAME,
+    JOB_FIND_EXISTING_TOOL_NAME,
     JOB_GET_ACTION_QUEUE_TOOL_NAME,
     JOB_MARK_AS_APPLIED_TOOL_NAME,
     JOB_VERIFY_ADVERTISEMENT_TOOL_NAME,
     create_job_add_candidate_tool,
     create_job_evaluate_tool,
     create_job_find_advertisement_tool,
+    create_job_find_existing_tool,
     create_job_get_action_queue_tool,
     create_job_mark_as_applied_tool,
     create_job_verify_advertisement_tool,
@@ -106,6 +108,12 @@ def create_job_agent_tool_registry(
     )
 
     registry.register(
+        create_job_find_existing_tool(
+            db_path=db_path,
+        )
+    )
+
+    registry.register(
         create_job_mark_as_applied_tool(
             db_path=db_path,
         )
@@ -149,6 +157,7 @@ __all__ = [
     "JOB_ADD_CANDIDATE_TOOL_NAME",
     "JOB_EVALUATE_TOOL_NAME",
     "JOB_FIND_ADVERTISEMENT_TOOL_NAME",
+    "JOB_FIND_EXISTING_TOOL_NAME",
     "JOB_GET_ACTION_QUEUE_TOOL_NAME",
     "JOB_MARK_AS_APPLIED_TOOL_NAME",
     "JOB_VERIFY_ADVERTISEMENT_TOOL_NAME",
@@ -171,6 +180,7 @@ __all__ = [
     "create_job_add_candidate_tool",
     "create_job_evaluate_tool",
     "create_job_find_advertisement_tool",
+    "create_job_find_existing_tool",
     "create_job_get_action_queue_tool",
     "create_job_mark_as_applied_tool",
     "create_job_verify_advertisement_tool",

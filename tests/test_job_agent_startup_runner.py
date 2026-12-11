@@ -764,7 +764,9 @@ def test_cli_prints_daily_recommendation_summary(
     assert output == (
         "VURDER\n"
         "Systemforvalter\n"
-        "Jobbscore 78 gir anbefalingen VURDER."
+        "Jobbscore 78 gir anbefalingen VURDER.\n"
+        "ANNONSE:\n"
+        "https://example.com/jobs/systemforvalter"
     )
 
 
@@ -830,7 +832,9 @@ def test_cli_persists_daily_recommendation_summary(
     ) == (
         "VURDER\n"
         "Systemforvalter\n"
-        "Jobbscore 78 gir anbefalingen VURDER."
+        "Jobbscore 78 gir anbefalingen VURDER.\n"
+        "ANNONSE:\n"
+        "https://example.com/jobs/systemforvalter"
     )
 
 
@@ -899,7 +903,9 @@ def test_cli_persists_daily_summary_to_default_path(
     ) == (
         "VURDER\n"
         "Systemforvalter\n"
-        "Jobbscore 78 gir anbefalingen VURDER."
+        "Jobbscore 78 gir anbefalingen VURDER.\n"
+        "ANNONSE:\n"
+        "https://example.com/jobs/systemforvalter"
     )
 
 
@@ -960,3 +966,277 @@ def test_cli_dry_run_does_not_overwrite_daily_summary(
     assert output_path.read_text(
         encoding="utf-8",
     ) == existing_summary
+
+
+def test_cli_delivers_daily_recommendation_summary(
+    monkeypatch,
+    tmp_path,
+):
+    import src.job_agent_startup_runner as module
+
+    result = {
+        "action_queue": [],
+        "new_candidates": [],
+        "evaluated_candidates": [],
+        "recommendations": [
+            {
+                "source": "new_candidate",
+                "action": "VURDER",
+                "reason": "Jobbscore 78 gir anbefalingen VURDER.",
+                "candidate": {
+                    "title": "Systemforvalter",
+                    "url": "https://example.com/jobs/systemforvalter",
+                },
+                "evaluation": {
+                    "verified": True,
+                    "job_score": 78,
+                    "recommendation": "VURDER",
+                },
+            }
+        ],
+        "duplicate_count": 0,
+        "created_count": 0,
+    }
+
+    async def fake_main(
+        *,
+        dry_run=False,
+    ):
+        assert dry_run is False
+        return result
+
+    delivered = []
+
+    def fake_delivery(report):
+        delivered.append(report)
+
+    monkeypatch.setattr(
+        module,
+        "main",
+        fake_main,
+    )
+
+    module.run_cli(
+        [],
+        output_path=tmp_path / "daily-job-recommendations.txt",
+        delivery_func=fake_delivery,
+    )
+
+    assert delivered == [
+        (
+            "VURDER\n"
+            "Systemforvalter\n"
+            "Jobbscore 78 gir anbefalingen VURDER.\n"
+            "ANNONSE:\n"
+            "https://example.com/jobs/systemforvalter"
+        )
+    ]
+
+
+def test_cli_saves_summary_before_delivery_failure(monkeypatch, tmp_path):
+    import src.job_agent_startup_runner as module
+
+    async def fake_main(*, dry_run=False):
+        return {"recommendations": []}
+
+    output_path = tmp_path / "summary.txt"
+
+    def fail_delivery(report):
+        assert output_path.read_text(encoding="utf-8") == report
+        raise RuntimeError("delivery failed")
+
+    monkeypatch.setattr(module, "main", fake_main)
+
+    with pytest.raises(RuntimeError, match="delivery failed"):
+        module.run_cli(
+            [],
+            output_path=output_path,
+            delivery_func=fail_delivery,
+        )
+
+    assert output_path.exists()
+
+
+def test_cli_dry_run_does_not_deliver_summary(monkeypatch, tmp_path):
+    import src.job_agent_startup_runner as module
+
+    async def fake_main(*, dry_run=False):
+        assert dry_run is True
+        return {
+            "action_queue": [],
+            "new_candidates": [],
+            "evaluated_candidates": [],
+            "recommendations": [],
+            "duplicate_count": 0,
+            "created_count": 0,
+        }
+
+    delivered = []
+    output_path = tmp_path / "summary.txt"
+    monkeypatch.setattr(module, "main", fake_main)
+
+    module.run_cli(
+        ["--dry-run"],
+        output_path=output_path,
+        delivery_func=delivered.append,
+    )
+
+    assert delivered == []
+    assert not output_path.exists()
+
+
+def test_cli_preserves_daily_summary_when_delivery_fails(
+    monkeypatch,
+    tmp_path,
+):
+    import src.job_agent_startup_runner as module
+
+    output_path = tmp_path / "daily-job-recommendations.txt"
+
+    result = {
+        "action_queue": [],
+        "new_candidates": [],
+        "evaluated_candidates": [],
+        "recommendations": [],
+        "duplicate_count": 0,
+        "created_count": 0,
+    }
+
+    async def fake_main(*, dry_run=False):
+        assert dry_run is False
+        return result
+
+    def failing_delivery(report):
+        raise RuntimeError("Report delivery failed")
+
+    monkeypatch.setattr(
+        module,
+        "main",
+        fake_main,
+    )
+
+    import pytest
+
+    with pytest.raises(
+        RuntimeError,
+        match="Report delivery failed",
+    ):
+        module.run_cli(
+            [],
+            output_path=output_path,
+            delivery_func=failing_delivery,
+        )
+
+    assert output_path.read_text(
+        encoding="utf-8",
+    ) == "Ingen jobber å prioritere i dag."
+
+
+def test_cli_uses_email_delivery_when_enabled(
+    monkeypatch,
+    tmp_path,
+):
+    import src.job_agent_startup_runner as module
+
+    result = {
+        "action_queue": [],
+        "new_candidates": [],
+        "evaluated_candidates": [],
+        "recommendations": [],
+        "duplicate_count": 0,
+        "created_count": 0,
+    }
+
+    async def fake_main(*, dry_run=False):
+        assert dry_run is False
+        return result
+
+    delivered = []
+
+    def fake_delivery(report):
+        delivered.append(report)
+
+    def fake_create_email_delivery():
+        return fake_delivery
+
+    monkeypatch.setattr(
+        module,
+        "main",
+        fake_main,
+    )
+
+    monkeypatch.setenv(
+        "JOB_REPORT_EMAIL_ENABLED",
+        "true",
+    )
+
+    monkeypatch.setattr(
+        module,
+        "create_job_report_email_delivery",
+        fake_create_email_delivery,
+        raising=False,
+    )
+
+    module.run_cli(
+        [],
+        output_path=tmp_path / "summary.txt",
+    )
+
+    assert delivered == [
+        "Ingen jobber å prioritere i dag."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("enabled", "dry_run", "inject_delivery", "expected_factory"),
+    [
+        (None, False, False, False),
+        ("false", False, False, False),
+        (" TrUe ", False, False, True),
+        ("true", True, False, False),
+        ("true", False, True, False),
+    ],
+)
+def test_cli_email_delivery_activation(
+    monkeypatch, tmp_path, enabled, dry_run, inject_delivery, expected_factory,
+):
+    import src.job_agent_startup_runner as module
+
+    async def fake_main(*, dry_run=False):
+        return {
+            "action_queue": [],
+            "new_candidates": [],
+            "evaluated_candidates": [],
+            "recommendations": [],
+            "duplicate_count": 0,
+            "created_count": 0,
+        }
+
+    factory_calls = []
+    delivered = []
+
+    def fake_create_email_delivery():
+        factory_calls.append(True)
+        return delivered.append
+
+    monkeypatch.setattr(module, "main", fake_main)
+    monkeypatch.setattr(
+        module, "create_job_report_email_delivery", fake_create_email_delivery,
+    )
+    if enabled is None:
+        monkeypatch.delenv("JOB_REPORT_EMAIL_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("JOB_REPORT_EMAIL_ENABLED", enabled)
+
+    module.run_cli(
+        ["--dry-run"] if dry_run else [],
+        output_path=tmp_path / "summary.txt",
+        delivery_func=delivered.append if inject_delivery else None,
+    )
+
+    assert bool(factory_calls) is expected_factory
+    assert delivered == (
+        ["Ingen jobber å prioritere i dag."]
+        if expected_factory or inject_delivery
+        else []
+    )
