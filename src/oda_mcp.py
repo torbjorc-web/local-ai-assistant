@@ -1,9 +1,12 @@
 import asyncio
 import json
+import math
 import os
+import time
 import webbrowser
 from contextlib import AsyncExitStack
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -34,6 +37,7 @@ ODA_OAUTH_CALLBACK_URL = (
     f"{ODA_OAUTH_CALLBACK_PORT}"
     f"{ODA_OAUTH_CALLBACK_PATH}"
 )
+ODA_MCP_SERVER_URL = "https://oda.com/mcp"
 
 ODA_TOOL_READ_ONLY = "read_only"
 ODA_TOOL_WRITE_REQUIRES_APPROVAL = "write_requires_approval"
@@ -364,8 +368,26 @@ class FileTokenStorage:
             mode="json",
             exclude_none=True,
         )
+        data["token_expires_at"] = (
+            time.time() + tokens.expires_in
+            if tokens.expires_in is not None
+            else None
+        )
 
         self._write_data(data)
+
+    async def get_token_expiry(self):
+        expiry = self._read_data().get("token_expires_at")
+        if expiry is None:
+            return None
+        if (
+            isinstance(expiry, bool)
+            or not isinstance(expiry, (int, float))
+            or not math.isfinite(expiry)
+            or expiry <= 0
+        ):
+            raise ValueError("Invalid stored OAuth token expiry")
+        return expiry
 
     async def get_client_info(self):
         data = self._read_data()
@@ -472,14 +494,44 @@ def create_oda_mcp_client(
     )
 
 
+@runtime_checkable
+class _TokenExpiryStorage(Protocol):
+    async def get_token_expiry(self) -> float | None: ...
+
+
+class OdaOAuthClientProvider(OAuthClientProvider):
+    async def _initialize(self) -> None:
+        self.context.current_tokens = await self.context.storage.get_tokens()
+        self.context.client_info = await self.context.storage.get_client_info()
+        if self.context.current_tokens is not None:
+            storage = self.context.storage
+            expiry = (
+                await storage.get_token_expiry()
+                if isinstance(storage, _TokenExpiryStorage)
+                else None
+            )
+            # Unknown expiry must not make an old access token appear valid.
+            self.context.token_expiry_time = expiry if expiry is not None else 1.0
+        else:
+            self.context.token_expiry_time = None
+        self._initialized = True
+
+    async def _refresh_token(self):
+        request = await super()._refresh_token()
+        if self.context.server_url == ODA_MCP_SERVER_URL and self.context.oauth_metadata is None:
+            # Oda's published token endpoint differs from the SDK's /token fallback.
+            request.url = request.url.copy_with(path="/o/token/")
+        return request
+
+
 def create_oda_oauth_provider(
     *,
     storage,
     callback_url: str,
     redirect_handler,
     callback_handler,
-    server_url: str = "https://oda.com/mcp",
-    provider_factory=OAuthClientProvider,
+    server_url: str = ODA_MCP_SERVER_URL,
+    provider_factory=OdaOAuthClientProvider,
 ):
     client_metadata = OAuthClientMetadata(
         redirect_uris=[

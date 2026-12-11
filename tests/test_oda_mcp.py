@@ -714,10 +714,183 @@ def test_create_oda_oauth_provider_uses_callback_url(
     )
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("expires_in", "elapsed", "expected_valid"),
+    [(3600, 120, True), (3600, 3700, False), (None, 120, False)],
+)
+async def test_oda_oauth_provider_restores_persisted_expiry(
+    monkeypatch, tmp_path, expires_in, elapsed, expected_valid
+):
+    import time
+    from types import SimpleNamespace
+
+    from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+    import src.oda_mcp as module
+
+    now = time.time()
+    monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: now - elapsed))
+    storage = module.FileTokenStorage(path=tmp_path / "oda-oauth.json")
+    tokens = OAuthToken(
+        access_token="test-access",
+        refresh_token="test-refresh",
+        token_type="Bearer",
+        expires_in=expires_in,
+    )
+    client_info = OAuthClientInformationFull(client_id="test-client")
+    await storage.set_tokens(tokens)
+    await storage.set_client_info(client_info)
+
+    provider = module.create_oda_oauth_provider(
+        storage=module.FileTokenStorage(path=storage.path),
+        callback_url="http://127.0.0.1:8766/callback",
+        redirect_handler=None,
+        callback_handler=None,
+    )
+    await provider._initialize()
+
+    assert provider.context.current_tokens == tokens
+    assert provider.context.client_info == client_info
+    assert provider._initialized is True
+    assert provider.context.is_token_valid() is expected_valid
+    if expires_in is not None:
+        assert provider.context.token_expiry_time == now - elapsed + expires_in
+
+
+@pytest.mark.anyio
+async def test_oda_oauth_provider_refreshes_legacy_token_before_resource_request(tmp_path):
+    import json
+    from urllib.parse import parse_qs
+
+    import httpx2
+    from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+    from src.oda_mcp import FileTokenStorage, create_oda_oauth_provider
+
+    path = tmp_path / "oda-oauth.json"
+    tokens = OAuthToken(
+        access_token="old-test-access",
+        refresh_token="test-refresh",
+        token_type="Bearer",
+        expires_in=3600,
+    )
+    client_info = OAuthClientInformationFull(client_id="test-client")
+    path.write_text(
+        json.dumps({
+            "tokens": tokens.model_dump(mode="json", exclude_none=True),
+            "client_info": client_info.model_dump(mode="json", exclude_none=True),
+        }),
+        encoding="utf-8",
+    )
+    storage = FileTokenStorage(path=path)
+    provider = create_oda_oauth_provider(
+        storage=storage,
+        callback_url="http://127.0.0.1:8766/callback",
+        redirect_handler=None,
+        callback_handler=None,
+    )
+
+    flow = provider.async_auth_flow(httpx2.Request("GET", "https://oda.com/mcp"))
+    try:
+        refresh_request = await anext(flow)
+        assert refresh_request.method == "POST"
+        assert str(refresh_request.url) == "https://oda.com/o/token/"
+        assert parse_qs(refresh_request.content.decode())["grant_type"] == ["refresh_token"]
+        response = httpx2.Response(
+            200,
+            json={"access_token": "new-test-access", "token_type": "Bearer", "expires_in": 600},
+            request=refresh_request,
+        )
+        request = await flow.asend(response)
+        assert request.headers["Authorization"] == "Bearer new-test-access"
+        assert (await storage.get_tokens()).refresh_token == "test-refresh"
+        assert await storage.get_token_expiry() is not None
+    finally:
+        await flow.aclose()
+
+
+@pytest.mark.anyio
+async def test_oda_oauth_provider_uses_discovered_refresh_endpoint(tmp_path):
+    from mcp.shared.auth import OAuthClientInformationFull, OAuthMetadata, OAuthToken
+    from src.oda_mcp import FileTokenStorage, create_oda_oauth_provider
+
+    provider = create_oda_oauth_provider(
+        storage=FileTokenStorage(path=tmp_path / "oda-oauth.json"),
+        callback_url="http://127.0.0.1:8766/callback",
+        redirect_handler=None,
+        callback_handler=None,
+    )
+    provider.context.current_tokens = OAuthToken(
+        access_token="test-access", refresh_token="test-refresh", token_type="Bearer"
+    )
+    provider.context.client_info = OAuthClientInformationFull(client_id="test-client")
+    provider.context.oauth_metadata = OAuthMetadata(
+        issuer="https://oda.com/o",
+        authorization_endpoint="https://oda.com/o/authorize/",
+        token_endpoint="https://oda.com/o/other-token/",
+    )
+
+    request = await provider._refresh_token()
+
+    assert str(request.url) == "https://oda.com/o/other-token/"
+
+
+@pytest.mark.anyio
+async def test_oda_oauth_provider_rejects_invalid_persisted_expiry(tmp_path):
+    import json
+    from src.oda_mcp import FileTokenStorage, create_oda_oauth_provider
+
+    path = tmp_path / "oda-oauth.json"
+    path.write_text(
+        json.dumps({
+            "tokens": {"access_token": "test", "token_type": "Bearer"},
+            "token_expires_at": "invalid",
+        }),
+        encoding="utf-8",
+    )
+    provider = create_oda_oauth_provider(
+        storage=FileTokenStorage(path=path),
+        callback_url="http://127.0.0.1:8766/callback",
+        redirect_handler=None,
+        callback_handler=None,
+    )
+
+    with pytest.raises(ValueError, match="Invalid stored OAuth token expiry"):
+        await provider._initialize()
+    assert not provider._initialized
+
+
+@pytest.mark.anyio
+async def test_oda_oauth_provider_treats_standard_storage_expiry_as_unknown():
+    from mcp.shared.auth import OAuthToken
+    from src.oda_mcp import create_oda_oauth_provider
+
+    class StandardStorage:
+        async def get_tokens(self):
+            return OAuthToken(access_token="test", token_type="Bearer")
+
+        async def get_client_info(self):
+            return None
+
+    provider = create_oda_oauth_provider(
+        storage=StandardStorage(),
+        callback_url="http://127.0.0.1:8766/callback",
+        redirect_handler=None,
+        callback_handler=None,
+    )
+    await provider._initialize()
+
+    assert provider._initialized
+    assert not provider.context.is_token_valid()
+
+
 def test_create_oda_oauth_provider_uses_sdk_by_default(tmp_path):
     from mcp.client.auth import OAuthClientProvider
 
-    from src.oda_mcp import FileTokenStorage, create_oda_oauth_provider
+    from src.oda_mcp import (
+        FileTokenStorage,
+        OdaOAuthClientProvider,
+        create_oda_oauth_provider,
+    )
 
     async def redirect_handler(url):
         pass
@@ -733,6 +906,7 @@ def test_create_oda_oauth_provider_uses_sdk_by_default(tmp_path):
     )
 
     assert isinstance(provider, OAuthClientProvider)
+    assert isinstance(provider, OdaOAuthClientProvider)
 
 
 @pytest.mark.anyio
