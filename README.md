@@ -212,6 +212,12 @@ The Compose file persists Ollama models in a named volume and application data
 under `./data`. The assistant image installs Tesseract with Norwegian and
 English language data.
 
+Oda OAuth tokens and their absolute expiry are stored in
+`data/secrets/oda-oauth.json`. Tokens saved before expiry tracking, or without
+an expiry, are treated as expired after restart and require refresh or a new
+authorization. Until OAuth metadata is discovered, refresh uses Oda's
+published `/o/token/` endpoint.
+
 Useful commands:
 
 ```powershell
