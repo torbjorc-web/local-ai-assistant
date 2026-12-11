@@ -43,6 +43,7 @@ services:
       JOB_REPORT_SMTP_HOST: ${JOB_REPORT_SMTP_HOST:-}
       JOB_REPORT_SMTP_PORT: ${JOB_REPORT_SMTP_PORT:-}
       JOB_REPORT_SMTP_PASSWORD: ${JOB_REPORT_SMTP_PASSWORD:-}
+      ODA_OAUTH_STORAGE_PATH: ${ODA_OAUTH_STORAGE_PATH:-/app/data/secrets/oda-oauth.json}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-embeddinggemma}
       SEARXNG_URL: http://searxng:8080
       TESSERACT_COMMAND: /usr/bin/tesseract
@@ -54,6 +55,7 @@ services:
       - "8000:8000"
     volumes:
       - ./data:/app/data
+      - ./data/secrets:/app/data/secrets
       - ../timeplan:/projects/timeplan:ro
       - ../lokal-booking-drammen:/projects/lokal-booking-drammen:ro
       - C:/Users/torbj/jobs.db:/job-agent/jobs.db
