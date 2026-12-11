@@ -249,6 +249,48 @@ def get_job_database_path():
     return Path(db_path)
 
 
+def find_jobs_by_text(
+    db_path,
+    query: str,
+) -> list[dict]:
+    import sqlite3
+
+    query = query.strip()
+
+    if not query:
+        return []
+
+    pattern = f"%{query}%"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.row_factory = sqlite3.Row
+
+        rows = connection.execute(
+            """
+            SELECT
+                JobID,
+                Position,
+                CompanyName,
+                Applied,
+                Status,
+                DateApplied
+            FROM jobs
+            WHERE Position LIKE ? COLLATE NOCASE
+               OR CompanyName LIKE ? COLLATE NOCASE
+            ORDER BY JobID DESC
+            """,
+            (
+                pattern,
+                pattern,
+            ),
+        ).fetchall()
+
+    return [
+        dict(row)
+        for row in rows
+    ]
+
+
 def mark_job_as_applied(
     db_path,
     job_id: int,
@@ -933,6 +975,62 @@ def structure_job_page(
     return job_ad
 
 
+async def verify_action_queue_job(
+    job: dict,
+    page_reader,
+) -> dict:
+    job_url = job.get("JobURL")
+
+    if not job_url:
+        return {
+            "verified": False,
+            "active": False,
+        }
+
+    candidate = {
+        "title": job.get("Position"),
+        "url": job_url,
+    }
+
+    page = await read_job_page(
+        candidate,
+        page_reader=page_reader,
+    )
+
+    snapshot = str(page.get("snapshot") or "").lower()
+
+    inactive_markers = (
+        '"adstatus","inactive"',
+        r'\"adstatus\",\"inactive\"',
+        '"adstatus": "inactive"',
+        '"adstatus":"inactive"',
+        "annonsen er ikke lenger aktiv",
+        "stillingen kan være besatt eller utløpt",
+    )
+
+    if any(
+        marker in snapshot
+        for marker in inactive_markers
+    ):
+        return {
+            "verified": False,
+            "active": False,
+        }
+
+    try:
+        structure_job_page(page)
+    except ValueError:
+        return {
+            "verified": False,
+            "active": False,
+        }
+
+    return {
+        "verified": True,
+        "active": True,
+    }
+
+
 async def evaluate_job_candidate(
     candidate: dict,
     page_reader,
@@ -1125,31 +1223,51 @@ def format_daily_job_recommendations(
         if recommendation["source"] == "action_queue":
             job = recommendation["job"]
 
-            formatted.append(
-                "\n".join(
+            lines = [
+                recommendation["action"],
+                (
+                    f'{job["Position"]} – '
+                    f'{job["CompanyName"]}'
+                ),
+                recommendation["urgency"],
+                recommendation["reason"],
+            ]
+
+            job_url = job.get("JobURL") or job.get("url")
+
+            if job_url:
+                lines.extend(
                     [
-                        recommendation["action"],
-                        (
-                            f'{job["Position"]} – '
-                            f'{job["CompanyName"]}'
-                        ),
-                        recommendation["urgency"],
-                        recommendation["reason"],
+                        "ANNONSE:",
+                        job_url,
                     ]
                 )
+
+            formatted.append(
+                "\n".join(lines)
             )
             continue
 
         candidate = recommendation["candidate"]
 
-        formatted.append(
-            "\n".join(
+        lines = [
+            recommendation["action"],
+            candidate["title"],
+            recommendation["reason"],
+        ]
+
+        candidate_url = candidate.get("url")
+
+        if candidate_url:
+            lines.extend(
                 [
-                    recommendation["action"],
-                    candidate["title"],
-                    recommendation["reason"],
+                    "ANNONSE:",
+                    candidate_url,
                 ]
             )
+
+        formatted.append(
+            "\n".join(lines)
         )
 
     return "\n\n".join(formatted)
@@ -1170,6 +1288,7 @@ async def run_daily_job_workflow(
         evaluate_arbeidsplassen_candidate
     ),
     persist_candidate_func=add_job_candidate,
+    verify_action_queue_job_func=verify_action_queue_job,
 ) -> dict:
     from datetime import date
 
@@ -1265,6 +1384,18 @@ async def run_daily_job_workflow(
     recommendations = []
 
     for job in action_queue:
+        if verify_action_queue_job_func is not None:
+            verification = await verify_action_queue_job_func(
+                job,
+                page_reader,
+            )
+
+            if (
+                verification.get("verified") is not True
+                or verification.get("active") is False
+            ):
+                continue
+
         deadline = job.get("Deadline")
 
         reason = (

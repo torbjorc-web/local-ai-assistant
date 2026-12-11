@@ -740,6 +740,48 @@ def test_job_agent_instruction_prefers_primary_job_sources():
     assert "third-party" in instruction
 
 
+def test_job_agent_instruction_resolves_applied_job_before_write():
+    from src.chatbot import PROJECT_AGENT_INSTRUCTIONS
+
+    instruction = PROJECT_AGENT_INSTRUCTIONS["job-agent"]
+
+    assert "job_find_existing" in instruction
+    assert "job_mark_as_applied" in instruction
+    assert "flere treff" in instruction.lower()
+    assert "write approval" in instruction.lower()
+
+
+def test_job_agent_applied_job_dialog_requires_lookup_before_write():
+    from src.chatbot import PROJECT_AGENT_INSTRUCTIONS
+
+    instruction = PROJECT_AGENT_INSTRUCTIONS["job-agent"]
+
+    assert "job_find_existing" in instruction
+    assert "job_mark_as_applied" in instruction
+
+    lookup_index = instruction.index(
+        "job_find_existing"
+    )
+    write_index = instruction.index(
+        "job_mark_as_applied"
+    )
+
+    assert lookup_index < write_index
+    assert "ikke gjett JobID" in instruction
+    assert "flere treff" in instruction.lower()
+    assert "write approval" in instruction.lower()
+
+
+def test_job_agent_instruction_handles_user_saying_job_was_applied():
+    from src.chatbot import PROJECT_AGENT_INSTRUCTIONS
+
+    instruction = PROJECT_AGENT_INSTRUCTIONS["job-agent"]
+
+    assert "jeg har søkt" in instruction.lower()
+    assert "job_find_existing" in instruction
+    assert "job_mark_as_applied" in instruction
+
+
 def test_job_agent_instruction_allows_only_approved_database_writes():
     from src.chatbot import PROJECT_AGENT_INSTRUCTIONS
 

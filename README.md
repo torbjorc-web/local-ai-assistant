@@ -283,6 +283,14 @@ Tesseract OCR can be used as a fallback. Uploaded files are limited to 25 MB.
 | `delete-document <id>` | Remove a document from the RAG index |
 | `exit` | Exit the assistant |
 
+## JobAgent email reports
+
+Set `JOB_REPORT_EMAIL_ENABLED=true` in the runner's environment to email the
+daily report. Also configure `JOB_REPORT_EMAIL_TO`, `JOB_REPORT_EMAIL_FROM`,
+`JOB_REPORT_SMTP_HOST`, `JOB_REPORT_SMTP_PORT`, and
+`JOB_REPORT_SMTP_PASSWORD`. Keep the password out of source control. Email
+delivery is disabled by default and is not initialized during `--dry-run`.
+
 ## Project structure
 
 ```text

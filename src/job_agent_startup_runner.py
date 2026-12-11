@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import json
+import os
 from datetime import date
 from pathlib import Path
 
@@ -8,6 +9,9 @@ from src.job_agent import (
     create_job_agent_runtime,
     format_daily_job_recommendations,
     run_daily_job_workflow,
+)
+from src.job_report_delivery import (
+    create_job_report_email_delivery,
 )
 
 DEFAULT_DAILY_SUMMARY_PATH = (
@@ -98,6 +102,7 @@ async def main(
 def run_cli(
     argv=None,
     output_path=None,
+    delivery_func=None,
 ):
     parser = argparse.ArgumentParser()
 
@@ -113,6 +118,18 @@ def run_cli(
     )
 
     args = parser.parse_args(argv)
+
+    if (
+        delivery_func is None
+        and not args.dry_run
+        and os.getenv(
+            "JOB_REPORT_EMAIL_ENABLED",
+            "",
+        ).strip().lower() == "true"
+    ):
+        delivery_func = (
+            create_job_report_email_delivery()
+        )
 
     result = asyncio.run(
         main(
@@ -179,6 +196,11 @@ def run_cli(
             formatted_recommendations,
             encoding="utf-8",
         )
+
+        if delivery_func is not None:
+            delivery_func(
+                formatted_recommendations
+            )
 
     return result
 

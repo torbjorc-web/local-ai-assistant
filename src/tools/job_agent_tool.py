@@ -2,6 +2,7 @@
 
 from src.job_agent import (
     add_job_candidate,
+    find_jobs_by_text,
     get_job_action_queue,
     mark_job_as_applied,
 )
@@ -15,6 +16,7 @@ JOB_MARK_AS_APPLIED_TOOL_NAME = "job_mark_as_applied"
 JOB_ADD_CANDIDATE_TOOL_NAME = "job_add_candidate"
 JOB_GET_ACTION_QUEUE_TOOL_NAME = "job_get_action_queue"
 JOB_FIND_ADVERTISEMENT_TOOL_NAME = "job_find_advertisement"
+JOB_FIND_EXISTING_TOOL_NAME = "job_find_existing"
 JOB_VERIFY_ADVERTISEMENT_TOOL_NAME = "job_verify_advertisement"
 
 
@@ -178,6 +180,44 @@ def create_job_evaluate_tool(
             ],
         },
         handler=job_evaluate,
+        read_only=True,
+    )
+
+
+def create_job_find_existing_tool(
+    db_path: Path,
+) -> ToolDefinition:
+    async def job_find_existing(
+        query: str,
+    ) -> dict:
+        return {
+            "jobs": find_jobs_by_text(
+                db_path=db_path,
+                query=query,
+            ),
+        }
+
+    return ToolDefinition(
+        name=JOB_FIND_EXISTING_TOOL_NAME,
+        description=(
+            "Find existing jobs in the jobs database "
+            "by position or company name. "
+            "Returns all matching jobs so ambiguous "
+            "matches can be resolved before a write."
+        ),
+        parameters={
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "query": {
+                    "type": "string",
+                },
+            },
+            "required": [
+                "query",
+            ],
+        },
+        handler=job_find_existing,
         read_only=True,
     )
 

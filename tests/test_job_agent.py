@@ -2887,6 +2887,119 @@ def test_job_agent_registry_is_isolated_from_project_tools(
     assert "project_run_tests" not in registry.names()
 
 
+def test_job_agent_registry_exposes_find_existing_job_tool(
+    tmp_path,
+):
+    from src.tools import create_job_agent_tool_registry
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    assert "job_find_existing" in registry.names()
+
+    tool = registry.get("job_find_existing")
+
+    assert tool.read_only is True
+
+
+@pytest.mark.anyio
+async def test_job_agent_registry_finds_existing_jobs(tmp_path):
+    import sqlite3
+
+    from src.tools import create_job_agent_tool_registry
+
+    db_path = tmp_path / "jobs.db"
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                DateApplied DATE
+            )
+            """
+        )
+        connection.executemany(
+            "INSERT INTO jobs (JobID, Position, CompanyName) VALUES (?, ?, ?)",
+            [
+                (106, "Prosjektrådgiver", "Ruter"),
+                (121, "Systemforvalter", "Ruter"),
+                (122, "Utvikler", "Example AS"),
+            ],
+        )
+
+    registry = create_job_agent_tool_registry(db_path=db_path)
+    result = await registry.execute(
+        "job_find_existing",
+        {"query": "Ruter"},
+    )
+
+    assert [job["JobID"] for job in result["jobs"]] == [121, 106]
+    assert all(job["Applied"] == 0 for job in result["jobs"])
+
+
+@pytest.mark.anyio
+async def test_job_agent_finds_and_marks_job_with_write_approval(tmp_path):
+    import sqlite3
+
+    from src.tools import create_job_agent_tool_registry
+    from src.tools.registry import ToolRegistryError
+
+    db_path = tmp_path / "jobs.db"
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                DateApplied DATE,
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO jobs (JobID, Position, CompanyName, Deadline)
+            VALUES (?, ?, ?, ?)
+            """,
+            (106, "Systemforvalter", "Ruter", "2026-12-11"),
+        )
+
+    registry = create_job_agent_tool_registry(db_path=db_path)
+    matches = await registry.execute("job_find_existing", {"query": "Ruter"})
+    assert [job["JobID"] for job in matches["jobs"]] == [106]
+
+    arguments = {"job_id": 106, "date_applied": "2026-12-10"}
+    with pytest.raises(ToolRegistryError, match="write approval"):
+        await registry.execute("job_mark_as_applied", arguments)
+
+    queue = await registry.execute("job_get_action_queue", {"today": "2026-12-10"})
+    assert [job["JobID"] for job in queue["jobs"]] == [106]
+
+    updated = await registry.execute(
+        "job_mark_as_applied", arguments, allow_write=True,
+    )
+    assert updated == {
+        "JobID": 106,
+        "Applied": 1,
+        "Status": "Søkt",
+        "DateApplied": "2026-12-10",
+    }
+
+    queue = await registry.execute("job_get_action_queue", {"today": "2026-12-11"})
+    assert queue["jobs"] == []
+
+
 def test_job_agent_registry_exposes_mark_job_as_applied_tool(
     tmp_path,
 ):
@@ -5650,6 +5763,134 @@ async def test_read_job_page_reads_candidate_url():
     }
 
 
+@pytest.mark.anyio
+async def test_verify_action_queue_job_rejects_inactive_simi_ad():
+    from src.job_agent import structure_job_page, verify_action_queue_job
+    from src.services.ego_browser import EgoBrowserReadResult
+
+    snapshot = (
+        "<!DOCTYPE html>"
+        '<html lang="nb">'
+        "<head>"
+        "<title>"
+        "IT-konsulent / IT-support | FINN.no"
+        "</title>"
+        '<meta content="479059307" name="adid">'
+        "</head>"
+        "<body>"
+        r'\"adId\",\"479059307\",'
+        r'\"adStatus\",\"INACTIVE\",'
+        r'\"datePosted\",\"2026-10-18\",'
+        r'\"organization\"'
+        "</body>"
+        "</html>"
+    )
+
+    job_ad = structure_job_page({
+        "title": "FINN",
+        "url": "https://www.finn.no/job/ad/479059307",
+        "snapshot": snapshot,
+    })
+    assert job_ad["position"] == "IT-konsulent / IT-support"
+
+    class FakePageReader:
+        def __init__(self):
+            self.urls = []
+
+        async def read_page(
+            self,
+            url: str,
+            **kwargs,
+        ):
+            self.urls.append(url)
+
+            return EgoBrowserReadResult(
+                task_space_id=1,
+                page="job-page",
+                url=url,
+                title="FINN",
+                snapshot=snapshot,
+            )
+
+    job = {
+        "JobID": 3,
+        "Position": "IT-konsulent / IT-support",
+        "CompanyName": "SiMi Consulting AS",
+        "Deadline": None,
+        "JobURL": "https://www.finn.no/job/ad/479059307",
+        "Applied": 0,
+        "Status": "Vurderes",
+        "Notes": "Søknadsfrist snarest.",
+        "Priority": "Vurder denne uken",
+    }
+
+    page_reader = FakePageReader()
+
+    result = await verify_action_queue_job(
+        job,
+        page_reader,
+    )
+
+    assert page_reader.urls == [
+        "https://www.finn.no/job/ad/479059307"
+    ]
+
+    assert result == {
+        "verified": False,
+        "active": False,
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("snapshot", "expected"),
+    [
+        ("Stilling: Systemforvalter\nArbeidsgiver: Example AS", True),
+        ('Stilling: Systemforvalter\n"adStatus","INACTIVE"', False),
+        ('Stilling: Systemforvalter\n"adStatus": "INACTIVE"', False),
+        ('Stilling: Systemforvalter\n"adStatus":"INACTIVE"', False),
+        ('Stilling: Systemforvalter\n"adStatus":"ACTIVE"', True),
+        ('Stilling: Systemforvalter\n' + r'\"adStatus\",\"ACTIVE\"', True),
+        ("ANNONSEN ER IKKE LENGER AKTIV", False),
+        ("Stillingen kan være besatt eller utløpt.", False),
+        ("Ugyldig side uten stillingsinformasjon", False),
+        ("", False),
+    ],
+)
+async def test_verify_action_queue_job_checks_page(snapshot, expected):
+    from src.job_agent import verify_action_queue_job
+    from src.services.ego_browser import EgoBrowserReadResult
+
+    class FakePageReader:
+        async def read_page(self, url):
+            return EgoBrowserReadResult(
+                task_space_id=1,
+                page="job-page",
+                title="Stillingsannonse",
+                url=url,
+                snapshot=snapshot,
+            )
+
+    result = await verify_action_queue_job(
+        {"Position": "Systemforvalter", "JobURL": "https://example.com/job"},
+        FakePageReader(),
+    )
+
+    assert result == {"verified": expected, "active": expected}
+
+
+@pytest.mark.anyio
+async def test_verify_action_queue_job_without_url_does_not_read_page():
+    from src.job_agent import verify_action_queue_job
+
+    result = await verify_action_queue_job(
+        {"Position": "Systemforvalter"},
+        page_reader=None,
+    )
+
+    assert result == {"verified": False, "active": False}
+
+
 def test_structure_job_page_creates_job_ad_and_preserves_url():
     from src.job_agent import structure_job_page
 
@@ -7260,6 +7501,166 @@ async def test_job_agent_runtime_readiness_reports_not_ready_when_cv_is_missing(
     assert readiness["page_reader"] is True
 
 
+def test_find_jobs_by_text_finds_job_by_company_name(tmp_path):
+    import sqlite3
+
+    from src.job_agent import find_jobs_by_text
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                DateApplied DATE
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Applied,
+                Status
+            )
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                106,
+                (
+                    "Prosjektrådgiver analyse og "
+                    "beslutningsstøtte"
+                ),
+                "Ruter",
+                0,
+                "Vurderes",
+            ),
+        )
+
+    result = find_jobs_by_text(
+        db_path=db_path,
+        query="Ruter",
+    )
+
+    assert result == [
+        {
+            "JobID": 106,
+            "Position": (
+                "Prosjektrådgiver analyse og "
+                "beslutningsstøtte"
+            ),
+            "CompanyName": "Ruter",
+            "Applied": 0,
+            "Status": "Vurderes",
+            "DateApplied": None,
+        }
+    ]
+
+
+def test_find_jobs_by_text_matches_position_and_orders_results(tmp_path):
+    import sqlite3
+
+    from src.job_agent import find_jobs_by_text
+
+    db_path = tmp_path / "jobs.db"
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT,
+                CompanyName TEXT,
+                Applied INTEGER,
+                Status TEXT,
+                DateApplied DATE
+            )
+            """
+        )
+        connection.executemany(
+            "INSERT INTO jobs (JobID, Position, CompanyName) VALUES (?, ?, ?)",
+            [
+                (1, "Systemforvalter", "Example AS"),
+                (2, "IT-konsulent", "Example AS"),
+                (3, "Senior systemforvalter", "Other AS"),
+            ],
+        )
+
+    result = find_jobs_by_text(db_path, "  SYSTEMFORVALTER  ")
+
+    assert [job["JobID"] for job in result] == [3, 1]
+    assert find_jobs_by_text(db_path, "   ") == []
+    assert find_jobs_by_text(db_path, "missing") == []
+
+
+def test_find_jobs_by_text_returns_all_matching_jobs(tmp_path):
+    import sqlite3
+
+    from src.job_agent import find_jobs_by_text
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                DateApplied DATE
+            )
+            """
+        )
+
+        connection.executemany(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Applied,
+                Status
+            )
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    106,
+                    "Prosjektrådgiver analyse og beslutningsstøtte",
+                    "Ruter",
+                    0,
+                    "Vurderes",
+                ),
+                (
+                    121,
+                    "Systemforvalter",
+                    "Ruter",
+                    0,
+                    "Vurderes",
+                ),
+            ],
+        )
+
+    result = find_jobs_by_text(
+        db_path=db_path,
+        query="Ruter",
+    )
+
+    assert [job["JobID"] for job in result] == [
+        121,
+        106,
+    ]
+
+
 def test_mark_job_as_applied_updates_status_and_date(tmp_path):
     import sqlite3
 
@@ -7697,6 +8098,124 @@ def test_get_job_action_queue_excludes_applied_jobs(
     result = get_job_action_queue(
         db_path=db_path,
         today=date(2026, 12, 8),
+    )
+
+    assert result == []
+
+
+def test_get_job_action_queue_excludes_expired_job(tmp_path):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import get_job_action_queue
+
+    db_path = tmp_path / "jobs.db"
+
+    connection = sqlite3.connect(db_path)
+    connection.execute(
+        """
+        CREATE TABLE jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            Deadline DATE,
+            JobURL TEXT,
+            Applied INTEGER DEFAULT 0,
+            Status TEXT DEFAULT 'Vurderes',
+            Notes TEXT,
+            Priority TEXT
+        )
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO jobs (
+            Position,
+            CompanyName,
+            Deadline,
+            JobURL,
+            Applied,
+            Status,
+            Priority
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "IT-konsulent",
+            "Example AS",
+            "2026-12-10",
+            "https://example.com/jobs/expired",
+            0,
+            "Vurderes",
+            "Høy",
+        ),
+    )
+    connection.commit()
+    connection.close()
+
+    result = get_job_action_queue(
+        db_path=db_path,
+        today=date(2026, 12, 11),
+    )
+
+    assert result == []
+
+
+def test_get_job_action_queue_excludes_applied_job_even_when_urgent(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import get_job_action_queue
+
+    db_path = tmp_path / "jobs.db"
+
+    connection = sqlite3.connect(db_path)
+    connection.execute(
+        """
+        CREATE TABLE jobs (
+            JobID INTEGER PRIMARY KEY,
+            Position TEXT NOT NULL,
+            CompanyName TEXT NOT NULL,
+            Deadline DATE,
+            JobURL TEXT,
+            Applied INTEGER DEFAULT 0,
+            Status TEXT DEFAULT 'Vurderes',
+            Notes TEXT,
+            Priority TEXT
+        )
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO jobs (
+            Position,
+            CompanyName,
+            Deadline,
+            JobURL,
+            Applied,
+            Status,
+            Priority
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "Systemforvalter",
+            "Example AS",
+            "2026-12-11",
+            "https://example.com/jobs/applied",
+            1,
+            "Søkt",
+            "Høy",
+        ),
+    )
+    connection.commit()
+    connection.close()
+
+    result = get_job_action_queue(
+        db_path=db_path,
+        today=date(2026, 12, 11),
     )
 
     assert result == []
@@ -8208,6 +8727,7 @@ async def test_daily_job_workflow_returns_action_queue_and_new_candidates(
         search_jobs_func=fake_search_jobs,
         evaluate_candidate_func=fake_evaluate_candidate,
         persist_candidate_func=None,
+        verify_action_queue_job_func=None,
     )
 
     assert result == {
@@ -8242,6 +8762,182 @@ async def test_daily_job_workflow_returns_action_queue_and_new_candidates(
         "duplicate_count": 0,
         "created_count": 0,
     }
+
+
+def test_daily_job_workflow_uses_action_queue_verifier_by_default():
+    import inspect
+
+    from src.job_agent import (
+        run_daily_job_workflow,
+        verify_action_queue_job,
+    )
+
+    signature = inspect.signature(
+        run_daily_job_workflow
+    )
+
+    default = signature.parameters[
+        "verify_action_queue_job_func"
+    ].default
+
+    assert default is verify_action_queue_job
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_excludes_inactive_action_queue_job(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                CategoryName TEXT,
+                Location TEXT,
+                DateFound DATE,
+                Deadline DATE,
+                JobURL TEXT,
+                MatchScore INTEGER,
+                EnergyMatch TEXT,
+                ASDMatch TEXT,
+                Hybrid TEXT,
+                PublicTransport TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                DateApplied DATE,
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                Position,
+                CompanyName,
+                DateFound,
+                Deadline,
+                JobURL,
+                Applied,
+                Status,
+                Notes,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "IT-konsulent / IT-support",
+                "SiMi Consulting AS",
+                "2026-10-23",
+                None,
+                "https://www.finn.no/job/ad/479059307",
+                0,
+                "Vurderes",
+                "Søknadsfrist snarest.",
+                "Vurder denne uken",
+            ),
+        )
+
+        connection.commit()
+
+    async def fake_verify_action_queue_job(
+        job,
+        page_reader,
+    ):
+        assert job["CompanyName"] == "SiMi Consulting AS"
+        assert job["Deadline"] is None
+        assert (
+            job["JobURL"]
+            == "https://www.finn.no/job/ad/479059307"
+        )
+
+        return {
+            "verified": False,
+            "active": False,
+        }
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 11),
+        db_path=db_path,
+        search_service=object(),
+        page_reader=object(),
+        discover_candidates_func=lambda *args, **kwargs: [],
+        verify_action_queue_job_func=(
+            fake_verify_action_queue_job
+        ),
+    )
+
+    assert len(result["action_queue"]) == 1
+
+    assert not any(
+        recommendation.get("source") == "action_queue"
+        and recommendation["job"]["CompanyName"]
+        == "SiMi Consulting AS"
+        for recommendation in result["recommendations"]
+    )
+
+    with sqlite3.connect(db_path) as connection:
+        assert connection.execute(
+            "SELECT Applied, Status FROM jobs"
+        ).fetchone() == (0, "Vurderes")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("verification", "recommended"),
+    [
+        ({"verified": True, "active": True}, True),
+        ({"verified": True}, True),
+        ({"verified": True, "active": False}, False),
+        ({"verified": False, "active": True}, False),
+        ({}, False),
+    ],
+)
+async def test_daily_job_workflow_filters_action_queue_verification(
+    monkeypatch, tmp_path, verification, recommended,
+):
+    from datetime import date
+
+    import src.job_agent as module
+
+    job = {
+        "Position": "Systemforvalter",
+        "CompanyName": "Example AS",
+        "Deadline": None,
+    }
+    queue = [job]
+    page_reader = object()
+
+    monkeypatch.setattr(
+        module, "get_job_action_queue", lambda **kwargs: queue,
+    )
+
+    async def verify_job(actual_job, actual_page_reader):
+        assert actual_job is job
+        assert actual_page_reader is page_reader
+        return verification
+
+    result = await module.run_daily_job_workflow(
+        today=date(2026, 12, 11),
+        db_path=tmp_path / "jobs.db",
+        search_service=object(),
+        page_reader=page_reader,
+        discover_candidates_func=lambda *args, **kwargs: [],
+        verify_action_queue_job_func=verify_job,
+    )
+
+    assert result["action_queue"] == queue
+    assert bool(result["recommendations"]) is recommended
 
 
 @pytest.mark.anyio
@@ -9181,6 +9877,7 @@ async def test_daily_job_workflow_prioritizes_urgent_action_queue_job(
         search_jobs_func=fake_search_jobs,
         evaluate_candidate_func=fake_evaluate_candidate,
         persist_candidate_func=None,
+        verify_action_queue_job_func=None,
     )
 
     assert result["recommendations"][0] == {
@@ -9264,6 +9961,7 @@ async def test_daily_job_workflow_marks_action_queue_job_apply_today(
         page_reader=object(),
         search_jobs_func=lambda *args, **kwargs: [],
         persist_candidate_func=None,
+        verify_action_queue_job_func=None,
     )
 
     assert result["recommendations"][0]["action"] == "SØK I DAG"
@@ -9404,6 +10102,7 @@ async def test_daily_job_workflow_explains_action_queue_deadline_priority(
         page_reader=object(),
         search_jobs_func=lambda *args, **kwargs: [],
         persist_candidate_func=None,
+        verify_action_queue_job_func=None,
     )
 
     recommendation = result["recommendations"][0]
@@ -9474,6 +10173,7 @@ async def test_daily_job_workflow_marks_next_day_deadline_as_urgent(
         page_reader=object(),
         search_jobs_func=lambda *args, **kwargs: [],
         persist_candidate_func=None,
+        verify_action_queue_job_func=None,
     )
 
     recommendation = result["recommendations"][0]
@@ -9542,6 +10242,7 @@ async def test_daily_job_workflow_plans_action_queue_job_due_in_two_days(
         page_reader=object(),
         search_jobs_func=lambda *args, **kwargs: [],
         persist_candidate_func=None,
+        verify_action_queue_job_func=None,
     )
 
     recommendation = result["recommendations"][0]
@@ -9647,6 +10348,7 @@ def test_format_daily_job_recommendations_formats_action_queue_job():
                 "Position": "Systemforvalter",
                 "CompanyName": "Example AS",
                 "Deadline": "2026-12-10",
+                "JobURL": "https://example.com/jobs/systemforvalter",
             },
         }
     ]
@@ -9659,7 +10361,9 @@ def test_format_daily_job_recommendations_formats_action_queue_job():
         "SØK I DAG\n"
         "Systemforvalter – Example AS\n"
         "HASTER\n"
-        "Søknadsfristen er 2026-12-10."
+        "Søknadsfristen er 2026-12-10.\n"
+        "ANNONSE:\n"
+        "https://example.com/jobs/systemforvalter"
     )
 
 
@@ -9697,7 +10401,9 @@ def test_format_daily_job_recommendations_formats_new_candidate():
     assert result == (
         "VURDER\n"
         "Systemforvalter\n"
-        "Jobbscore 78 gir anbefalingen VURDER."
+        "Jobbscore 78 gir anbefalingen VURDER.\n"
+        "ANNONSE:\n"
+        "https://example.com/jobs/systemforvalter"
     )
 
 
@@ -9749,8 +10455,56 @@ def test_format_daily_job_recommendations_formats_multiple_recommendations():
         "\n"
         "VURDER\n"
         "Digitaliseringsrådgiver\n"
-        "Jobbscore 78 gir anbefalingen VURDER."
+        "Jobbscore 78 gir anbefalingen VURDER.\n"
+        "ANNONSE:\n"
+        "https://example.com/jobs/digitalisering"
     )
+
+
+@pytest.mark.parametrize(
+    ("job_urls", "expected_url"),
+    [
+        ({"url": "https://example.com/fallback"}, "https://example.com/fallback"),
+        (
+            {"JobURL": "https://example.com/job", "url": "https://example.com/fallback"},
+            "https://example.com/job",
+        ),
+        ({"JobURL": "", "url": ""}, None),
+    ],
+)
+def test_format_daily_job_recommendations_job_url_fallback(job_urls, expected_url):
+    from src.job_agent import format_daily_job_recommendations
+
+    job = {"Position": "Systemforvalter", "CompanyName": "Example AS", **job_urls}
+    result = format_daily_job_recommendations(
+        [{
+            "source": "action_queue",
+            "action": "SØK I DAG",
+            "reason": "Søk nå.",
+            "urgency": "HASTER",
+            "job": job,
+        }]
+    )
+
+    expected = "SØK I DAG\nSystemforvalter – Example AS\nHASTER\nSøk nå."
+    if expected_url:
+        expected += f"\nANNONSE:\n{expected_url}"
+    assert result == expected
+
+
+def test_format_daily_job_recommendations_candidate_without_url():
+    from src.job_agent import format_daily_job_recommendations
+
+    result = format_daily_job_recommendations(
+        [{
+            "source": "new_candidate",
+            "action": "VURDER",
+            "reason": "Vurder stillingen.",
+            "candidate": {"title": "Systemforvalter"},
+        }]
+    )
+
+    assert result == "VURDER\nSystemforvalter\nVurder stillingen."
 
 
 def test_format_daily_job_recommendations_handles_empty_list():
@@ -10493,6 +11247,7 @@ async def test_daily_job_workflow_v1_acceptance(
     }
 
     first_result = await run_daily_job_workflow(
+        verify_action_queue_job_func=None,
         **workflow_kwargs
     )
 
@@ -10522,6 +11277,7 @@ async def test_daily_job_workflow_v1_acceptance(
         ]
 
     second_result = await run_daily_job_workflow(
+        verify_action_queue_job_func=None,
         **workflow_kwargs
     )
 
@@ -10689,6 +11445,7 @@ async def test_daily_job_workflow_rebuilds_action_queue_after_persist(
         page_reader=FakePageReader(),
         search_jobs_func=fake_search_jobs,
         evaluate_candidate_func=fake_evaluate_job_candidate,
+        verify_action_queue_job_func=None,
     )
 
     assert result["created_count"] == 1
@@ -10826,6 +11583,7 @@ async def test_daily_job_workflow_is_idempotent_for_same_candidate(
     }
 
     first_result = await run_daily_job_workflow(
+        verify_action_queue_job_func=None,
         **workflow_kwargs
     )
 
@@ -10835,6 +11593,7 @@ async def test_daily_job_workflow_is_idempotent_for_same_candidate(
         ).fetchone()[0]
 
     second_result = await run_daily_job_workflow(
+        verify_action_queue_job_func=None,
         **workflow_kwargs
     )
 
@@ -11314,6 +12073,7 @@ async def test_daily_job_workflow_persists_relevant_candidate_to_database(
         page_reader=FakePageReader(),
         search_jobs_func=fake_search_jobs,
         evaluate_candidate_func=fake_evaluate_job_candidate,
+        verify_action_queue_job_func=None,
     )
 
     with sqlite3.connect(db_path) as connection:
