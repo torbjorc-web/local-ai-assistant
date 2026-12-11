@@ -35,6 +35,99 @@ async def test_oda_mcp_client_lists_tools_from_injected_client():
 
 
 @pytest.mark.anyio
+async def test_oda_mcp_client_lists_tool_definitions_with_input_schema():
+    from src.oda_mcp import OdaMcpClient
+
+    class FakeTool:
+        def __init__(
+            self,
+            *,
+            name,
+            description,
+            input_schema,
+        ):
+            self.name = name
+            self.description = description
+            self.input_schema = input_schema
+
+    class FakeListToolsResult:
+        def __init__(self):
+            self.tools = [
+                FakeTool(
+                    name="product_search",
+                    description="Search for products.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {
+                            "query": {
+                                "type": "string",
+                            },
+                        },
+                        "required": [
+                            "query",
+                        ],
+                    },
+                ),
+            ]
+
+    class FakeMcpClient:
+        async def list_tools(self):
+            return FakeListToolsResult()
+
+    client = OdaMcpClient(
+        client=FakeMcpClient(),
+    )
+
+    result = await client.list_tool_definitions()
+
+    assert result == [
+        {
+            "name": "product_search",
+            "description": "Search for products.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                    },
+                },
+                "required": [
+                    "query",
+                ],
+            },
+        },
+    ]
+
+
+@pytest.mark.anyio
+async def test_oda_mcp_client_lists_sdk_tool_input_schema():
+    from types import SimpleNamespace
+
+    from mcp.types import Tool
+
+    from src.oda_mcp import OdaMcpClient
+
+    schema = {"type": "object", "properties": {"query": {"type": "string"}}}
+    tool = Tool.model_validate({
+        "name": "product_search",
+        "description": "Search for products.",
+        "inputSchema": schema,
+    })
+
+    class FakeMcpClient:
+        async def list_tools(self):
+            return SimpleNamespace(tools=[tool])
+
+    result = await OdaMcpClient(client=FakeMcpClient()).list_tool_definitions()
+
+    assert result == [{
+        "name": "product_search",
+        "description": "Search for products.",
+        "input_schema": schema,
+    }]
+
+
+@pytest.mark.anyio
 async def test_oda_mcp_client_calls_tool_with_arguments():
     from src.oda_mcp import OdaMcpClient
 
@@ -1270,6 +1363,66 @@ async def test_list_oda_tools_uses_read_only_flow(monkeypatch):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("fail", [False, True])
+async def test_list_oda_tool_definitions_is_read_only_and_stops_server(monkeypatch, fail):
+    import src.oda_mcp as module
+
+    events = []
+    definitions = [{
+        "name": "manipulate_cart",
+        "description": "Modify the cart.",
+        "input_schema": {"type": "object"},
+    }]
+
+    class FakeCallbackServer:
+        async def start(self):
+            events.append("server.start")
+
+        async def stop(self):
+            events.append("server.stop")
+
+    class FakeOAuthClient:
+        async def __aenter__(self):
+            events.append("client.enter")
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            events.append("client.exit")
+
+        async def list_tool_definitions(self):
+            events.append("client.list_tool_definitions")
+            if fail:
+                raise RuntimeError("metadata discovery failed")
+            return definitions
+
+        async def call_tool(self, name, arguments):
+            raise AssertionError("Metadata discovery must not call tools")
+
+    monkeypatch.setattr(
+        module,
+        "create_oda_read_only_oauth_flow",
+        lambda: {
+            "callback_server": FakeCallbackServer(),
+            "oauth_client": FakeOAuthClient(),
+        },
+    )
+
+    if fail:
+        with pytest.raises(RuntimeError, match="metadata discovery failed"):
+            await module.list_oda_tool_definitions()
+    else:
+        assert await module.list_oda_tool_definitions() == definitions
+
+    assert events == [
+        "server.start",
+        "client.enter",
+        "client.list_tool_definitions",
+        "client.exit",
+        "server.stop",
+    ]
+
+
+@pytest.mark.anyio
 async def test_oauth_error_unblocks_callback_waiter():
     import asyncio
 
@@ -1365,3 +1518,797 @@ def test_oda_read_only_oauth_flow_does_not_allow_callback_url_override():
 
     with pytest.raises(TypeError):
         create_oda_read_only_oauth_flow(callback_url="http://127.0.0.1:8765/callback")
+
+
+def test_classify_oda_tool_marks_product_search_read_only():
+    from src.oda_mcp import (
+        ODA_TOOL_READ_ONLY,
+        classify_oda_tool,
+    )
+
+    result = classify_oda_tool(
+        "product_search"
+    )
+
+    assert result == ODA_TOOL_READ_ONLY
+
+
+def test_classify_oda_tool_marks_manipulate_cart_as_write():
+    from src.oda_mcp import (
+        ODA_TOOL_WRITE_REQUIRES_APPROVAL,
+        classify_oda_tool,
+    )
+
+    result = classify_oda_tool(
+        "manipulate_cart"
+    )
+
+    assert (
+        result
+        == ODA_TOOL_WRITE_REQUIRES_APPROVAL
+    )
+
+
+def test_classify_oda_tool_rejects_unknown_tool():
+    from src.oda_mcp import classify_oda_tool
+
+    with pytest.raises(
+        ValueError,
+        match="Unclassified Oda tool",
+    ):
+        classify_oda_tool(
+            "unknown_future_oda_tool"
+        )
+
+
+def test_all_known_oda_tools_are_explicitly_classified():
+    from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
+
+    read_only_tools = {
+        "product_search",
+        "recipe_search",
+        "get_category",
+        "get_brand",
+        "likely_to_buy",
+        "unique_for_you",
+        "similar_and_related_products",
+        "get_cart",
+        "order_tracking",
+        "get_orders",
+        "get_delivery_addresses",
+        "get_delivery_slots",
+        "get_order",
+        "get_product_lists",
+        "get_dinner_lists",
+        "get_product_list",
+        "get_liked_recipes",
+        "get_purchased_recipes",
+    }
+    write_tools = {
+        "manipulate_cart",
+        "clear_cart",
+        "feedback",
+        "select_delivery_slot",
+        "create_product_list",
+        "manipulate_product_list",
+        "delete_product_list",
+    }
+
+    assert ODA_READ_ONLY_TOOLS == read_only_tools
+    assert ODA_WRITE_TOOLS == write_tools
+
+
+def test_oda_read_and_write_tool_sets_do_not_overlap():
+    from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
+
+    assert ODA_READ_ONLY_TOOLS & ODA_WRITE_TOOLS == set()
+
+
+@pytest.mark.anyio
+async def test_execute_oda_tool_blocks_write_without_approval():
+    from src.oda_mcp import execute_oda_tool
+
+    class FakeClient:
+        async def call_tool(self, name, arguments):
+            raise AssertionError(
+                "Write tool must not execute"
+            )
+
+    with pytest.raises(
+        PermissionError,
+        match="write approval",
+    ):
+        await execute_oda_tool(
+            client=FakeClient(),
+            tool_name="manipulate_cart",
+            arguments={
+                "product_id": "test-product",
+            },
+            allow_write=False,
+        )
+
+
+@pytest.mark.anyio
+async def test_execute_oda_tool_allows_read_only_without_approval():
+    from src.oda_mcp import execute_oda_tool
+
+    calls = []
+
+    class FakeClient:
+        async def call_tool(self, name, arguments):
+            calls.append((name, arguments))
+            return {"products": [{"name": "Test milk"}]}
+
+    result = await execute_oda_tool(
+        client=FakeClient(),
+        tool_name="product_search",
+        arguments={"query": "milk"},
+        allow_write=False,
+    )
+
+    assert calls == [("product_search", {"query": "milk"})]
+    assert result == {"products": [{"name": "Test milk"}]}
+
+
+@pytest.mark.anyio
+async def test_execute_oda_tool_allows_write_with_approval():
+    from src.oda_mcp import execute_oda_tool
+
+    calls = []
+
+    class FakeClient:
+        async def call_tool(self, name, arguments):
+            calls.append((name, arguments))
+            return {"updated": True}
+
+    result = await execute_oda_tool(
+        client=FakeClient(),
+        tool_name="manipulate_cart",
+        arguments={"product_id": "test-product"},
+        allow_write=True,
+    )
+
+    assert calls == [("manipulate_cart", {"product_id": "test-product"})]
+    assert result == {"updated": True}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("allow_write", [False, True])
+async def test_execute_oda_tool_blocks_unknown_tool(allow_write):
+    from src.oda_mcp import execute_oda_tool
+
+    class FakeClient:
+        async def call_tool(self, name, arguments):
+            raise AssertionError("Unknown tool must not execute")
+
+    with pytest.raises(ValueError, match="Unclassified Oda tool"):
+        await execute_oda_tool(
+            client=FakeClient(),
+            tool_name="unknown_future_oda_tool",
+            arguments={},
+            allow_write=allow_write,
+        )
+
+
+@pytest.fixture
+def oda_tool_definitions():
+    from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
+
+    definitions = [
+        {
+            "name": name,
+            "description": f"Synthetic definition for {name}.",
+            "input_schema": {"type": "object", "properties": {}},
+        }
+        for name in sorted(ODA_READ_ONLY_TOOLS | ODA_WRITE_TOOLS)
+    ]
+    for definition in definitions:
+        if definition["name"] == "product_search":
+            definition["input_schema"] = {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            }
+    return definitions
+
+
+def test_oda_tool_registry_marks_product_search_read_only(oda_tool_definitions):
+    from src.oda_tools import create_oda_tool_registry
+
+    class FakeOdaClient:
+        async def call_tool(
+            self,
+            name,
+            arguments,
+        ):
+            return {}
+
+    registry = create_oda_tool_registry(
+        client=FakeOdaClient(),
+        tool_definitions=oda_tool_definitions,
+    )
+
+    tool = registry.get(
+        "product_search"
+    )
+
+    assert tool.read_only is True
+
+
+def test_oda_tool_registry_marks_manipulate_cart_as_write(oda_tool_definitions):
+    from src.oda_tools import create_oda_tool_registry
+
+    class FakeOdaClient:
+        async def call_tool(
+            self,
+            name,
+            arguments,
+        ):
+            return {}
+
+    registry = create_oda_tool_registry(
+        client=FakeOdaClient(),
+        tool_definitions=oda_tool_definitions,
+    )
+
+    tool = registry.get(
+        "manipulate_cart"
+    )
+
+    assert tool.read_only is False
+
+
+def test_oda_tool_registry_rejects_missing_known_definition(oda_tool_definitions):
+    from src.oda_tools import create_oda_tool_registry
+
+    definitions = [
+        definition
+        for definition in oda_tool_definitions
+        if definition["name"] != "manipulate_cart"
+    ]
+
+    with pytest.raises(ValueError, match="Missing Oda tool definition: manipulate_cart"):
+        create_oda_tool_registry(client=object(), tool_definitions=definitions)
+
+
+def test_oda_tool_registry_ignores_unknown_definitions(oda_tool_definitions):
+    from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
+    from src.oda_tools import create_oda_tool_registry
+
+    definitions = oda_tool_definitions + [{
+        "name": "unknown_future_oda_tool",
+        "description": "Unclassified.",
+        "input_schema": {"type": "object", "properties": {}},
+    }]
+    registry = create_oda_tool_registry(client=object(), tool_definitions=definitions)
+
+    assert set(registry.names()) == ODA_READ_ONLY_TOOLS | ODA_WRITE_TOOLS
+
+
+@pytest.mark.anyio
+async def test_oda_tool_registry_executes_read_only_through_policy(monkeypatch, oda_tool_definitions):
+    import src.oda_tools as module
+
+    calls = []
+    client = object()
+
+    async def fake_execute(**kwargs):
+        calls.append(kwargs)
+        return {"products": []}
+
+    monkeypatch.setattr(module, "execute_oda_tool", fake_execute)
+    registry = module.create_oda_tool_registry(client=client, tool_definitions=oda_tool_definitions)
+
+    assert await registry.execute("product_search", {"query": "milk"}) == {"products": []}
+    assert calls == [{
+        "client": client,
+        "tool_name": "product_search",
+        "arguments": {"query": "milk"},
+        "allow_write": True,
+    }]
+
+
+@pytest.mark.anyio
+async def test_oda_tool_registry_arguments_cannot_override_handler_tool(monkeypatch, oda_tool_definitions):
+    import src.oda_tools as module
+
+    calls = []
+
+    async def fake_execute(**kwargs):
+        calls.append(kwargs)
+        return {}
+
+    product = next(item for item in oda_tool_definitions if item["name"] == "product_search")
+    product["input_schema"]["properties"]["_tool_name"] = {"type": "string"}
+    monkeypatch.setattr(module, "execute_oda_tool", fake_execute)
+    registry = module.create_oda_tool_registry(client=object(), tool_definitions=oda_tool_definitions)
+
+    await registry.execute(
+        "product_search",
+        {"query": "milk", "_tool_name": "manipulate_cart"},
+    )
+
+    assert calls[0]["tool_name"] == "product_search"
+    assert calls[0]["arguments"]["_tool_name"] == "manipulate_cart"
+
+
+@pytest.mark.anyio
+async def test_oda_tool_registry_requires_write_approval_before_policy(monkeypatch, oda_tool_definitions):
+    import src.oda_tools as module
+    from src.tools.registry import ToolRegistryError
+
+    calls = []
+    client = object()
+
+    async def fake_execute(**kwargs):
+        calls.append(kwargs)
+        return {"updated": True}
+
+    monkeypatch.setattr(module, "execute_oda_tool", fake_execute)
+    registry = module.create_oda_tool_registry(client=client, tool_definitions=oda_tool_definitions)
+
+    with pytest.raises(ToolRegistryError, match="write approval"):
+        await registry.execute("manipulate_cart", {})
+    assert calls == []
+
+    assert await registry.execute("manipulate_cart", {}, allow_write=True) == {"updated": True}
+    assert calls == [{
+        "client": client,
+        "tool_name": "manipulate_cart",
+        "arguments": {},
+        "allow_write": True,
+    }]
+
+
+@pytest.mark.anyio
+async def test_oda_tool_registry_blocks_cart_with_schema_without_approval():
+    from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
+    from src.oda_tools import create_oda_tool_registry
+    from src.tools.registry import ToolRegistryError
+
+    cart_schema = {
+        "type": "object",
+        "properties": {
+            "operations": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "productId": {"type": "string"},
+                        "quantity": {"type": "integer"},
+                    },
+                    "required": ["quantity"],
+                },
+            },
+        },
+        "required": ["operations"],
+        "additionalProperties": False,
+    }
+
+    class FakeOdaClient:
+        async def call_tool(self, name, arguments):
+            raise AssertionError("Write tool must not execute without approval")
+
+    definitions = [
+        {
+            "name": name,
+            "description": "Synthetic test definition.",
+            "input_schema": cart_schema if name == "manipulate_cart" else {
+                "type": "object",
+                "properties": {},
+            },
+        }
+        for name in sorted(ODA_READ_ONLY_TOOLS | ODA_WRITE_TOOLS)
+    ]
+    registry = create_oda_tool_registry(
+        client=FakeOdaClient(),
+        tool_definitions=definitions,
+    )
+
+    cart = registry.get("manipulate_cart")
+    assert cart.read_only is False
+    assert cart.parameters == cart_schema
+
+    with pytest.raises(ToolRegistryError, match="write approval"):
+        await registry.execute(
+            "manipulate_cart",
+            {"operations": [{"productId": "test-product", "quantity": 1}]},
+            allow_write=False,
+        )
+
+
+@pytest.mark.anyio
+async def test_oda_registry_blocks_cart_write_before_client_call():
+    from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
+    from src.oda_tools import create_oda_tool_registry
+    from src.tools.registry import ToolRegistryError
+
+    calls = []
+
+    class FakeOdaClient:
+        async def call_tool(self, name, arguments):
+            calls.append((name, arguments))
+            return {"cart": {}}
+
+    tool_definitions = [{
+        "name": "manipulate_cart",
+        "description": "Modify the Oda shopping cart.",
+        "input_schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "operations": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "quantity": {"type": "integer"},
+                            "productId": {
+                                "anyOf": [{"type": "integer"}, {"type": "null"}],
+                            },
+                        },
+                        "required": ["quantity"],
+                    },
+                },
+            },
+            "required": ["operations"],
+        },
+    }]
+
+    supplied_names = {definition["name"] for definition in tool_definitions}
+    for tool_name in sorted(ODA_READ_ONLY_TOOLS | ODA_WRITE_TOOLS):
+        if tool_name in supplied_names:
+            continue
+        tool_definitions.append({
+            "name": tool_name,
+            "description": f"Fake definition for {tool_name}.",
+            "input_schema": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {},
+            },
+        })
+
+    registry = create_oda_tool_registry(
+        client=FakeOdaClient(),
+        tool_definitions=tool_definitions,
+    )
+
+    with pytest.raises(ToolRegistryError, match="write approval"):
+        await registry.execute(
+            "manipulate_cart",
+            {"operations": [{"quantity": 1, "productId": 123}]},
+            allow_write=False,
+        )
+
+    assert calls == []
+
+
+@pytest.mark.anyio
+async def test_oda_registry_allows_cart_write_with_approval():
+    from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
+    from src.oda_tools import create_oda_tool_registry
+
+    calls = []
+
+    class FakeOdaClient:
+        async def call_tool(self, name, arguments):
+            calls.append((name, arguments))
+            return {"cart": {"updated": True}}
+
+    manipulate_cart_schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "operations": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "quantity": {"type": "integer"},
+                        "productId": {
+                            "anyOf": [{"type": "integer"}, {"type": "null"}],
+                        },
+                    },
+                    "required": ["quantity"],
+                },
+            },
+            "intent": {"type": "string", "maxLength": 300},
+        },
+        "required": ["operations"],
+    }
+
+    tool_definitions = []
+    for tool_name in sorted(ODA_READ_ONLY_TOOLS | ODA_WRITE_TOOLS):
+        schema = (
+            manipulate_cart_schema
+            if tool_name == "manipulate_cart"
+            else {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {},
+            }
+        )
+        tool_definitions.append({
+            "name": tool_name,
+            "description": f"Fake definition for {tool_name}.",
+            "input_schema": schema,
+        })
+
+    registry = create_oda_tool_registry(
+        client=FakeOdaClient(),
+        tool_definitions=tool_definitions,
+    )
+    arguments = {
+        "operations": [{"quantity": 1, "productId": 123}],
+        "intent": "wants to add a test product",
+    }
+
+    result = await registry.execute(
+        "manipulate_cart",
+        arguments,
+        allow_write=True,
+    )
+
+    assert calls == [("manipulate_cart", arguments)]
+    assert result == {"cart": {"updated": True}}
+
+
+@pytest.mark.anyio
+async def test_oda_tool_runtime_builds_registry_and_closes_resources(oda_tool_definitions):
+    from src.oda_tools import OdaToolRuntime
+
+    events = []
+
+    class FakeCallbackServer:
+        async def start(self):
+            events.append("server.start")
+
+        async def stop(self):
+            events.append("server.stop")
+
+    class FakeOdaClient:
+        async def __aenter__(self):
+            events.append("client.enter")
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            events.append("client.exit")
+
+        async def list_tool_definitions(self):
+            events.append("client.list_tool_definitions")
+            return oda_tool_definitions
+
+        async def call_tool(self, name, arguments):
+            raise AssertionError("Registry construction must not execute tools")
+
+    runtime = OdaToolRuntime(
+        callback_server=FakeCallbackServer(),
+        oauth_client=FakeOdaClient(),
+    )
+
+    async with runtime as active:
+        assert len(active.registry.names()) == 25
+        assert sum(active.registry.get(name).read_only for name in active.registry.names()) == 18
+        assert events == [
+            "server.start",
+            "client.enter",
+            "client.list_tool_definitions",
+        ]
+
+    assert events == [
+        "server.start",
+        "client.enter",
+        "client.list_tool_definitions",
+        "client.exit",
+        "server.stop",
+    ]
+
+
+@pytest.mark.anyio
+async def test_oda_tool_runtime_registry_cannot_execute_after_exit(oda_tool_definitions):
+    from src.oda_tools import OdaToolRuntime
+
+    calls = []
+
+    class FakeCallbackServer:
+        async def start(self):
+            pass
+
+        async def stop(self):
+            pass
+
+    class FakeOdaClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            pass
+
+        async def list_tool_definitions(self):
+            return oda_tool_definitions
+
+        async def call_tool(self, name, arguments):
+            calls.append((name, arguments))
+            return {"products": []}
+
+    runtime = OdaToolRuntime(
+        callback_server=FakeCallbackServer(),
+        oauth_client=FakeOdaClient(),
+    )
+
+    async with runtime:
+        registry = runtime.registry
+
+    with pytest.raises(RuntimeError, match="not active"):
+        await registry.execute("product_search", {"query": "milk"})
+    assert calls == []
+
+    async with runtime:
+        with pytest.raises(RuntimeError, match="not active"):
+            await registry.execute("product_search", {"query": "milk"})
+        assert await runtime.registry.execute(
+            "product_search", {"query": "milk"}
+        ) == {"products": []}
+
+    assert calls == [("product_search", {"query": "milk"})]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("fail_metadata", [False, True])
+async def test_oda_tool_runtime_cleans_up_failed_start(oda_tool_definitions, fail_metadata):
+    from src.oda_tools import OdaToolRuntime
+
+    events = []
+
+    class FakeCallbackServer:
+        async def start(self):
+            events.append("server.start")
+
+        async def stop(self):
+            events.append("server.stop")
+
+    class FakeOdaClient:
+        async def __aenter__(self):
+            events.append("client.enter")
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            events.append("client.exit")
+            return True
+
+        async def list_tool_definitions(self):
+            if fail_metadata:
+                raise RuntimeError("metadata failed")
+            return [
+                definition
+                for definition in oda_tool_definitions
+                if definition["name"] != "manipulate_cart"
+            ]
+
+    runtime = OdaToolRuntime(
+        callback_server=FakeCallbackServer(),
+        oauth_client=FakeOdaClient(),
+    )
+
+    expected_error = RuntimeError if fail_metadata else ValueError
+    with pytest.raises(expected_error):
+        async with runtime:
+            pytest.fail("Startup should fail")
+
+    assert events == ["server.start", "client.enter", "client.exit", "server.stop"]
+
+
+@pytest.mark.anyio
+async def test_oda_tool_runtime_stops_server_if_client_connect_fails():
+    from src.oda_tools import OdaToolRuntime
+
+    events = []
+
+    class FakeCallbackServer:
+        async def start(self):
+            events.append("server.start")
+
+        async def stop(self):
+            events.append("server.stop")
+
+    class FakeOdaClient:
+        async def __aenter__(self):
+            events.append("client.enter")
+            raise RuntimeError("connection failed")
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            events.append("client.exit")
+
+    runtime = OdaToolRuntime(
+        callback_server=FakeCallbackServer(),
+        oauth_client=FakeOdaClient(),
+    )
+
+    with pytest.raises(RuntimeError, match="connection failed"):
+        async with runtime:
+            pytest.fail("Connection should fail")
+
+    assert events == ["server.start", "client.enter", "server.stop"]
+
+
+@pytest.mark.anyio
+async def test_oda_tool_runtime_stops_server_if_client_close_fails(oda_tool_definitions):
+    from src.oda_tools import OdaToolRuntime
+
+    events = []
+
+    class FakeCallbackServer:
+        async def start(self):
+            events.append("server.start")
+
+        async def stop(self):
+            events.append("server.stop")
+
+    class FakeOdaClient:
+        async def __aenter__(self):
+            events.append("client.enter")
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            events.append("client.exit")
+            raise RuntimeError("close failed")
+
+        async def list_tool_definitions(self):
+            return oda_tool_definitions
+
+        async def call_tool(self, name, arguments):
+            pytest.fail("Closed client must not be called")
+
+    runtime = OdaToolRuntime(
+        callback_server=FakeCallbackServer(),
+        oauth_client=FakeOdaClient(),
+    )
+
+    with pytest.raises(RuntimeError, match="close failed"):
+        async with runtime:
+            registry = runtime.registry
+
+    assert events == ["server.start", "client.enter", "client.exit", "server.stop"]
+    with pytest.raises(RuntimeError, match="not active"):
+        await registry.execute("product_search", {"query": "milk"})
+
+
+def test_create_live_oda_tool_runtime_uses_injected_flow():
+    from src.oda_tools import OdaToolRuntime, create_live_oda_tool_runtime
+
+    callback_server = object()
+    oauth_client = object()
+    calls = []
+
+    def fake_flow_factory():
+        calls.append("create")
+        return {
+            "callback_server": callback_server,
+            "oauth_client": oauth_client,
+        }
+
+    runtime = create_live_oda_tool_runtime(flow_factory=fake_flow_factory)
+
+    assert isinstance(runtime, OdaToolRuntime)
+    assert runtime.callback_server is callback_server
+    assert runtime.oauth_client is oauth_client
+    assert calls == ["create"]
+
+
+def test_create_live_oda_tool_runtime_uses_default_flow(monkeypatch):
+    import src.oda_mcp as module
+    from src.oda_tools import create_live_oda_tool_runtime
+
+    callback_server = object()
+    oauth_client = object()
+    monkeypatch.setattr(
+        module,
+        "create_oda_read_only_oauth_flow",
+        lambda: {"callback_server": callback_server, "oauth_client": oauth_client},
+    )
+
+    runtime = create_live_oda_tool_runtime()
+
+    assert runtime.callback_server is callback_server
+    assert runtime.oauth_client is oauth_client

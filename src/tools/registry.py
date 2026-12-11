@@ -5,6 +5,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+import jsonschema
+
 ToolHandler = Callable[..., Mapping[str, Any] | Awaitable[Mapping[str, Any]]]
 
 
@@ -108,24 +110,28 @@ class ToolRegistry:
 
 
 def _validate_arguments(schema: Mapping[str, Any], arguments: Mapping[str, Any]) -> None:
-    properties = schema.get("properties", {})
-    if not isinstance(properties, Mapping):
-        raise ToolRegistryError("Tool parameter schema has invalid properties.")
-
-    allowed = set(properties)
-    unknown = sorted(set(arguments) - allowed)
-    if unknown:
-        raise ToolArgumentsError(f"Unsupported arguments: {', '.join(unknown)}")
-
-    required = schema.get("required", [])
-    missing = [name for name in required if name not in arguments]
-    if missing:
-        raise ToolArgumentsError(f"Missing required arguments: {', '.join(missing)}")
-
-    for name, value in arguments.items():
-        specification = properties.get(name, {})
-        expected = specification.get("type") if isinstance(specification, Mapping) else None
-        if expected == "string" and not isinstance(value, str):
-            raise ToolArgumentsError(f"Argument {name} must be a string.")
-        if expected == "boolean" and not isinstance(value, bool):
-            raise ToolArgumentsError(f"Argument {name} must be a boolean.")
+    effective_schema = dict(schema)
+    effective_schema.setdefault("additionalProperties", False)
+    try:
+        jsonschema.validate(instance=dict(arguments), schema=effective_schema)
+    except jsonschema.ValidationError as exc:
+        if not exc.absolute_path and exc.validator == "required":
+            missing = [name for name in exc.validator_value if name not in arguments]
+            raise ToolArgumentsError(
+                f"Missing required arguments: {', '.join(missing)}"
+            ) from exc
+        if not exc.absolute_path and exc.validator == "additionalProperties":
+            properties = exc.schema.get("properties", {})
+            if not exc.schema.get("patternProperties"):
+                unknown = sorted(set(arguments) - set(properties))
+                raise ToolArgumentsError(
+                    f"Unsupported arguments: {', '.join(unknown)}"
+                ) from exc
+        path = ".".join(str(part) for part in exc.absolute_path)
+        if path:
+            message = f"Invalid argument at {path}: {exc.message}"
+        else:
+            message = f"Invalid arguments: {exc.message}"
+        raise ToolArgumentsError(message) from exc
+    except jsonschema.SchemaError as exc:
+        raise ToolRegistryError("Tool parameter schema is invalid.") from exc

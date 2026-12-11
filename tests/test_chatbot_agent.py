@@ -40,6 +40,50 @@ def test_chatbot_preserves_injected_job_agent_runtime(
     assert chatbot.job_agent_runtime is runtime
 
 
+def test_chatbot_defers_oda_runtime_and_builds_dedicated_loop(monkeypatch, tmp_path):
+    created_loops = []
+
+    class FakeAgentLoop:
+        def __init__(self, **kwargs):
+            created_loops.append(kwargs)
+
+    def fake_runtime_factory():
+        pytest.fail("Chatbot initialization must not start Oda")
+
+    def no_job_database():
+        raise ValueError("No job database configured")
+
+    monkeypatch.setattr(chatbot_module, "AgentLoop", FakeAgentLoop)
+    monkeypatch.setattr(chatbot_module, "create_live_oda_tool_runtime", fake_runtime_factory)
+    monkeypatch.setattr(chatbot_module, "get_job_database_path", no_job_database)
+    monkeypatch.setattr(chatbot_module, "get_project_agent_root", lambda agent_id: tmp_path)
+    monkeypatch.setattr(
+        chatbot_module, "create_default_tool_registry", lambda *, project_root=None: object()
+    )
+    for dependency in (
+        "Memory",
+        "EmbeddingService",
+        "DocumentRAG",
+        "WebSearchService",
+        "SearchQueryBuilder",
+        "WebResultRanker",
+        "TemporalConsistencyPass",
+    ):
+        monkeypatch.setattr(chatbot_module, dependency, lambda: object())
+
+    chatbot = Chatbot()
+    assert chatbot.oda_runtime_factory is fake_runtime_factory
+    assert len(created_loops) == 3
+
+    registry = object()
+    chatbot.oda_loop_factory(registry)
+    assert created_loops[-1] == {
+        "model": config.AGENT_MODEL,
+        "registry": registry,
+        "chat_model": chatbot_module.ollama,
+    }
+
+
 def test_timeplan_instruction_requires_both_test_commands():
     instruction = PROJECT_AGENT_INSTRUCTIONS[
         "timeplan"
@@ -719,6 +763,16 @@ def test_job_agent_has_dedicated_agent_instruction():
     assert "jobs.db" in instruction.lower()
 
 
+def test_oda_agent_has_dedicated_agent_instruction():
+    from src.chatbot import PROJECT_AGENT_INSTRUCTIONS
+
+    assert "oda" in PROJECT_AGENT_INSTRUCTIONS
+
+    instruction = PROJECT_AGENT_INSTRUCTIONS["oda"]
+
+    assert "Oda" in instruction
+
+
 def test_job_agent_instruction_uses_action_queue_for_urgent_jobs():
     from src.chatbot import PROJECT_AGENT_INSTRUCTIONS
 
@@ -867,6 +921,335 @@ def test_job_agent_does_not_use_project_root(
     ]
 
     assert "job-agent" not in chatbot.project_agent_loops
+
+
+@pytest.mark.anyio
+async def test_agent_chat_routes_oda_inside_runtime_lifecycle():
+    from src.agent_loop import AgentLoopResult
+    from src.chatbot import Chatbot
+
+    events = []
+    observed = {}
+
+    class FakeRegistry:
+        pass
+
+    class FakeOdaRuntime:
+        def __init__(self):
+            self.registry = None
+
+        async def __aenter__(self):
+            events.append("runtime.enter")
+            self.registry = FakeRegistry()
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            events.append("runtime.exit")
+            self.registry = None
+
+    class FakeOdaLoop:
+        async def run(self, messages):
+            events.append("oda.run")
+            observed["messages"] = messages
+            return AgentLoopResult(
+                content="Oda response",
+                messages=messages,
+                tool_executions=[],
+                rounds=1,
+            )
+
+    class ForbiddenLoop:
+        async def run(self, messages):
+            raise AssertionError("Oda request must not use another agent loop")
+
+    runtime = FakeOdaRuntime()
+    chatbot = object.__new__(Chatbot)
+    chatbot.agent_loop = ForbiddenLoop()
+    chatbot.job_agent_loop = ForbiddenLoop()
+    chatbot.project_agent_loops = {
+        "timeplan": ForbiddenLoop(),
+        "lokal-booking-drammen": ForbiddenLoop(),
+    }
+    chatbot.oda_runtime_factory = lambda: runtime
+
+    def create_oda_loop(registry):
+        assert registry is runtime.registry
+        return FakeOdaLoop()
+
+    chatbot.oda_loop_factory = create_oda_loop
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat("Finn melk hos Oda", agent_id="oda")
+
+    assert result.content == "Oda response"
+    assert events == ["runtime.enter", "oda.run", "runtime.exit"]
+    assert observed["messages"][1] == {
+        "role": "system",
+        "content": PROJECT_AGENT_INSTRUCTIONS["oda"],
+    }
+
+
+@pytest.mark.anyio
+async def test_oda_agent_blocks_write_and_closes_runtime():
+    from src.agent_loop import AgentLoop, AgentPermissionError
+    from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
+    from src.oda_tools import create_oda_tool_registry
+
+    events = []
+    calls = []
+
+    class FakeOdaClient:
+        async def call_tool(self, name, arguments):
+            calls.append((name, arguments))
+            return {}
+
+    definitions = [{
+        "name": name,
+        "description": "Synthetic tool.",
+        "input_schema": {"type": "object", "properties": {}},
+    } for name in sorted(ODA_READ_ONLY_TOOLS | ODA_WRITE_TOOLS)]
+
+    class FakeRuntime:
+        async def __aenter__(self):
+            events.append("runtime.enter")
+            self.registry = create_oda_tool_registry(
+                client=FakeOdaClient(),
+                tool_definitions=definitions,
+            )
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            events.append("runtime.exit")
+
+    class FakeModel:
+        def chat(self, *, model, messages, tools):
+            return {
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "function": {"name": "manipulate_cart", "arguments": {}},
+                    }],
+                },
+            }
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_runtime_factory = FakeRuntime
+    chatbot.oda_loop_factory = lambda registry: AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+
+    with pytest.raises(AgentPermissionError):
+        await chatbot.agent_chat("Legg melk i handlekurven", agent_id="oda")
+
+    assert calls == []
+    assert events == ["runtime.enter", "runtime.exit"]
+
+
+@pytest.mark.anyio
+async def test_oda_agent_can_use_read_only_product_search():
+    import json
+    from copy import deepcopy
+
+    from src.agent_loop import AgentLoop
+    from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
+    from src.oda_tools import create_oda_tool_registry
+
+    events = []
+    client_calls = []
+    model_messages = []
+
+    class FakeOdaClient:
+        async def call_tool(self, name, arguments):
+            events.append("client.call_tool")
+            client_calls.append((name, arguments))
+            return {"products": [{"name": "Test milk"}]}
+
+    tool_definitions = []
+    for tool_name in sorted(ODA_READ_ONLY_TOOLS | ODA_WRITE_TOOLS):
+        if tool_name == "product_search":
+            schema = {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            }
+        else:
+            schema = {"type": "object", "additionalProperties": False, "properties": {}}
+        tool_definitions.append({
+            "name": tool_name,
+            "description": f"Fake definition for {tool_name}.",
+            "input_schema": schema,
+        })
+
+    registry = create_oda_tool_registry(
+        client=FakeOdaClient(),
+        tool_definitions=tool_definitions,
+    )
+
+    class FakeOdaRuntime:
+        async def __aenter__(self):
+            events.append("runtime.enter")
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            events.append("runtime.exit")
+
+    class FakeModel:
+        def chat(self, *, model, messages, tools):
+            events.append("model.chat")
+            model_messages.append(deepcopy(messages))
+            if len(model_messages) == 1:
+                return {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "function": {
+                                "name": "product_search",
+                                "arguments": {"query": "milk"},
+                            },
+                        }],
+                    },
+                }
+            return {"message": {"role": "assistant", "content": "I found Test milk."}}
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_runtime_factory = FakeOdaRuntime
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model",
+        registry=oda_registry,
+        chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat("Finn melk hos Oda", agent_id="oda")
+
+    assert result.content == "I found Test milk."
+    assert client_calls == [("product_search", {"query": "milk"})]
+    tool_message = model_messages[1][-1]
+    assert tool_message["role"] == "tool"
+    assert tool_message["tool_name"] == "product_search"
+    assert json.loads(tool_message["content"]) == {"products": [{"name": "Test milk"}]}
+    assert events == [
+        "runtime.enter",
+        "model.chat",
+        "client.call_tool",
+        "model.chat",
+        "runtime.exit",
+    ]
+
+
+@pytest.mark.anyio
+async def test_oda_agent_blocks_cart_write_without_approval():
+    from src.agent_loop import AgentLoop, AgentPermissionError
+    from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
+    from src.oda_tools import create_oda_tool_registry
+
+    client_calls = []
+    events = []
+
+    class FakeOdaClient:
+        async def call_tool(self, name, arguments):
+            client_calls.append((name, arguments))
+            raise AssertionError("Oda client must not be called without write approval")
+
+    manipulate_cart_schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "operations": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "quantity": {"type": "integer"},
+                        "productId": {
+                            "anyOf": [{"type": "integer"}, {"type": "null"}],
+                        },
+                    },
+                    "required": ["quantity"],
+                },
+            },
+            "intent": {"type": "string", "maxLength": 300},
+        },
+        "required": ["operations"],
+    }
+
+    tool_definitions = [{
+        "name": tool_name,
+        "description": f"Fake definition for {tool_name}.",
+        "input_schema": (
+            manipulate_cart_schema
+            if tool_name == "manipulate_cart"
+            else {"type": "object", "additionalProperties": False, "properties": {}}
+        ),
+    } for tool_name in sorted(ODA_READ_ONLY_TOOLS | ODA_WRITE_TOOLS)]
+
+    registry = create_oda_tool_registry(
+        client=FakeOdaClient(),
+        tool_definitions=tool_definitions,
+    )
+
+    class FakeOdaRuntime:
+        async def __aenter__(self):
+            events.append("runtime.enter")
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            events.append("runtime.exit")
+
+    class FakeModel:
+        def chat(self, *, model, messages, tools):
+            return {
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "function": {
+                            "name": "manipulate_cart",
+                            "arguments": {
+                                "operations": [{"quantity": 1, "productId": 123}],
+                                "intent": "wants to add a test product",
+                            },
+                        },
+                    }],
+                },
+            }
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_runtime_factory = FakeOdaRuntime
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model",
+        registry=oda_registry,
+        chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    with pytest.raises(AgentPermissionError):
+        await chatbot.agent_chat("Legg testproduktet i Oda-handlekurven", agent_id="oda")
+
+    assert client_calls == []
+    assert events == ["runtime.enter", "runtime.exit"]
 
 
 @pytest.mark.anyio
@@ -1284,6 +1667,17 @@ def test_agent_selector_includes_job_agent():
     assert 'value="lokal-booking-drammen"' in html
     assert 'value="job-agent"' in html
     assert ">JobAgent<" in html
+
+
+def test_agent_selector_includes_oda():
+    from pathlib import Path
+
+    html = Path("web/index.html").read_text(
+        encoding="utf-8"
+    )
+
+    assert 'value="oda"' in html
+
 
 def test_job_agent_instruction_uses_web_search_to_find_job_urls():
     from src.chatbot import PROJECT_AGENT_INSTRUCTIONS

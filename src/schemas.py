@@ -28,6 +28,7 @@ class AgentChatRequest(BaseModel):
         "timeplan",
         "lokal-booking-drammen",
         "job-agent",
+        "oda",
     ] | None = None
 
 

@@ -18,6 +18,17 @@ def test_agent_chat_request_accepts_job_agent():
     assert request.agent_id == "job-agent"
 
 
+def test_agent_chat_request_accepts_oda():
+    from src.schemas import AgentChatRequest
+
+    request = AgentChatRequest(
+        message="Finn melk hos Oda",
+        agent_id="oda",
+    )
+
+    assert request.agent_id == "oda"
+
+
 def test_agent_tool_execution_response_includes_arguments():
     from src.schemas import AgentToolExecutionResponse
 

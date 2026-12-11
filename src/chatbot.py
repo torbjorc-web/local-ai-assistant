@@ -18,6 +18,7 @@ from src.config import (
     SYSTEM_PROMPT,
 )
 from src.project_agents import get_project_agent_root
+from src.oda_tools import create_live_oda_tool_runtime
 from src.embeddings import EmbeddingService
 from src.memory import Memory
 from src.rag import DocumentRAG
@@ -53,6 +54,17 @@ PROJECT_AGENT_INSTRUCTIONS = {
         "Du er prosjektagent for Lokal-Booking-Drammen. "
         "Du skal hjelpe med utvikling og videreutvikling av "
         "Lokal-Booking-Drammen."
+    ),
+    "oda": (
+        "You are the dedicated Oda grocery-shopping agent. "
+        "Use only the Oda tools made available to this agent. "
+        "Prefer read-only tools for searching, inspecting products, "
+        "recipes, carts, orders, lists, and delivery information. "
+        "Tools that modify the cart, lists, delivery selection, or "
+        "other Oda state require explicit write approval before execution. "
+        "Never bypass tool write approval. "
+        "Unknown Oda tools must not be used. "
+        "Do not perform checkout or payment."
     ),
     "job-agent": (
         "Du er JobAgent. "
@@ -116,6 +128,12 @@ class Chatbot:
             registry=create_default_tool_registry(
                 project_root=project_root,
             ),
+            chat_model=ollama,
+        )
+        self.oda_runtime_factory = create_live_oda_tool_runtime
+        self.oda_loop_factory = lambda registry: AgentLoop(
+            model=AGENT_MODEL,
+            registry=registry,
             chat_model=ollama,
         )
         self.job_agent_loop = None
@@ -668,48 +686,53 @@ class Chatbot:
                     },
                 )
 
-        agent_loop = self.agent_loop
-
-        if agent_id == "job-agent":
-            job_agent_loop = getattr(
-                self,
-                "job_agent_loop",
-                None,
-            )
-
-            if job_agent_loop is not None:
-                agent_loop = job_agent_loop
-
-        elif agent_id is not None:
-            agent_loop = getattr(
-                self,
-                "project_agent_loops",
-                {},
-            ).get(
-                agent_id,
-                self.agent_loop,
-            )
-
-        allowed_tools = None
-
-        if (
-            agent_id == "job-agent"
-            and "konkrete stillingsannonsen" in user_input.lower()
-        ):
-            allowed_tools = [
-                "job_find_advertisement",
-                "job_verify_advertisement",
-            ]
-
-        if allowed_tools is None:
-            result = await agent_loop.run(
-                messages_with_context
-            )
+        if agent_id == "oda":
+            async with self.oda_runtime_factory() as oda_runtime:
+                oda_loop = self.oda_loop_factory(oda_runtime.registry)
+                result = await oda_loop.run(messages_with_context)
         else:
-            result = await agent_loop.run(
-                messages_with_context,
-                allowed_tools=allowed_tools,
-            )
+            agent_loop = self.agent_loop
+
+            if agent_id == "job-agent":
+                job_agent_loop = getattr(
+                    self,
+                    "job_agent_loop",
+                    None,
+                )
+
+                if job_agent_loop is not None:
+                    agent_loop = job_agent_loop
+
+            elif agent_id is not None:
+                agent_loop = getattr(
+                    self,
+                    "project_agent_loops",
+                    {},
+                ).get(
+                    agent_id,
+                    self.agent_loop,
+                )
+
+            allowed_tools = None
+
+            if (
+                agent_id == "job-agent"
+                and "konkrete stillingsannonsen" in user_input.lower()
+            ):
+                allowed_tools = [
+                    "job_find_advertisement",
+                    "job_verify_advertisement",
+                ]
+
+            if allowed_tools is None:
+                result = await agent_loop.run(
+                    messages_with_context
+                )
+            else:
+                result = await agent_loop.run(
+                    messages_with_context,
+                    allowed_tools=allowed_tools,
+                )
 
         assistant_message = (
             self._apply_temporal_consistency(
