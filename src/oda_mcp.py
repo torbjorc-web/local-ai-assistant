@@ -35,6 +35,71 @@ ODA_OAUTH_CALLBACK_URL = (
     f"{ODA_OAUTH_CALLBACK_PATH}"
 )
 
+ODA_TOOL_READ_ONLY = "read_only"
+ODA_TOOL_WRITE_REQUIRES_APPROVAL = "write_requires_approval"
+
+ODA_READ_ONLY_TOOLS = {
+    "product_search",
+    "recipe_search",
+    "get_category",
+    "get_brand",
+    "likely_to_buy",
+    "unique_for_you",
+    "similar_and_related_products",
+    "get_cart",
+    "order_tracking",
+    "get_orders",
+    "get_delivery_addresses",
+    "get_delivery_slots",
+    "get_order",
+    "get_product_lists",
+    "get_dinner_lists",
+    "get_product_list",
+    "get_liked_recipes",
+    "get_purchased_recipes",
+}
+
+ODA_WRITE_TOOLS = {
+    "manipulate_cart",
+    "clear_cart",
+    "feedback",
+    "select_delivery_slot",
+    "create_product_list",
+    "manipulate_product_list",
+    "delete_product_list",
+}
+
+
+def classify_oda_tool(tool_name: str) -> str:
+    if tool_name in ODA_READ_ONLY_TOOLS:
+        return ODA_TOOL_READ_ONLY
+
+    if tool_name in ODA_WRITE_TOOLS:
+        return ODA_TOOL_WRITE_REQUIRES_APPROVAL
+
+    raise ValueError(f"Unclassified Oda tool: {tool_name}")
+
+
+async def execute_oda_tool(
+    *,
+    client,
+    tool_name: str,
+    arguments: dict,
+    allow_write: bool = False,
+):
+    classification = classify_oda_tool(tool_name)
+
+    if (
+        classification == ODA_TOOL_WRITE_REQUIRES_APPROVAL
+        and not allow_write
+    ):
+        raise PermissionError("Oda write tool requires write approval")
+
+    return await client.call_tool(
+        tool_name,
+        arguments,
+    )
+
 
 def get_oda_oauth_storage_path() -> Path:
     configured_path = os.environ.get(
@@ -365,6 +430,18 @@ class OdaMcpClient:
             for tool in result.tools
         ]
 
+    async def list_tool_definitions(self) -> list[dict]:
+        result = await self.client.list_tools()
+
+        return [
+            {
+                "name": tool.name,
+                "description": tool.description,
+                "input_schema": tool.input_schema,
+            }
+            for tool in result.tools
+        ]
+
     async def call_tool(
         self,
         name: str,
@@ -499,3 +576,14 @@ async def list_oda_tools() -> list[str]:
         callback_server=flow["callback_server"],
         oauth_client=flow["oauth_client"],
     )
+
+
+async def list_oda_tool_definitions() -> list[dict]:
+    flow = create_oda_read_only_oauth_flow()
+    await flow["callback_server"].start()
+
+    try:
+        async with flow["oauth_client"] as client:
+            return await client.list_tool_definitions()
+    finally:
+        await flow["callback_server"].stop()

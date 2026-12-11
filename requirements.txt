@@ -17,6 +17,7 @@ python-multipart
 
 # MCP
 mcp==2.3.0
+jsonschema>=4.20.0
 
 # Browser automation
 playwright

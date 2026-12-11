@@ -94,6 +94,23 @@ def test_agent_chat_route_passes_agent_id(client, monkeypatch):
     )
 
 
+def test_agent_chat_route_passes_oda_agent_id(client, monkeypatch):
+    chatbot = SimpleNamespace(
+        agent_chat=AsyncMock(
+            return_value=AgentLoopResult(content="Oda response", messages=[], rounds=1)
+        )
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_chatbot, lambda: chatbot)
+
+    response = client.post(
+        "/agent/chat",
+        json={"message": "Finn melk hos Oda", "agent_id": "oda"},
+    )
+
+    assert response.status_code == 200
+    chatbot.agent_chat.assert_awaited_once_with("Finn melk hos Oda", agent_id="oda")
+
+
 def test_agent_chat_route_rejects_empty_message(client, monkeypatch):
     agent_chat = AsyncMock()
     chatbot = SimpleNamespace(agent_chat=agent_chat)
