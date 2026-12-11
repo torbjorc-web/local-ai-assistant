@@ -236,9 +236,17 @@ try {
         $runnerArgs += "--dry-run"
     }
 
-    $output = & docker @runnerArgs 2>&1
+    $previousErrorActionPreference = $ErrorActionPreference
 
-    $exitCode = $LASTEXITCODE
+    try {
+        $ErrorActionPreference = "Continue"
+
+        $output = & docker @runnerArgs 2>&1
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
 
     foreach ($line in $output) {
         Write-JobAgentLog $line
