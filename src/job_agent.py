@@ -6,7 +6,7 @@ import tomllib
 from dataclasses import dataclass
 from json import JSONDecodeError
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from ollama import RequestError, ResponseError
 
@@ -633,6 +633,7 @@ def default_job_search_profile(
             "digitaliseringsrådgiver",
             "Power BI",
             "dataanalyse",
+            "data engineer",
             "teknisk applikasjonsstøtte",
             "teknisk systemstøtte",
             "Microsoft 365",
@@ -743,6 +744,8 @@ def search_jobs(
     search_service,
     db_path=None,
     diagnostics=None,
+    result_page_discovery_func=None,
+    result_page_requests=None,
 ) -> list:
     queries = build_job_search_queries(profile)
 
@@ -794,7 +797,14 @@ def search_jobs(
 
         search_results_count += len(search_results)
 
+        direct_results_for_query = 0
+        finn_result_pages = []
+
         for result in search_results:
+            if is_finn_job_search_url(result.url):
+                finn_result_pages.append(result)
+                continue
+
             if not is_job_source_url(result.url):
                 source_url_rejected += 1
                 if len(source_url_rejected_samples) < 10:
@@ -831,6 +841,75 @@ def search_jobs(
                     "content": result.content,
                 }
             )
+            direct_results_for_query += 1
+
+        if (
+            direct_results_for_query == 0
+            and finn_result_pages
+            and result_page_requests is not None
+        ):
+            result_page = finn_result_pages[0]
+
+            result_page_requests.append(
+                {
+                    "query": query,
+                    "page_url": result_page.url,
+                    "max_candidates": 10,
+                }
+            )
+
+        if (
+            direct_results_for_query == 0
+            and finn_result_pages
+            and result_page_discovery_func is not None
+        ):
+            result_page = finn_result_pages[0]
+
+            try:
+                discovered = result_page_discovery_func(
+                    query=query,
+                    page_url=result_page.url,
+                    max_candidates=10,
+                )
+            except (
+                RuntimeError,
+                OSError,
+                JSONDecodeError,
+                RequestError,
+                ResponseError,
+            ) as error:
+                logging.getLogger(__name__).warning(
+                    "FINN result-page discovery failed "
+                    "for %r: %s",
+                    result_page.url,
+                    error,
+                )
+                discovered = []
+
+            for candidate in discovered:
+                url = candidate.get("url")
+
+                if not url or not is_job_source_url(url):
+                    continue
+
+                if url in seen_urls:
+                    url_duplicates += 1
+                    continue
+
+                seen_urls.add(url)
+
+                if (
+                    db_path is not None
+                    and find_job_by_url(
+                        db_path,
+                        url,
+                    )
+                    is not None
+                ):
+                    database_duplicates += 1
+                    continue
+
+                results.append(candidate)
 
     if diagnostics is not None:
         diagnostics.update(
@@ -857,6 +936,7 @@ def discover_job_candidates(
     search_jobs_func=search_jobs,
     db_path=None,
     diagnostics=None,
+    result_page_requests=None,
 ) -> list:
     candidates = []
     seen_urls = set()
@@ -908,11 +988,23 @@ def discover_job_candidates(
     web_diagnostics = (
         {} if diagnostics is not None else None
     )
+    search_kwargs = {
+        "search_service": search_service,
+        "db_path": db_path,
+        "diagnostics": web_diagnostics,
+    }
+
+    if (
+        result_page_requests is not None
+        and search_jobs_func is search_jobs
+    ):
+        search_kwargs["result_page_requests"] = (
+            result_page_requests
+        )
+
     web_candidates = search_jobs_func(
         profile,
-        search_service=search_service,
-        db_path=db_path,
-        diagnostics=web_diagnostics,
+        **search_kwargs,
     )
 
     if diagnostics is not None:
@@ -1305,6 +1397,25 @@ def format_daily_job_recommendations(
     return "\n\n".join(formatted)
 
 
+async def read_finn_result_page_candidates(
+    *,
+    query: str,
+    page_url: str,
+    page_reader,
+    max_candidates: int = 10,
+) -> list[dict]:
+    page = await page_reader.read_page(
+        page_url
+    )
+
+    return discover_finn_result_page_candidates(
+        query=query,
+        page_url=page.url,
+        snapshot=page.snapshot,
+        max_candidates=max_candidates,
+    )
+
+
 async def run_daily_job_workflow(
     *,
     today,
@@ -1321,10 +1432,15 @@ async def run_daily_job_workflow(
     ),
     persist_candidate_func=add_job_candidate,
     verify_action_queue_job_func=verify_action_queue_job,
+    find_job_advertisement_func=find_job_advertisement,
+    read_finn_result_page_candidates_func=(
+        read_finn_result_page_candidates
+    ),
 ) -> dict:
     from datetime import date
 
     discovery_diagnostics = {}
+    result_page_requests = []
     discovery_kwargs = {
         "search_service": search_service,
         "arbeidsplassen_provider": arbeidsplassen_provider,
@@ -1336,11 +1452,67 @@ async def run_daily_job_workflow(
         discovery_kwargs["search_jobs_func"] = (
             search_jobs_func
         )
+        discovery_kwargs["result_page_requests"] = (
+            result_page_requests
+        )
 
     new_candidates = discover_candidates_func(
         default_job_search_profile(),
         **discovery_kwargs,
     )
+
+    existing_candidate_urls = {
+        candidate.get("url")
+        for candidate in new_candidates
+        if candidate.get("url")
+    }
+
+    for request in result_page_requests:
+        try:
+            discovered_candidates = (
+                await read_finn_result_page_candidates_func(
+                    query=request["query"],
+                    page_url=request["page_url"],
+                    page_reader=page_reader,
+                    max_candidates=request["max_candidates"],
+                )
+            )
+        except (
+            RuntimeError,
+            OSError,
+            JSONDecodeError,
+            RequestError,
+            ResponseError,
+        ) as error:
+            logging.getLogger(__name__).warning(
+                "FINN result-page read failed "
+                "for %r: %s",
+                request["page_url"],
+                error,
+            )
+            continue
+
+        for candidate in discovered_candidates:
+            candidate_url = candidate.get("url")
+
+            if not candidate_url:
+                continue
+
+            if candidate_url in existing_candidate_urls:
+                continue
+
+            if (
+                db_path is not None
+                and find_job_by_url(
+                    db_path,
+                    candidate_url,
+                )
+                is not None
+            ):
+                continue
+
+            existing_candidate_urls.add(candidate_url)
+            new_candidates.append(candidate)
 
     evaluated_candidates = []
     duplicate_count = 0
@@ -1416,6 +1588,26 @@ async def run_daily_job_workflow(
     recommendations = []
 
     for job in action_queue:
+        job_url = job.get("JobURL")
+
+        if (
+            verify_action_queue_job_func is not None
+            and job_url
+            and not is_job_source_url(job_url)
+            and find_job_advertisement_func is not None
+        ):
+            advertisement = find_job_advertisement_func(
+                position=job["Position"],
+                company=job["CompanyName"],
+                search_service=search_service,
+            )
+
+            preferred = advertisement.get("preferred")
+
+            if preferred and preferred.get("url"):
+                job = dict(job)
+                job["JobURL"] = preferred["url"]
+
         if verify_action_queue_job_func is not None:
             verification = await verify_action_queue_job_func(
                 job,
@@ -1515,6 +1707,114 @@ async def run_daily_job_workflow(
         "duplicate_count": duplicate_count,
         "created_count": created_count,
     }
+
+
+def is_finn_job_search_url(
+    url: str,
+) -> bool:
+    parsed = urlparse(url)
+
+    hostname = (
+        parsed.hostname
+        or ""
+    ).lower()
+
+    if hostname.startswith("www."):
+        hostname = hostname[4:]
+
+    if hostname != "finn.no":
+        return False
+
+    path = parsed.path.rstrip("/")
+
+    return path == "/job/search"
+
+
+def extract_finn_job_ad_urls(
+    page_url: str,
+    snapshot: str,
+) -> list[str]:
+    import re
+
+    urls = []
+    seen = set()
+
+    hrefs = re.findall(
+        r'href=["\']([^"\']+)["\']',
+        snapshot,
+        flags=re.IGNORECASE,
+    )
+
+    for href in hrefs:
+        url = urljoin(page_url, href)
+        parsed = urlparse(url)
+
+        hostname = (
+            parsed.hostname
+            or ""
+        ).lower()
+
+        if hostname.startswith("www."):
+            hostname = hostname[4:]
+
+        if hostname != "finn.no":
+            continue
+
+        path = parsed.path.rstrip("/")
+
+        if not path.startswith("/job/ad/"):
+            continue
+
+        parts = path.split("/")
+
+        if (
+            len(parts) != 4
+            or not parts[-1].isdigit()
+        ):
+            continue
+
+        normalized_url = (
+            f"https://www.finn.no{path}"
+        )
+
+        if normalized_url in seen:
+            continue
+
+        seen.add(normalized_url)
+        urls.append(normalized_url)
+
+    return urls
+
+
+def discover_finn_result_page_candidates(
+    *,
+    query: str,
+    page_url: str,
+    snapshot: str,
+    max_candidates: int = 10,
+) -> list[dict]:
+    if (
+        isinstance(max_candidates, bool)
+        or not isinstance(max_candidates, int)
+        or max_candidates < 1
+    ):
+        raise ValueError(
+            "max_candidates must be a positive integer"
+        )
+
+    urls = extract_finn_job_ad_urls(
+        page_url=page_url,
+        snapshot=snapshot,
+    )
+
+    return [
+        {
+            "source": "finn_result_page",
+            "query": query,
+            "url": url,
+        }
+        for url in urls[:max_candidates]
+    ]
 
 
 def is_job_source_url(
