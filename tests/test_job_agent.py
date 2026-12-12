@@ -370,6 +370,32 @@ def test_repository_job_search_config_exists_and_is_default():
     )
 
 
+def test_verified_discovery_domains_are_loaded_from_config():
+    from src.job_agent import get_verified_discovery_domains
+
+    config = {
+        "verified_discovery_domains": [
+            "example-employer.no",
+            "example.webcruiter.com",
+        ]
+    }
+
+    domains = get_verified_discovery_domains(config)
+
+    assert domains == {
+        "example-employer.no",
+        "example.webcruiter.com",
+    }
+
+
+def test_verified_discovery_domains_default_to_empty_set():
+    from src.job_agent import get_verified_discovery_domains
+
+    domains = get_verified_discovery_domains({})
+
+    assert domains == set()
+
+
 def test_default_job_search_profile_is_broad():
     from src.job_agent import (
         build_job_search_queries,
@@ -4650,9 +4676,10 @@ def test_discover_job_candidates_includes_arbeidsplassen_candidates():
     }
 
     arbeidsplassen_candidate = {
+        "source": "arbeidsplassen",
         "title": "Systemforvalter",
         "url": (
-            "https://example.test/"
+            "https://pam-stilling-feed.nav.no/"
             "api/v1/feedentry/entry-123"
         ),
         "content": "Arbeidsplassen candidate",
@@ -4748,6 +4775,82 @@ def test_discover_job_candidates_keeps_eika_data_engineer_ahv():
     ]
 
 
+def test_discovery_flow_rejects_url_from_unverified_domain():
+    from src.job_agent import discover_job_candidates
+
+    profile = {
+        "preferred_roles": ["data engineer"],
+        "preferred_locations": ["Oslo"],
+        "verified_discovery_domains": ["example-employer.no"],
+    }
+    verified_url = "https://careers.example-employer.no/jobs/123"
+    unknown_url = "https://unknown-jobs.example/jobs/123"
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path=None,
+        diagnostics=None,
+    ):
+        return [
+            {"url": verified_url},
+            {"url": unknown_url},
+        ]
+
+    candidates = discover_job_candidates(
+        profile,
+        search_service=object(),
+        search_jobs_func=fake_search_jobs,
+    )
+
+    assert [candidate["url"] for candidate in candidates] == [verified_url]
+
+
+def test_discovery_flow_keeps_verified_employer_from_search_results():
+    from src.job_agent import discover_job_candidates
+    from src.web_search import WebSearchResult
+
+    verified_url = "https://careers.example-employer.no/jobs/123"
+    unknown_url = "https://unknown-jobs.example/jobs/123"
+
+    class FakeWebSearchService:
+        def search(self, query, time_range=None):
+            return [
+                WebSearchResult(title="Verified", url=verified_url, content=""),
+                WebSearchResult(title="Unknown", url=unknown_url, content=""),
+            ]
+
+    candidates = discover_job_candidates(
+        {
+            "preferred_roles": ["data engineer"],
+            "preferred_locations": ["Oslo"],
+            "verified_discovery_domains": ["example-employer.no"],
+        },
+        search_service=FakeWebSearchService(),
+    )
+
+    assert [candidate["url"] for candidate in candidates] == [verified_url]
+
+
+def test_discovery_flow_without_verified_domains_keeps_known_sources_only():
+    from src.job_agent import discover_job_candidates
+
+    finn_url = "https://www.finn.no/job/ad/123"
+    unknown_url = "https://unknown-jobs.example/jobs/123"
+
+    def fake_search_jobs(profile, *, search_service, db_path=None, diagnostics=None):
+        return [{"url": finn_url}, {"url": unknown_url}]
+
+    candidates = discover_job_candidates(
+        {},
+        search_service=object(),
+        search_jobs_func=fake_search_jobs,
+    )
+
+    assert [candidate["url"] for candidate in candidates] == [finn_url]
+
+
 def test_discover_job_candidates_collects_same_run_diagnostics():
     from src.job_agent import discover_job_candidates
 
@@ -4763,13 +4866,13 @@ def test_discover_job_candidates_collects_same_run_diagnostics():
     feed_candidate = {
         "source": "arbeidsplassen",
         "title": "Systemforvalter",
-        "url": "feed-job-url",
+        "url": "https://pam-stilling-feed.nav.no/api/v1/feedentry/123",
     }
 
     web_candidate = {
         "source": "web",
         "title": "IT-rådgiver",
-        "url": "web-job-url",
+        "url": "https://www.finn.no/job/ad/123",
     }
 
     class FakeArbeidsplassenProvider:
@@ -4823,7 +4926,7 @@ def test_discovery_diagnostics_include_web_search_filters():
     candidate = {
         "source": "web",
         "title": "Systemforvalter",
-        "url": "web-job-url",
+        "url": "https://www.finn.no/job/ad/123",
     }
 
     expected_web_diagnostics = {
@@ -4884,7 +4987,7 @@ def test_discovery_diagnostics_include_arbeidsplassen_provider_filters():
     candidate = {
         "source": "arbeidsplassen",
         "title": "Systemforvalter",
-        "url": "feed-job-url",
+        "url": "https://pam-stilling-feed.nav.no/api/v1/feedentry/123",
     }
 
     class FakeArbeidsplassenProvider:
@@ -4989,6 +5092,7 @@ def test_discovery_diagnostics_include_real_feed_and_database_filter(tmp_path):
         {
             "preferred_roles": ["systemforvalter"],
             "preferred_locations": ["Drammen"],
+            "verified_discovery_domains": ["example.test"],
         },
         search_service=object(),
         arbeidsplassen_provider=provider,
@@ -5015,8 +5119,12 @@ def test_discovery_diagnostics_include_real_feed_and_database_filter(tmp_path):
 def test_discovery_diagnostics_count_duplicate_urls_and_keep_missing_urls():
     from src.job_agent import discover_job_candidates
 
-    feed = [{"url": "same"}, {"title": "Feed without URL"}]
-    web = [{"url": "same"}, {"url": "same"}, {"title": "Web without URL"}]
+    feed = [{"url": "https://www.finn.no/job/ad/123"}, {"title": "Feed without URL"}]
+    web = [
+        {"url": "https://www.finn.no/job/ad/123"},
+        {"url": "https://www.finn.no/job/ad/123"},
+        {"title": "Web without URL"},
+    ]
 
     class FakeProvider:
         def fetch_feed(self, *, profile, diagnostics=None):
@@ -5091,7 +5199,7 @@ def test_discovery_diagnostics_counts_arbeidsplassen_database_duplicates(
         {
             "source": "arbeidsplassen",
             "title": "IT-rådgiver",
-            "url": "new-url",
+            "url": "https://pam-stilling-feed.nav.no/api/v1/feedentry/new",
         },
     ]
 
@@ -6898,6 +7006,77 @@ async def test_run_daily_job_search_uses_injected_page_reader(monkeypatch, tmp_p
     )
 
     assert captured["page_reader"] is injected_page_reader
+
+
+def test_discovery_accepts_verified_employer_url_and_rejects_unknown_aggregator():
+    from src.job_agent import is_allowed_discovery_url
+
+    verified_url = "https://careers.example-employer.no/jobs/123"
+    aggregator_url = "https://unknown-jobs.example/jobs/123"
+
+    assert is_allowed_discovery_url(
+        verified_url,
+        verified_domains={"careers.example-employer.no"},
+    )
+
+    assert not is_allowed_discovery_url(
+        aggregator_url,
+        verified_domains={"careers.example-employer.no"},
+    )
+
+
+def test_discovery_accepts_webcruiter_only_when_explicitly_verified():
+    from src.job_agent import is_allowed_discovery_url
+
+    url = "https://example.webcruiter.com/Main/Recruit/Public/123456"
+
+    assert is_allowed_discovery_url(
+        url,
+        verified_domains={"example.webcruiter.com"},
+    )
+
+    assert not is_allowed_discovery_url(
+        url,
+        verified_domains=set(),
+    )
+
+
+def test_discovery_accepts_subdomain_of_verified_employer_domain():
+    from src.job_agent import is_allowed_discovery_url
+
+    url = "https://careers.example-employer.no/jobs/123"
+
+    assert is_allowed_discovery_url(
+        url,
+        verified_domains={"example-employer.no"},
+    )
+
+
+def test_discovery_rejects_domain_that_only_contains_verified_domain_name():
+    from src.job_agent import is_allowed_discovery_url
+
+    assert not is_allowed_discovery_url(
+        "https://example-employer.no.unknown-jobs.example/jobs/123",
+        verified_domains={"example-employer.no"},
+    )
+
+    assert not is_allowed_discovery_url(
+        "https://fakeexample-employer.no/jobs/123",
+        verified_domains={"example-employer.no"},
+    )
+
+
+def test_discovery_rejects_missing_hostname_and_empty_verified_domain():
+    from src.job_agent import is_allowed_discovery_url
+
+    assert not is_allowed_discovery_url(
+        "/jobs/123",
+        verified_domains={""},
+    )
+    assert not is_allowed_discovery_url(
+        "https://unknown-jobs.example./jobs/123",
+        verified_domains={""},
+    )
 
 
 def test_is_job_source_url_accepts_supported_job_sources():
@@ -9545,6 +9724,11 @@ async def test_daily_job_workflow_expands_finn_result_page_requests(
                 "query": query,
                 "url": standard_url,
             },
+            {
+                "source": "finn_result_page",
+                "query": query,
+                "url": "https://unknown-jobs.example/jobs/123",
+            },
         ]
 
     evaluated_urls = []
@@ -10010,7 +10194,23 @@ async def test_daily_job_workflow_keeps_generic_url_when_no_better_ad_is_found(
     )
 
 
+@pytest.fixture
+def verified_example_employer(monkeypatch):
+    import src.job_agent as job_agent
+
+    original = job_agent.default_job_search_profile
+
+    def profile(*args, **kwargs):
+        return {
+            **original(*args, **kwargs),
+            "verified_discovery_domains": ["example.com"],
+        }
+
+    monkeypatch.setattr(job_agent, "default_job_search_profile", profile)
+
+
 @pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
 async def test_daily_job_workflow_returns_action_queue_and_new_candidates(
     tmp_path,
 ):
@@ -10406,6 +10606,7 @@ async def test_daily_job_workflow_loads_action_queue_from_database(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
 async def test_daily_job_workflow_searches_for_new_candidates(
     tmp_path,
 ):
@@ -10546,6 +10747,7 @@ async def test_daily_job_workflow_uses_default_search_profile(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
 async def test_daily_job_workflow_reads_new_candidate_pages(
     tmp_path,
 ):
@@ -10937,6 +11139,7 @@ async def test_daily_job_workflow_returns_discovery_diagnostics(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
 async def test_daily_job_workflow_evaluates_new_candidates(
     tmp_path,
 ):
@@ -11048,6 +11251,7 @@ async def test_daily_job_workflow_evaluates_new_candidates(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
 async def test_daily_job_workflow_returns_prioritized_verified_recommendations(
     tmp_path,
 ):
@@ -11167,6 +11371,7 @@ async def test_daily_job_workflow_returns_prioritized_verified_recommendations(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
 async def test_daily_job_workflow_prioritizes_urgent_action_queue_job(
     tmp_path,
 ):
@@ -11354,6 +11559,7 @@ async def test_daily_job_workflow_marks_action_queue_job_apply_today(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
 async def test_daily_job_workflow_marks_new_candidate_as_consider(
     tmp_path,
 ):
@@ -11639,6 +11845,7 @@ async def test_daily_job_workflow_plans_action_queue_job_due_in_two_days(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
 async def test_daily_job_workflow_explains_new_candidate_job_score(
     tmp_path,
 ):
@@ -11904,6 +12111,7 @@ def test_format_daily_job_recommendations_handles_empty_list():
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
 async def test_daily_job_workflow_does_not_persist_duplicate_candidate(
     tmp_path,
 ):
@@ -12007,6 +12215,7 @@ async def test_daily_job_workflow_does_not_persist_duplicate_candidate(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
 async def test_daily_job_workflow_does_not_persist_unverified_candidate(
     tmp_path,
 ):
@@ -12111,6 +12320,7 @@ async def test_daily_job_workflow_does_not_persist_unverified_candidate(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
 async def test_daily_job_workflow_persists_relevant_new_candidate(
     tmp_path,
 ):
@@ -12329,6 +12539,7 @@ async def test_daily_job_workflow_does_not_persist_rejected_candidate(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
 async def test_daily_job_workflow_persists_candidate_to_review(
     tmp_path,
 ):
@@ -12447,6 +12658,7 @@ async def test_daily_job_workflow_persists_candidate_to_review(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
 async def test_daily_job_workflow_v1_acceptance(
     tmp_path,
 ):
@@ -12756,6 +12968,7 @@ async def test_daily_job_workflow_v1_acceptance(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
 async def test_daily_job_workflow_rebuilds_action_queue_after_persist(
     tmp_path,
 ):
@@ -12854,6 +13067,7 @@ async def test_daily_job_workflow_rebuilds_action_queue_after_persist(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
 async def test_daily_job_workflow_is_idempotent_for_same_candidate(
     tmp_path,
 ):
@@ -13001,6 +13215,7 @@ async def test_daily_job_workflow_is_idempotent_for_same_candidate(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
 async def test_daily_job_workflow_preserves_applied_job_status(
     tmp_path,
 ):
@@ -13384,6 +13599,7 @@ async def test_daily_job_workflow_does_not_persist_incomplete_evaluation(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
 async def test_daily_job_workflow_persists_relevant_candidate_to_database(
     tmp_path,
 ):

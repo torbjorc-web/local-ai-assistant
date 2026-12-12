@@ -748,6 +748,7 @@ def search_jobs(
     result_page_requests=None,
 ) -> list:
     queries = build_job_search_queries(profile)
+    verified_domains = get_verified_discovery_domains(profile)
 
     results = []
     seen_urls = set()
@@ -805,7 +806,13 @@ def search_jobs(
                 finn_result_pages.append(result)
                 continue
 
-            if not is_job_source_url(result.url):
+            if not (
+                is_job_source_url(result.url)
+                or is_allowed_discovery_url(
+                    result.url,
+                    verified_domains=verified_domains,
+                )
+            ):
                 source_url_rejected += 1
                 if len(source_url_rejected_samples) < 10:
                     source_url_rejected_samples.append(
@@ -940,6 +947,7 @@ def discover_job_candidates(
 ) -> list:
     candidates = []
     seen_urls = set()
+    verified_domains = get_verified_discovery_domains(profile)
 
     arbeidsplassen_candidates = []
     arbeidsplassen_database_duplicates = 0
@@ -1030,6 +1038,28 @@ def discover_job_candidates(
         + web_candidates
     ):
         url = candidate.get("url")
+
+        if url:
+            parsed_url = urlparse(url)
+            is_nav_feed_url = (
+                candidate.get("source") == "arbeidsplassen"
+                and parsed_url.scheme == "https"
+                and parsed_url.hostname == "pam-stilling-feed.nav.no"
+                and parsed_url.path.startswith("/api/v1/feedentry/")
+            )
+            if not (
+                is_nav_feed_url
+                or is_job_source_url(url)
+                or is_allowed_discovery_url(
+                    url,
+                    verified_domains=verified_domains,
+                )
+            ):
+                logging.getLogger(__name__).warning(
+                    "Rejected unverified discovery URL: %r",
+                    url,
+                )
+                continue
 
         if url and url in seen_urls:
             url_duplicates += 1
@@ -1456,11 +1486,13 @@ async def run_daily_job_workflow(
             result_page_requests
         )
 
+    search_profile = default_job_search_profile()
     new_candidates = discover_candidates_func(
-        default_job_search_profile(),
+        search_profile,
         **discovery_kwargs,
     )
 
+    verified_domains = get_verified_discovery_domains(search_profile)
     existing_candidate_urls = {
         candidate.get("url")
         for candidate in new_candidates
@@ -1496,6 +1528,19 @@ async def run_daily_job_workflow(
             candidate_url = candidate.get("url")
 
             if not candidate_url:
+                continue
+
+            if not (
+                is_job_source_url(candidate_url)
+                or is_allowed_discovery_url(
+                    candidate_url,
+                    verified_domains=verified_domains,
+                )
+            ):
+                logging.getLogger(__name__).warning(
+                    "Rejected unverified discovery URL: %r",
+                    candidate_url,
+                )
                 continue
 
             if candidate_url in existing_candidate_urls:
@@ -1815,6 +1860,26 @@ def discover_finn_result_page_candidates(
         }
         for url in urls[:max_candidates]
     ]
+
+
+def get_verified_discovery_domains(config: dict) -> set[str]:
+    return set(config.get("verified_discovery_domains", []))
+
+
+def is_allowed_discovery_url(
+    url: str,
+    *,
+    verified_domains: set[str],
+) -> bool:
+    hostname = (urlparse(url).hostname or "").lower()
+
+    return bool(hostname) and any(
+        domain and (
+            hostname == domain.lower()
+            or hostname.endswith("." + domain.lower())
+        )
+        for domain in verified_domains
+    )
 
 
 def is_job_source_url(
