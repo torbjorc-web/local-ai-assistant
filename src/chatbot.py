@@ -93,8 +93,11 @@ PROJECT_AGENT_INSTRUCTIONS = {
         "eller hvilke jobber som bør behandles eller søkes nå, skal du "
         "bruke job_get_action_queue. "
         "Når brukeren sier «jeg har søkt» eller at en jobb er søkt, bruk først "
-        "job_find_existing for å identifisere databaseposten. Ved nøyaktig ett "
-        "treff, identifiser JobID og bruk job_mark_as_applied med write approval. "
+        "job_find_existing for å identifisere databaseposten. Når både "
+        "stillingsnavn og arbeidsgiver er kjent, bruk position og company som "
+        "separate argumenter til job_find_existing. Bruk query for bredere "
+        "oppslag når bare ett søkebegrep er kjent. Ved nøyaktig ett treff, "
+        "identifiser JobID og bruk job_mark_as_applied med write approval. "
         "Ved flere treff skal "
         "du vise treffene og be brukeren avklare hvilken jobb som menes "
         "før databasen endres; ikke gjett JobID. Ved ingen treff, si at jobben "
@@ -149,6 +152,7 @@ class Chatbot:
                     db_path=job_database_path,
                 ),
                 chat_model=ollama,
+                allow_controlled_execution=True,
             )
         self.project_agent_loops = {}
 

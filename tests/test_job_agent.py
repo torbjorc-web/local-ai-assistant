@@ -2943,6 +2943,70 @@ async def test_job_agent_registry_finds_existing_jobs(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_job_agent_finds_existing_job_by_position_and_company(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.tools import create_job_agent_tool_registry
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                DateApplied DATE
+            )
+            """
+        )
+        connection.executemany(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName
+            )
+            VALUES (?, ?, ?)
+            """,
+            [
+                (
+                    99,
+                    "Analytics Engineer",
+                    "Coop Norge SA",
+                ),
+                (
+                    117,
+                    "IT-konsulent på IT Servicesenter",
+                    "Coop",
+                ),
+            ],
+        )
+
+    registry = create_job_agent_tool_registry(
+        db_path=db_path,
+    )
+
+    result = await registry.execute(
+        "job_find_existing",
+        {
+            "position": "Analytics Engineer",
+            "company": "Coop Norge SA",
+        },
+    )
+
+    assert [
+        job["JobID"]
+        for job in result["jobs"]
+    ] == [99]
+
+
+@pytest.mark.anyio
 async def test_job_agent_finds_and_marks_job_with_write_approval(tmp_path):
     import sqlite3
 
@@ -3330,6 +3394,20 @@ def test_job_mark_as_applied_tool_is_not_read_only(
     tool = registry.get("job_mark_as_applied")
 
     assert tool.read_only is False
+
+
+def test_job_mark_as_applied_tool_is_controlled_execution(
+    tmp_path,
+):
+    from src.tools import create_job_agent_tool_registry
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    tool = registry.get("job_mark_as_applied")
+
+    assert tool.controlled_execution is True
 
 
 def test_job_add_candidate_tool_is_not_read_only(
@@ -10360,6 +10438,7 @@ def test_format_daily_job_recommendations_formats_action_queue_job():
     assert result == (
         "SØK I DAG\n"
         "Systemforvalter – Example AS\n"
+        "JobID: 118\n"
         "HASTER\n"
         "Søknadsfristen er 2026-12-10.\n"
         "ANNONSE:\n"
@@ -10450,6 +10529,7 @@ def test_format_daily_job_recommendations_formats_multiple_recommendations():
     assert result == (
         "SØK I DAG\n"
         "Systemforvalter – Example AS\n"
+        "JobID: 118\n"
         "HASTER\n"
         "Søknadsfristen er 2026-12-10.\n"
         "\n"

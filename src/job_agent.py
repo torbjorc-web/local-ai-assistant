@@ -251,22 +251,49 @@ def get_job_database_path():
 
 def find_jobs_by_text(
     db_path,
-    query: str,
+    query: str | None = None,
+    position: str | None = None,
+    company: str | None = None,
 ) -> list[dict]:
     import sqlite3
 
-    query = query.strip()
+    query = (query or "").strip()
+    position = (position or "").strip()
+    company = (company or "").strip()
 
-    if not query:
+    if not query and not position and not company:
         return []
 
-    pattern = f"%{query}%"
+    conditions = []
+    parameters = []
+
+    if query:
+        pattern = f"%{query}%"
+        conditions.append(
+            "(Position LIKE ? COLLATE NOCASE "
+            "OR CompanyName LIKE ? COLLATE NOCASE)"
+        )
+        parameters.extend([pattern, pattern])
+
+    if position:
+        conditions.append(
+            "Position LIKE ? COLLATE NOCASE"
+        )
+        parameters.append(f"%{position}%")
+
+    if company:
+        conditions.append(
+            "CompanyName LIKE ? COLLATE NOCASE"
+        )
+        parameters.append(f"%{company}%")
+
+    where_clause = " AND ".join(conditions)
 
     with sqlite3.connect(db_path) as connection:
         connection.row_factory = sqlite3.Row
 
         rows = connection.execute(
-            """
+            f"""
             SELECT
                 JobID,
                 Position,
@@ -275,14 +302,10 @@ def find_jobs_by_text(
                 Status,
                 DateApplied
             FROM jobs
-            WHERE Position LIKE ? COLLATE NOCASE
-               OR CompanyName LIKE ? COLLATE NOCASE
+            WHERE {where_clause}
             ORDER BY JobID DESC
             """,
-            (
-                pattern,
-                pattern,
-            ),
+            parameters,
         ).fetchall()
 
     return [
@@ -1229,9 +1252,18 @@ def format_daily_job_recommendations(
                     f'{job["Position"]} – '
                     f'{job["CompanyName"]}'
                 ),
-                recommendation["urgency"],
-                recommendation["reason"],
             ]
+
+            job_id = job.get("JobID")
+            if job_id is not None:
+                lines.append(f"JobID: {job_id}")
+
+            lines.extend(
+                [
+                    recommendation["urgency"],
+                    recommendation["reason"],
+                ]
+            )
 
             job_url = job.get("JobURL") or job.get("url")
 
