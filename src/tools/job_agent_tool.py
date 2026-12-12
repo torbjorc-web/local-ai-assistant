@@ -188,12 +188,16 @@ def create_job_find_existing_tool(
     db_path: Path,
 ) -> ToolDefinition:
     async def job_find_existing(
-        query: str,
+        query: str | None = None,
+        position: str | None = None,
+        company: str | None = None,
     ) -> dict:
         return {
             "jobs": find_jobs_by_text(
                 db_path=db_path,
                 query=query,
+                position=position,
+                company=company,
             ),
         }
 
@@ -212,10 +216,13 @@ def create_job_find_existing_tool(
                 "query": {
                     "type": "string",
                 },
+                "position": {
+                    "type": "string",
+                },
+                "company": {
+                    "type": "string",
+                },
             },
-            "required": [
-                "query",
-            ],
         },
         handler=job_find_existing,
         read_only=True,
@@ -257,6 +264,7 @@ def create_job_mark_as_applied_tool(
         },
         handler=job_mark_as_applied,
         read_only=False,
+        controlled_execution=True,
     )
 
 

@@ -801,6 +801,8 @@ def test_job_agent_instruction_resolves_applied_job_before_write():
 
     assert "job_find_existing" in instruction
     assert "job_mark_as_applied" in instruction
+    assert "bruk position og company som separate argumenter" in instruction
+    assert "Bruk query for bredere oppslag når bare ett søkebegrep er kjent" in instruction
     assert "flere treff" in instruction.lower()
     assert "write approval" in instruction.lower()
 
@@ -1406,6 +1408,17 @@ def test_chatbot_creates_separate_job_agent_loop(
         loop["registry"] is job_registry
         for loop in created_loops
     )
+
+    job_loop = next(
+        loop
+        for loop in created_loops
+        if loop["registry"] is job_registry
+    )
+
+    assert job_loop.get(
+        "allow_controlled_execution",
+        False,
+    ) is True
 
     assert "job-agent" not in chatbot.project_agent_loops
 
