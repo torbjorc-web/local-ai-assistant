@@ -289,6 +289,12 @@ Tesseract OCR can be used as a fallback. Uploaded files are limited to 25 MB.
 | `delete-document <id>` | Remove a document from the RAG index |
 | `exit` | Exit the assistant |
 
+## JobAgent discovery
+
+Set `verified_discovery_domains` in `data/job_search.toml` to explicitly allow
+employer domains and their subdomains. Without it, unknown domains are rejected;
+supported FINN and NAV sources remain available.
+
 ## JobAgent email reports
 
 Set `JOB_REPORT_EMAIL_ENABLED=true` in the runner's environment to email the
