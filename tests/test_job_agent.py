@@ -399,6 +399,17 @@ def test_default_job_search_profile_is_broad():
     assert len(queries) > 10
 
 
+def test_default_job_search_profile_includes_data_engineer():
+    from src.job_agent import default_job_search_profile
+
+    profile = default_job_search_profile()
+
+    assert "data engineer" in [
+        role.lower()
+        for role in profile["preferred_roles"]
+    ]
+
+
 def test_job_agent_rejects_clearly_senior_role():
     from src.job_agent import should_reject_job
 
@@ -4693,6 +4704,50 @@ def test_discover_job_candidates_includes_arbeidsplassen_candidates():
     ]
 
 
+def test_discover_job_candidates_keeps_eika_data_engineer_ahv():
+    from src.job_agent import discover_job_candidates
+
+    profile = {
+        "preferred_roles": [
+            "data engineer",
+            "dataanalyse",
+            "Power BI",
+        ],
+        "preferred_locations": [
+            "Oslo",
+        ],
+    }
+
+    eika_candidate = {
+        "query": "data engineer Oslo",
+        "title": "Data Engineer AHV",
+        "url": "https://www.finn.no/job/ad/482642508",
+        "content": (
+            "Eika Gruppen søker Data Engineer AHV "
+            "i Oslo."
+        ),
+    }
+
+    def fake_search_jobs(
+        profile,
+        *,
+        search_service,
+        db_path=None,
+        diagnostics=None,
+    ):
+        return [eika_candidate]
+
+    candidates = discover_job_candidates(
+        profile,
+        search_service=object(),
+        search_jobs_func=fake_search_jobs,
+    )
+
+    assert candidates == [
+        eika_candidate,
+    ]
+
+
 def test_discover_job_candidates_collects_same_run_diagnostics():
     from src.job_agent import discover_job_candidates
 
@@ -5226,6 +5281,461 @@ def test_search_jobs_runs_profile_query_through_search_service():
             ),
             "content": "Systemforvaltning og Microsoft 365",
         }
+    ]
+
+
+def test_search_jobs_keeps_eika_data_engineer_ahv():
+    from src.job_agent import search_jobs
+    from src.web_search import WebSearchResult
+
+    eika_url = "https://www.finn.no/job/ad/482642508"
+
+    class FakeWebSearchService:
+        def __init__(self):
+            self.queries = []
+
+        def search(
+            self,
+            query: str,
+            time_range=None,
+        ):
+            self.queries.append(query)
+
+            if query == "data engineer Oslo":
+                return [
+                    WebSearchResult(
+                        title="Data Engineer AHV",
+                        url=eika_url,
+                        content=(
+                            "Eika Gruppen søker Data Engineer "
+                            "AHV i Oslo."
+                        ),
+                    )
+                ]
+
+            return []
+
+    profile = {
+        "preferred_roles": [
+            "data engineer",
+        ],
+        "preferred_locations": [
+            "Oslo",
+        ],
+    }
+
+    search_service = FakeWebSearchService()
+
+    results = search_jobs(
+        profile,
+        search_service=search_service,
+    )
+
+    assert results == [
+        {
+            "query": "data engineer Oslo",
+            "title": "Data Engineer AHV",
+            "url": eika_url,
+            "content": (
+                "Eika Gruppen søker Data Engineer "
+                "AHV i Oslo."
+            ),
+        }
+    ]
+
+
+def test_search_jobs_expands_finn_result_page_when_no_direct_ads():
+    from src.job_agent import search_jobs
+    from src.web_search import WebSearchResult
+
+    result_page_url = (
+        "https://www.finn.no/job/"
+        "search?q=data+engineer"
+    )
+
+    eika_url = (
+        "https://www.finn.no/job/ad/482642508"
+    )
+
+    standard_url = (
+        "https://www.finn.no/job/ad/482672996"
+    )
+
+    class FakeWebSearchService:
+        def search(
+            self,
+            query: str,
+            time_range=None,
+        ):
+            if query == "data engineer Oslo":
+                return [
+                    WebSearchResult(
+                        title=(
+                            "Ledige stillinger - "
+                            "data engineer i Oslo"
+                        ),
+                        url=result_page_url,
+                        content=(
+                            "Ledige Data Engineer-"
+                            "stillinger i Oslo."
+                        ),
+                    )
+                ]
+
+            return []
+
+    discovery_calls = []
+
+    def fake_result_page_discovery(
+        *,
+        query,
+        page_url,
+        max_candidates=10,
+    ):
+        discovery_calls.append(
+            {
+                "query": query,
+                "page_url": page_url,
+                "max_candidates": max_candidates,
+            }
+        )
+
+        return [
+            {
+                "source": "finn_result_page",
+                "query": query,
+                "url": eika_url,
+            },
+            {
+                "source": "finn_result_page",
+                "query": query,
+                "url": standard_url,
+            },
+        ]
+
+    profile = {
+        "preferred_roles": [
+            "data engineer",
+        ],
+        "preferred_locations": [
+            "Oslo",
+        ],
+    }
+
+    result = search_jobs(
+        profile,
+        search_service=FakeWebSearchService(),
+        result_page_discovery_func=(
+            fake_result_page_discovery
+        ),
+    )
+
+    assert discovery_calls == [
+        {
+            "query": "data engineer Oslo",
+            "page_url": result_page_url,
+            "max_candidates": 10,
+        }
+    ]
+
+    assert [
+        item["url"]
+        for item in result
+    ] == [
+        eika_url,
+        standard_url,
+    ]
+
+
+def test_search_jobs_collects_finn_result_page_request():
+    from src.job_agent import search_jobs
+    from src.web_search import WebSearchResult
+
+    result_page_url = (
+        "https://www.finn.no/job/"
+        "search?q=data+engineer"
+    )
+
+    class FakeWebSearchService:
+        def search(
+            self,
+            query: str,
+            time_range=None,
+        ):
+            if query == "data engineer Oslo":
+                return [
+                    WebSearchResult(
+                        title=(
+                            "Ledige stillinger - "
+                            "data engineer i Oslo"
+                        ),
+                        url=result_page_url,
+                        content="FINN Jobb",
+                    ),
+                ]
+
+            return []
+
+    requests = []
+
+    result = search_jobs(
+        {
+            "preferred_roles": ["data engineer"],
+            "preferred_locations": ["Oslo"],
+        },
+        search_service=FakeWebSearchService(),
+        result_page_requests=requests,
+    )
+
+    assert result == []
+
+    assert requests == [
+        {
+            "query": "data engineer Oslo",
+            "page_url": result_page_url,
+            "max_candidates": 10,
+        }
+    ]
+
+
+def test_search_jobs_skips_finn_result_page_when_direct_ad_exists():
+    from src.job_agent import search_jobs
+    from src.web_search import WebSearchResult
+
+    result_page_url = (
+        "https://www.finn.no/job/"
+        "search?q=data+engineer"
+    )
+    direct_url = (
+        "https://www.finn.no/job/ad/480303320"
+    )
+
+    class FakeWebSearchService:
+        def search(
+            self,
+            query: str,
+            time_range=None,
+        ):
+            if query == "data engineer Oslo":
+                return [
+                    WebSearchResult(
+                        title="Data Engineer | FINN.no",
+                        url=direct_url,
+                        content="Data Engineer i Oslo",
+                    ),
+                    WebSearchResult(
+                        title=(
+                            "Ledige stillinger - "
+                            "data engineer i Oslo"
+                        ),
+                        url=result_page_url,
+                        content=(
+                            "Ledige Data Engineer-"
+                            "stillinger i Oslo."
+                        ),
+                    ),
+                ]
+
+            return []
+
+    def fail_if_result_page_is_expanded(
+        **kwargs,
+    ):
+        raise AssertionError(
+            "FINN result page should not be expanded "
+            "when a direct job ad already exists."
+        )
+
+    profile = {
+        "preferred_roles": [
+            "data engineer",
+        ],
+        "preferred_locations": [
+            "Oslo",
+        ],
+    }
+
+    result = search_jobs(
+        profile,
+        search_service=FakeWebSearchService(),
+        result_page_discovery_func=(
+            fail_if_result_page_is_expanded
+        ),
+    )
+
+    assert [
+        item["url"]
+        for item in result
+    ] == [
+        direct_url,
+    ]
+
+
+def test_search_jobs_filters_database_duplicates_from_finn_result_page(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.job_agent import search_jobs
+    from src.web_search import WebSearchResult
+
+    db_path = tmp_path / "jobs.db"
+
+    eika_url = "https://www.finn.no/job/ad/482642508"
+    standard_url = "https://www.finn.no/job/ad/482672996"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                JobURL TEXT
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                JobURL
+            )
+            VALUES (?, ?, ?, ?)
+            """,
+            (
+                99,
+                "Data Engineer AHV",
+                "Eika Gruppen",
+                eika_url,
+            ),
+        )
+
+    class FakeWebSearchService:
+        def search(
+            self,
+            query: str,
+            time_range=None,
+        ):
+            return [
+                WebSearchResult(
+                    title="Data Engineer i Oslo",
+                    url=(
+                        "https://www.finn.no/job/"
+                        "search?q=data+engineer"
+                    ),
+                    content="FINN Jobb",
+                ),
+            ]
+
+    def fake_result_page_discovery(
+        *,
+        query,
+        page_url,
+        max_candidates=10,
+    ):
+        return [
+            {
+                "source": "finn_result_page",
+                "query": query,
+                "url": eika_url,
+            },
+            {
+                "source": "finn_result_page",
+                "query": query,
+                "url": standard_url,
+            },
+        ]
+
+    profile = {
+        "preferred_roles": ["data engineer"],
+        "preferred_locations": ["Oslo"],
+    }
+
+    results = search_jobs(
+        profile,
+        search_service=FakeWebSearchService(),
+        db_path=db_path,
+        result_page_discovery_func=fake_result_page_discovery,
+    )
+
+    assert [
+        item["url"]
+        for item in results
+    ] == [
+        standard_url,
+    ]
+
+
+def test_search_jobs_continues_when_finn_result_page_discovery_fails():
+    from src.job_agent import search_jobs
+    from src.web_search import WebSearchResult
+
+    direct_url = (
+        "https://www.finn.no/job/ad/480303320"
+    )
+
+    class FakeWebSearchService:
+        def search(
+            self,
+            query: str,
+            time_range=None,
+        ):
+            if query == "data engineer Oslo":
+                return [
+                    WebSearchResult(
+                        title="Data Engineer i Oslo",
+                        url=(
+                            "https://www.finn.no/job/"
+                            "search?q=data+engineer"
+                        ),
+                        content="FINN Jobb",
+                    ),
+                ]
+
+            if query == "systemforvalter Oslo":
+                return [
+                    WebSearchResult(
+                        title="Systemforvalter",
+                        url=direct_url,
+                        content="Systemforvalter i Oslo",
+                    ),
+                ]
+
+            return []
+
+    def failing_result_page_discovery(
+        **kwargs,
+    ):
+        raise RuntimeError(
+            "FINN result page unavailable"
+        )
+
+    profile = {
+        "preferred_roles": [
+            "data engineer",
+            "systemforvalter",
+        ],
+        "preferred_locations": [
+            "Oslo",
+        ],
+    }
+
+    results = search_jobs(
+        profile,
+        search_service=FakeWebSearchService(),
+        result_page_discovery_func=(
+            failing_result_page_discovery
+        ),
+    )
+
+    assert [
+        item["url"]
+        for item in results
+    ] == [
+        direct_url,
     ]
 
 
@@ -6646,6 +7156,262 @@ def test_search_jobs_filters_results_to_supported_job_sources():
             "url": "https://www.finn.no/job/ad/482060094",
             "content": "Applikasjonsforvaltning og Azure",
         },
+    ]
+
+
+@pytest.mark.anyio
+async def test_read_finn_result_page_candidates_uses_page_reader():
+    from src.job_agent import read_finn_result_page_candidates
+    from src.services.ego_browser import EgoBrowserReadResult
+
+    result_page_url = (
+        "https://www.finn.no/job/"
+        "search?q=data+engineer"
+    )
+
+    class FakePageReader:
+        def __init__(self):
+            self.urls = []
+
+        async def read_page(self, url):
+            self.urls.append(url)
+
+            return EgoBrowserReadResult(
+                task_space_id=1,
+                page="finn-search",
+                title="Data Engineer | FINN Jobb",
+                url=result_page_url,
+                snapshot="""
+                    <a href="/job/ad/482642508">
+                        Data Engineer AHV
+                    </a>
+                    <a href="/job/ad/482672996">
+                        Standard Online
+                    </a>
+                """,
+            )
+
+    page_reader = FakePageReader()
+
+    result = await read_finn_result_page_candidates(
+        query="data engineer Oslo",
+        page_url=result_page_url,
+        page_reader=page_reader,
+        max_candidates=10,
+    )
+
+    assert page_reader.urls == [
+        result_page_url,
+    ]
+
+    assert result == [
+        {
+            "source": "finn_result_page",
+            "query": "data engineer Oslo",
+            "url": "https://www.finn.no/job/ad/482642508",
+        },
+        {
+            "source": "finn_result_page",
+            "query": "data engineer Oslo",
+            "url": "https://www.finn.no/job/ad/482672996",
+        },
+    ]
+
+
+def test_discover_finn_result_page_candidates_returns_limited_candidates():
+    from src.job_agent import discover_finn_result_page_candidates
+
+    snapshot = """
+    <a href="/job/ad/482642508">Data Engineer AHV</a>
+    <a href="/job/ad/482672996">Standard Online</a>
+    <a href="/job/ad/480303320">Data Engineer</a>
+    """
+
+    result = discover_finn_result_page_candidates(
+        query="data engineer Oslo",
+        page_url=(
+            "https://www.finn.no/job/"
+            "search?q=data+engineer"
+        ),
+        snapshot=snapshot,
+        max_candidates=2,
+    )
+
+    assert result == [
+        {
+            "source": "finn_result_page",
+            "query": "data engineer Oslo",
+            "url": "https://www.finn.no/job/ad/482642508",
+        },
+        {
+            "source": "finn_result_page",
+            "query": "data engineer Oslo",
+            "url": "https://www.finn.no/job/ad/482672996",
+        },
+    ]
+
+
+def test_discover_finn_result_page_candidates_returns_empty_for_empty_page():
+    from src.job_agent import discover_finn_result_page_candidates
+
+    result = discover_finn_result_page_candidates(
+        query="data engineer Oslo",
+        page_url="https://www.finn.no/job/search?q=data+engineer",
+        snapshot="<html><body>Ingen annonser</body></html>",
+    )
+
+    assert result == []
+
+
+@pytest.mark.parametrize(
+    "max_candidates",
+    [
+        0,
+        -1,
+        True,
+        "10",
+    ],
+)
+def test_discover_finn_result_page_candidates_rejects_invalid_limit(
+    max_candidates,
+):
+    from src.job_agent import discover_finn_result_page_candidates
+
+    with pytest.raises(
+        ValueError,
+        match="positive integer",
+    ):
+        discover_finn_result_page_candidates(
+            query="data engineer Oslo",
+            page_url="https://www.finn.no/job/search?q=data+engineer",
+            snapshot='<a href="/job/ad/482642508">Eika</a>',
+            max_candidates=max_candidates,
+        )
+
+
+def test_is_finn_job_search_url_accepts_only_real_finn_search_pages():
+    from src.job_agent import is_finn_job_search_url
+
+    assert is_finn_job_search_url(
+        "https://www.finn.no/job/search?q=data+engineer"
+    ) is True
+
+    assert is_finn_job_search_url(
+        "https://www.finn.no/job/search"
+    ) is True
+
+    assert is_finn_job_search_url(
+        "https://www.finn.no/job/ad/482642508"
+    ) is False
+
+    assert is_finn_job_search_url(
+        "https://www.finn.no/job/company/5304"
+    ) is False
+
+    assert is_finn_job_search_url(
+        "https://finn.no.example.com/job/search"
+    ) is False
+
+    assert is_finn_job_search_url(
+        "https://fakefinn.no/job/search"
+    ) is False
+
+
+def test_extract_finn_job_ad_urls_finds_eika_and_standard_online():
+    from src.job_agent import extract_finn_job_ad_urls
+
+    snapshot = """
+    <a href="/job/ad/482642508">
+        Data Engineer AHV
+    </a>
+    <a href="https://www.finn.no/job/ad/482672996">
+        Data Engineer
+    </a>
+    <a href="/job/search?q=data+engineer">
+        Flere stillinger
+    </a>
+    """
+
+    assert extract_finn_job_ad_urls(
+        page_url=(
+            "https://www.finn.no/job/"
+            "search?q=data+engineer"
+        ),
+        snapshot=snapshot,
+    ) == [
+        "https://www.finn.no/job/ad/482642508",
+        "https://www.finn.no/job/ad/482672996",
+    ]
+
+
+def test_extract_finn_job_ad_urls_deduplicates_and_normalizes():
+    from src.job_agent import extract_finn_job_ad_urls
+
+    snapshot = """
+    <a href="/job/ad/482642508?utm_source=test">
+        Eika
+    </a>
+    <a href="https://www.finn.no/job/ad/482642508">
+        Eika duplicate
+    </a>
+    <a href="/job/ad/482672996?foo=bar">
+        Standard Online
+    </a>
+    """
+
+    assert extract_finn_job_ad_urls(
+        page_url="https://www.finn.no/job/search?q=data+engineer",
+        snapshot=snapshot,
+    ) == [
+        "https://www.finn.no/job/ad/482642508",
+        "https://www.finn.no/job/ad/482672996",
+    ]
+
+
+def test_extract_finn_job_ad_urls_rejects_invalid_sources():
+    from src.job_agent import extract_finn_job_ad_urls
+
+    snapshot = """
+    <a href="https://finn.no.example.com/job/ad/111">
+        Fake
+    </a>
+    <a href="https://fakefinn.no/job/ad/222">
+        Fake
+    </a>
+    <a href="https://example.com/finn.no/job/ad/333">
+        Fake
+    </a>
+    <a href="/job/search?q=data+engineer">
+        Search page
+    </a>
+    <a href="/job/company/5304">
+        Company page
+    </a>
+    <a href="/job/ad/not-a-number">
+        Invalid ad
+    </a>
+    """
+
+    assert extract_finn_job_ad_urls(
+        page_url="https://www.finn.no/job/search",
+        snapshot=snapshot,
+    ) == []
+
+
+def test_extract_finn_job_ad_urls_preserves_result_order():
+    from src.job_agent import extract_finn_job_ad_urls
+
+    snapshot = """
+    <a href="/job/ad/482672996">Standard Online</a>
+    <a href="/job/ad/482642508">Eika</a>
+    """
+
+    assert extract_finn_job_ad_urls(
+        page_url="https://www.finn.no/job/search",
+        snapshot=snapshot,
+    ) == [
+        "https://www.finn.no/job/ad/482672996",
+        "https://www.finn.no/job/ad/482642508",
     ]
 
 
@@ -8700,6 +9466,548 @@ def test_get_job_action_queue_carries_weekend_through_monday(
     )
 
     assert [job["JobID"] for job in result] == [123]
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_expands_finn_result_page_requests(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+    from src.web_search import WebSearchResult
+
+    db_path = tmp_path / "jobs.db"
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    eika_url = "https://www.finn.no/job/ad/482642508"
+    standard_url = "https://www.finn.no/job/ad/482672996"
+
+    result_page_request = {
+        "query": "data engineer Oslo",
+        "page_url": (
+            "https://www.finn.no/job/"
+            "search?q=data+engineer"
+        ),
+        "max_candidates": 10,
+    }
+
+    class FakeWebSearchService:
+        def search(self, query, time_range=None):
+            if query == "data engineer Oslo":
+                return [
+                    WebSearchResult(
+                        title="Data Engineer",
+                        url=result_page_request["page_url"],
+                        content="FINN Jobb",
+                    )
+                ]
+            return []
+
+    read_urls = []
+
+    async def fake_read_finn_result_page_candidates(
+        *,
+        query,
+        page_url,
+        page_reader,
+        max_candidates=10,
+    ):
+        read_urls.append(page_url)
+        assert query == "data engineer Oslo"
+        assert page_url == result_page_request["page_url"]
+        assert max_candidates == 10
+
+        return [
+            {
+                "source": "finn_result_page",
+                "query": query,
+                "url": eika_url,
+            },
+            {
+                "source": "finn_result_page",
+                "query": query,
+                "url": standard_url,
+            },
+        ]
+
+    evaluated_urls = []
+
+    async def fake_evaluate_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        evaluated_urls.append(candidate["url"])
+
+        return {
+            "verified": False,
+            "duplicate": False,
+        }
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 12),
+        db_path=db_path,
+        search_service=FakeWebSearchService(),
+        page_reader=object(),
+        evaluate_candidate_func=fake_evaluate_candidate,
+        persist_candidate_func=None,
+        verify_action_queue_job_func=None,
+        read_finn_result_page_candidates_func=(
+            fake_read_finn_result_page_candidates
+        ),
+    )
+
+    assert read_urls == [result_page_request["page_url"]]
+
+    assert evaluated_urls == [
+        eika_url,
+        standard_url,
+    ]
+
+    assert [
+        candidate["url"]
+        for candidate in result["new_candidates"]
+    ] == [
+        eika_url,
+        standard_url,
+    ]
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_continues_when_finn_result_page_read_fails(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+    from src.web_search import WebSearchResult
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    direct_url = "https://www.finn.no/job/ad/480303320"
+    result_page_url = (
+        "https://www.finn.no/job/"
+        "search?q=data+engineer"
+    )
+
+    class FakeWebSearchService:
+        def search(self, query, time_range=None):
+            if query == "data engineer Oslo":
+                return [
+                    WebSearchResult(
+                        title="Data Engineer",
+                        url=result_page_url,
+                        content="FINN Jobb",
+                    )
+                ]
+            if query == "systemforvalter Oslo":
+                return [
+                    WebSearchResult(
+                        title="Systemforvalter",
+                        url=direct_url,
+                        content="Systemforvalter i Oslo",
+                    )
+                ]
+            return []
+
+    read_urls = []
+
+    async def failing_finn_reader(**kwargs):
+        read_urls.append(kwargs["page_url"])
+        raise RuntimeError(
+            "FINN result page unavailable"
+        )
+
+    evaluated_urls = []
+
+    async def fake_evaluate_candidate(
+        candidate,
+        *,
+        page_reader,
+        db_path,
+        candidate_profile,
+    ):
+        evaluated_urls.append(candidate["url"])
+
+        return {
+            "verified": False,
+            "duplicate": False,
+        }
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 12),
+        db_path=db_path,
+        search_service=FakeWebSearchService(),
+        page_reader=object(),
+        evaluate_candidate_func=fake_evaluate_candidate,
+        persist_candidate_func=None,
+        verify_action_queue_job_func=None,
+        read_finn_result_page_candidates_func=(
+            failing_finn_reader
+        ),
+    )
+
+    assert read_urls == [result_page_url]
+
+    assert evaluated_urls == [
+        direct_url,
+    ]
+
+    assert [
+        candidate["url"]
+        for candidate in result["new_candidates"]
+    ] == [
+        direct_url,
+    ]
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_replaces_generic_vy_url_with_specific_ad(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+
+    generic_url = (
+        "https://www.vy.no/vygruppen/"
+        "karriere-i-vy/ledige-stillinger"
+    )
+    specific_url = (
+        "https://23151000.webcruiter.no/"
+        "Main/recruit/public/5219917508"
+    )
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                JobURL,
+                Applied,
+                Status,
+                Notes,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                118,
+                "Utvikler - agentisk KI og plattform",
+                "Vygruppen",
+                generic_url,
+                0,
+                "Vurderes",
+                "Søknadsfrist: snarest",
+                "Høy",
+            ),
+        )
+
+    async def fake_verify_action_queue_job(
+        job,
+        page_reader,
+    ):
+        return {
+            "verified": True,
+            "active": True,
+        }
+
+    def fake_find_job_advertisement(
+        position,
+        company,
+        search_service,
+    ):
+        assert position == (
+            "Utvikler - agentisk KI og plattform"
+        )
+        assert company == "Vygruppen"
+
+        return {
+            "preferred": {
+                "title": (
+                    "Utvikler - agentisk KI og plattform"
+                ),
+                "url": specific_url,
+                "content": "Vygruppen",
+            },
+            "alternatives": [],
+        }
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 12),
+        db_path=db_path,
+        search_service=object(),
+        page_reader=object(),
+        discover_candidates_func=(
+            lambda *args, **kwargs: []
+        ),
+        verify_action_queue_job_func=(
+            fake_verify_action_queue_job
+        ),
+        find_job_advertisement_func=(
+            fake_find_job_advertisement
+        ),
+    )
+
+    assert len(result["recommendations"]) == 1
+
+    recommendation = result["recommendations"][0]
+
+    assert recommendation["source"] == "action_queue"
+    assert recommendation["job"]["JobID"] == 118
+    assert recommendation["job"]["JobURL"] == specific_url
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_keeps_direct_job_url_without_lookup(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+    direct_url = "https://www.finn.no/job/ad/482308159"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                JobURL,
+                Applied,
+                Status,
+                Notes,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                118,
+                "Utvikler - agentisk KI og plattform",
+                "Vygruppen",
+                direct_url,
+                0,
+                "Vurderes",
+                "Søknadsfrist: snarest",
+                "Høy",
+            ),
+        )
+
+    async def fake_verify_action_queue_job(
+        job,
+        page_reader,
+    ):
+        assert job["JobURL"] == direct_url
+
+        return {
+            "verified": True,
+            "active": True,
+        }
+
+    def fail_if_advertisement_lookup_runs(
+        position,
+        company,
+        search_service,
+    ):
+        raise AssertionError(
+            "Advertisement lookup should not run "
+            "for an existing direct job URL."
+        )
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 12),
+        db_path=db_path,
+        search_service=object(),
+        page_reader=object(),
+        discover_candidates_func=lambda *args, **kwargs: [],
+        verify_action_queue_job_func=(
+            fake_verify_action_queue_job
+        ),
+        find_job_advertisement_func=(
+            fail_if_advertisement_lookup_runs
+        ),
+    )
+
+    assert len(result["recommendations"]) == 1
+    assert (
+        result["recommendations"][0]["job"]["JobURL"]
+        == direct_url
+    )
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_keeps_generic_url_when_no_better_ad_is_found(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+    generic_url = (
+        "https://www.vy.no/vygruppen/"
+        "karriere-i-vy/ledige-stillinger"
+    )
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                JobURL,
+                Applied,
+                Status,
+                Notes,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                118,
+                "Utvikler - agentisk KI og plattform",
+                "Vygruppen",
+                generic_url,
+                0,
+                "Vurderes",
+                "Søknadsfrist: snarest",
+                "Høy",
+            ),
+        )
+
+    async def fake_verify_action_queue_job(
+        job,
+        page_reader,
+    ):
+        assert job["JobURL"] == generic_url
+
+        return {
+            "verified": True,
+            "active": True,
+        }
+
+    def fake_find_job_advertisement(
+        position,
+        company,
+        search_service,
+    ):
+        return {
+            "preferred": None,
+            "alternatives": [],
+        }
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 12),
+        db_path=db_path,
+        search_service=object(),
+        page_reader=object(),
+        discover_candidates_func=lambda *args, **kwargs: [],
+        verify_action_queue_job_func=(
+            fake_verify_action_queue_job
+        ),
+        find_job_advertisement_func=(
+            fake_find_job_advertisement
+        ),
+    )
+
+    assert len(result["recommendations"]) == 1
+    assert (
+        result["recommendations"][0]["job"]["JobURL"]
+        == generic_url
+    )
 
 
 @pytest.mark.anyio
