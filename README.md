@@ -218,6 +218,12 @@ an expiry, are treated as expired after restart and require refresh or a new
 authorization. Until OAuth metadata is discovered, refresh uses Oda's
 published `/o/token/` endpoint.
 
+For Oda requests matching a simple list such as "jeg trenger melk, egg og
+brød", `likely_to_buy` and `similar_and_related_products` are unavailable for
+the entire agent turn. Other phrasings do not activate this limited rule.
+If the agent finishes before searching every item in such a list, the missing
+searches are performed before the model is asked to summarize the results.
+
 Useful commands:
 
 ```powershell

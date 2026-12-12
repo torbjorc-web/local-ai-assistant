@@ -77,7 +77,7 @@ class AgentLoop:
         model: str,
         registry: ToolRegistry,
         chat_model: ChatModel,
-        max_rounds: int = 3,
+        max_rounds: int = 5,
         allow_controlled_execution: bool = False,
     ) -> None:
         if isinstance(max_rounds, bool) or not isinstance(max_rounds, int):

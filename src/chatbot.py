@@ -1,3 +1,4 @@
+import re
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
@@ -6,7 +7,12 @@ from zoneinfo import ZoneInfo
 import ollama
 
 from src.job_agent import get_job_database_path
-from src.agent_loop import AgentLoop, AgentLoopResult
+from src.agent_loop import (
+    AgentLoop,
+    AgentLoopResult,
+    AgentToolExecution,
+    _serialize_tool_result,
+)
 from src.config import (
     AGENT_MODEL,
     EMBEDDING_MODEL,
@@ -31,6 +37,13 @@ from src.temporal_consistency import (
 from src.tools import (
     create_default_tool_registry,
     create_job_agent_tool_registry,
+)
+
+
+_ODA_EXPLICIT_PRODUCT_LIST = re.compile(
+    r"\bjeg\s+trenger\s+([\w-]+(?:\s*,\s*[\w-]+)+"
+    r"\s+og\s+[\w-]+)(?=\s*(?:[.!?]|$))",
+    re.IGNORECASE,
 )
 
 
@@ -693,7 +706,94 @@ class Chatbot:
         if agent_id == "oda":
             async with self.oda_runtime_factory() as oda_runtime:
                 oda_loop = self.oda_loop_factory(oda_runtime.registry)
-                result = await oda_loop.run(messages_with_context)
+                product_list = _ODA_EXPLICIT_PRODUCT_LIST.search(user_input)
+                if product_list:
+                    allowed_tools = [
+                        name
+                        for name in oda_runtime.registry.names()
+                        if name not in {
+                            "likely_to_buy",
+                            "similar_and_related_products",
+                        }
+                    ]
+                    result = await oda_loop.run(
+                        messages_with_context,
+                        allowed_tools=allowed_tools,
+                    )
+                    requested_products = re.split(
+                        r"\s*,\s*|\s+og\s+",
+                        product_list.group(1),
+                        flags=re.IGNORECASE,
+                    )
+                    searched_products = {
+                        query.casefold()
+                        for execution in result.tool_executions
+                        if execution.name == "product_search"
+                        for query in execution.arguments.get("queries", [])
+                        if isinstance(query, str)
+                    }
+                    remaining_products = []
+                    for product in requested_products:
+                        if product.casefold() not in searched_products:
+                            remaining_products.append(product)
+                            searched_products.add(product.casefold())
+
+                    if remaining_products:
+                        calls = [
+                            {
+                                "function": {
+                                    "name": "product_search",
+                                    "arguments": {"queries": [product]},
+                                }
+                            }
+                            for product in remaining_products
+                        ]
+                        followup_messages = result.messages[:-1] + [{
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": calls,
+                        }]
+                        additional_executions = []
+                        for product in remaining_products:
+                            arguments = {"queries": [product]}
+                            search_result = await oda_runtime.registry.execute(
+                                "product_search",
+                                arguments,
+                            )
+                            additional_executions.append(AgentToolExecution(
+                                name="product_search",
+                                arguments=arguments,
+                                result=search_result,
+                            ))
+                            followup_messages.append({
+                                "role": "tool",
+                                "tool_name": "product_search",
+                                "content": _serialize_tool_result(search_result),
+                            })
+                        followup_messages.append({
+                            "role": "system",
+                            "content": (
+                                "Use the product search results to answer the "
+                                "user's complete request. Report missing results "
+                                "rather than inventing products or prices."
+                            ),
+                        })
+                        followup = await oda_loop.run(
+                            followup_messages,
+                            allowed_tools=allowed_tools,
+                        )
+                        result = AgentLoopResult(
+                            content=followup.content,
+                            messages=followup.messages,
+                            tool_executions=(
+                                result.tool_executions
+                                + additional_executions
+                                + followup.tool_executions
+                            ),
+                            rounds=result.rounds + followup.rounds,
+                        )
+                else:
+                    result = await oda_loop.run(messages_with_context)
         else:
             agent_loop = self.agent_loop
 

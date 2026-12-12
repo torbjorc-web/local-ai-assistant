@@ -1157,6 +1157,121 @@ async def test_oda_agent_can_use_read_only_product_search():
 
 
 @pytest.mark.anyio
+async def test_oda_agent_handles_multiple_product_searches():
+    import json
+
+    from src.agent_loop import AgentLoop
+    from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
+    from src.oda_tools import create_oda_tool_registry
+
+    user_message = (
+        "Jeg trenger melk, egg og brød. "
+        "Finn passende alternativer på Oda med pris, "
+        "og foreslå ett alternativ for hver vare."
+    )
+    products = {
+        "melk": [{"name": "Test Lettmelk", "price": 20.0}],
+        "egg": [{"name": "Test Egg 12 stk", "price": 45.0}],
+        "brød": [{"name": "Test Grovbrød", "price": 35.0}],
+    }
+    product_search_queries = []
+
+    class FakeOdaClient:
+        async def call_tool(self, name, arguments):
+            assert name == "product_search"
+            product_search_queries.extend(arguments["queries"])
+            return {"products": [
+                product
+                for query in arguments["queries"]
+                for product in products[query]
+            ]}
+
+    tool_definitions = []
+    for tool_name in sorted(ODA_READ_ONLY_TOOLS | ODA_WRITE_TOOLS):
+        if tool_name == "product_search":
+            schema = {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "queries": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 1,
+                        "maxItems": 10,
+                    },
+                },
+                "required": ["queries"],
+            }
+        else:
+            schema = {"type": "object", "additionalProperties": False, "properties": {}}
+        tool_definitions.append({
+            "name": tool_name,
+            "description": f"Fake definition for {tool_name}.",
+            "input_schema": schema,
+        })
+
+    registry = create_oda_tool_registry(
+        client=FakeOdaClient(),
+        tool_definitions=tool_definitions,
+    )
+
+    class FakeOdaRuntime:
+        async def __aenter__(self):
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            pass
+
+    class FakeModel:
+        def chat(self, *, model, messages, tools):
+            tool_messages = [
+                message for message in messages
+                if message["role"] == "tool"
+            ]
+            if len(tool_messages) < len(products):
+                query = list(products)[len(tool_messages)]
+                return {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "function": {
+                                "name": "product_search",
+                                "arguments": {"queries": [query]},
+                            },
+                        }],
+                    },
+                }
+
+            names = [
+                json.loads(message["content"])["products"][0]["name"]
+                for message in tool_messages
+            ]
+            return {"message": {"role": "assistant", "content": ", ".join(names)}}
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_runtime_factory = FakeOdaRuntime
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model",
+        registry=oda_registry,
+        chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat(user_message, agent_id="oda")
+
+    assert product_search_queries == ["melk", "egg", "brød"]
+    assert "Test Lettmelk" in result.content
+    assert "Test Egg 12 stk" in result.content
+    assert "Test Grovbrød" in result.content
+
+
+@pytest.mark.anyio
 async def test_oda_agent_blocks_cart_write_without_approval():
     from src.agent_loop import AgentLoop, AgentPermissionError
     from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
