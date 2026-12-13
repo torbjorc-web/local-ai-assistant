@@ -207,6 +207,83 @@ async def test_tool_call_result_is_returned_to_model_before_final_answer():
 
 
 @pytest.mark.anyio
+async def test_job_agent_keeps_advertisement_discovery_available_after_empty_lookup(
+    tmp_path,
+):
+    import sqlite3
+
+    from src.tools import create_job_agent_tool_registry
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                DateApplied DATE
+            )
+            """
+        )
+
+    registry = create_job_agent_tool_registry(
+        db_path=db_path,
+    )
+
+    model = FakeModel(
+        [
+            model_response(
+                tool_calls=[
+                    tool_call(
+                        "job_find_existing",
+                        {
+                            "position": "Fullstackutvikler",
+                            "company": "Oslo universitetssykehus",
+                        },
+                    )
+                ]
+            ),
+            model_response(
+                "Ingen treff."
+            ),
+        ]
+    )
+
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+    )
+
+    result = await loop.run(
+        [
+            {
+                "role": "user",
+                "content": (
+                    "Finn Fullstackutvikler hos Oslo universitetssykehus "
+                    "og sjekk om den allerede finnes i jobbdatabasen"
+                ),
+            }
+        ]
+    )
+
+    assert result.tool_executions[0].result == {
+        "jobs": [],
+    }
+
+    second_tool_names = {
+        tool["function"]["name"]
+        for tool in model.calls[1]["tools"]
+    }
+
+    assert "job_find_advertisement" in second_tool_names
+
+
+@pytest.mark.anyio
 async def test_job_action_queue_result_is_returned_to_model_before_final_answer(
     tmp_path,
 ):

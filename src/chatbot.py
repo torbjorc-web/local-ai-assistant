@@ -116,7 +116,10 @@ PROJECT_AGENT_INSTRUCTIONS = {
         "Når en jobb markeres som søkt, oppdateres status til Søkt, ikke Vurderes. "
         "Ved flere treff skal "
         "du vise treffene og be brukeren avklare hvilken jobb som menes "
-        "før databasen endres; ikke gjett JobID. Ved ingen treff, si at jobben "
+        "før databasen endres; ikke gjett JobID. "
+        "Ved ingen treff, hvis brukeren allerede har bedt om å finne annonsen "
+        "og både stillingsnavn og arbeidsgiver er kjent, fortsett med "
+        "job_find_advertisement i samme forespørsel. Ellers si at jobben "
         "ikke ble funnet og be om mer informasjon. "
         "Du skal ikke endre CV eller sende jobbsøknader. "
         "Du kan bare endre jobs.db gjennom de avgrensede verktøyene "
@@ -839,6 +842,81 @@ class Chatbot:
                 result = await agent_loop.run(
                     messages_with_context,
                     allowed_tools=allowed_tools,
+                )
+
+        if agent_id == "job-agent":
+            normalized_input = user_input.casefold()
+
+            empty_lookup = next(
+                (
+                    execution
+                    for execution in reversed(
+                        result.tool_executions
+                    )
+                    if (
+                        execution.name
+                        == "job_find_existing"
+                        and execution.result.get(
+                            "jobs"
+                        ) == []
+                    )
+                ),
+                None,
+            )
+
+            advertisement_already_found = any(
+                execution.name == "job_find_advertisement"
+                for execution in result.tool_executions
+            )
+
+            should_continue_discovery = (
+                empty_lookup is not None
+                and not advertisement_already_found
+                and "finn" in normalized_input
+                and (
+                    "jobbdatabasen" in normalized_input
+                    or "jobbdatabase" in normalized_input
+                )
+            )
+
+            if should_continue_discovery:
+                followup_messages = list(
+                    result.messages
+                )
+                followup_messages.append(
+                    {
+                        "role": "system",
+                        "content": (
+                            "The database lookup returned no jobs, "
+                            "but the user already asked you to find "
+                            "the advertisement. Continue now with "
+                            "job_find_advertisement using the known "
+                            "position and company. Do not ask the "
+                            "user for permission and do not perform "
+                            "any database write."
+                        ),
+                    }
+                )
+
+                followup = await agent_loop.run(
+                    followup_messages,
+                    allowed_tools=[
+                        "job_find_advertisement",
+                        "job_verify_advertisement",
+                    ],
+                )
+
+                result = AgentLoopResult(
+                    content=followup.content,
+                    messages=followup.messages,
+                    tool_executions=(
+                        result.tool_executions
+                        + followup.tool_executions
+                    ),
+                    rounds=(
+                        result.rounds
+                        + followup.rounds
+                    ),
                 )
 
         assistant_message = (
