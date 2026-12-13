@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import tomllib
 from dataclasses import dataclass
 from json import JSONDecodeError
@@ -267,6 +268,16 @@ def find_jobs_by_text(
     conditions = []
     parameters = []
 
+    job_id_query = None
+    if query:
+        match = re.fullmatch(
+            r"JobID\s+(\d+)",
+            query,
+            flags=re.IGNORECASE,
+        )
+        if match:
+            job_id_query = match.group(1)
+
     if query:
         pattern = f"%{query}%"
         conditions.append(
@@ -274,7 +285,13 @@ def find_jobs_by_text(
             "OR CompanyName LIKE ? COLLATE NOCASE "
             "OR CAST(JobID AS TEXT) = ?)"
         )
-        parameters.extend([pattern, pattern, query])
+        parameters.extend(
+            [
+                pattern,
+                pattern,
+                job_id_query or query,
+            ]
+        )
 
     if position:
         conditions.append(
