@@ -94,6 +94,17 @@ def test_timeplan_instruction_requires_both_test_commands():
     assert "all_tests" in instruction
 
 
+def test_job_agent_instruction_uses_explicit_job_id_for_existing_job_lookup():
+    instruction = PROJECT_AGENT_INSTRUCTIONS[
+        "job-agent"
+    ]
+
+    assert "JobID" in instruction
+    assert "job_find_existing" in instruction
+    assert "query" in instruction
+    assert "direkte" in instruction
+
+
 @pytest.mark.anyio
 async def test_agent_chat_uses_configured_agent_model(
     monkeypatch,

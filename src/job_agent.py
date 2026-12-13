@@ -271,9 +271,10 @@ def find_jobs_by_text(
         pattern = f"%{query}%"
         conditions.append(
             "(Position LIKE ? COLLATE NOCASE "
-            "OR CompanyName LIKE ? COLLATE NOCASE)"
+            "OR CompanyName LIKE ? COLLATE NOCASE "
+            "OR CAST(JobID AS TEXT) = ?)"
         )
-        parameters.extend([pattern, pattern])
+        parameters.extend([pattern, pattern, query])
 
     if position:
         conditions.append(
