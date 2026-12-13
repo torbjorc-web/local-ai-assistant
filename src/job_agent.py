@@ -733,6 +733,15 @@ def find_job_advertisement(
         max_results=len(candidates),
     )
 
+    normalized_position = position.strip().casefold()
+
+    ranked_results.sort(
+        key=lambda result: (
+            result.title.strip().casefold()
+            != normalized_position
+        )
+    )
+
     preferred = None
 
     if ranked_results:
