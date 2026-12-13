@@ -113,6 +113,7 @@ PROJECT_AGENT_INSTRUCTIONS = {
         "separate argumenter til job_find_existing. Bruk query for bredere "
         "oppslag når bare ett søkebegrep er kjent. Ved nøyaktig ett treff, "
         "identifiser JobID og bruk job_mark_as_applied med write approval. "
+        "Når en jobb markeres som søkt, oppdateres status til Søkt, ikke Vurderes. "
         "Ved flere treff skal "
         "du vise treffene og be brukeren avklare hvilken jobb som menes "
         "før databasen endres; ikke gjett JobID. Ved ingen treff, si at jobben "
