@@ -3392,6 +3392,58 @@ async def test_job_find_advertisement_tool_returns_preferred_vy_ad(
     )
 
 
+@pytest.mark.anyio
+async def test_job_find_advertisement_prefers_exact_ous_fullstack_ad(
+    tmp_path,
+):
+    from src.tools import create_job_agent_tool_registry
+    from src.web_search import WebSearchResult
+
+    expected_url = (
+        "https://arbeidsplassen.nav.no/stillinger/stilling/"
+        "42beab7f-afb3-49f9-9b9d-e02cac2bb232"
+    )
+
+    class FakeSearchService:
+        def search(self, query, time_range=None):
+            return [
+                WebSearchResult(
+                    title="Fullstackutvikler (ingeniør)",
+                    url=(
+                        "https://arbeidsplassen.nav.no/stillinger/stilling/"
+                        "d9236053-10a1-4014-9287-c5e55f69c9c3"
+                    ),
+                    content=(
+                        "Oslo universitetssykehus HF "
+                        "Institutt for kreftgenetikk og informatikk"
+                    ),
+                ),
+                WebSearchResult(
+                    title="Fullstackutvikler",
+                    url=expected_url,
+                    content=(
+                        "Oslo universitetssykehus HF "
+                        "Avdeling for informasjonssikkerhet"
+                    ),
+                ),
+            ]
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+        search_service=FakeSearchService(),
+    )
+
+    result = await registry.execute(
+        "job_find_advertisement",
+        {
+            "position": "Fullstackutvikler",
+            "company": "Oslo universitetssykehus",
+        },
+    )
+
+    assert result["preferred"]["url"] == expected_url
+
+
 def test_job_agent_registry_includes_ego_read_page(tmp_path):
     from src.tools import create_job_agent_tool_registry
 
