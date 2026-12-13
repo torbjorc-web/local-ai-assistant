@@ -2980,6 +2980,52 @@ async def test_job_agent_registry_finds_existing_jobs(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_job_agent_finds_existing_job_by_job_id(tmp_path):
+    import sqlite3
+
+    from src.tools import create_job_agent_tool_registry
+
+    db_path = tmp_path / "jobs.db"
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                DateApplied DATE
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO jobs (JobID, Position, CompanyName)
+            VALUES (?, ?, ?)
+            """,
+            (
+                118,
+                "Utvikler - agentisk KI og plattform",
+                "Vygruppen",
+            ),
+        )
+
+    registry = create_job_agent_tool_registry(db_path=db_path)
+    result = await registry.execute(
+        "job_find_existing",
+        {"query": "118"},
+    )
+
+    assert len(result["jobs"]) == 1
+    assert result["jobs"][0]["JobID"] == 118
+    assert result["jobs"][0]["Position"] == (
+        "Utvikler - agentisk KI og plattform"
+    )
+    assert result["jobs"][0]["CompanyName"] == "Vygruppen"
+
+
+@pytest.mark.anyio
 async def test_job_agent_finds_existing_job_by_position_and_company(
     tmp_path,
 ):
