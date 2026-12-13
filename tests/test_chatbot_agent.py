@@ -849,6 +849,14 @@ def test_job_agent_instruction_handles_user_saying_job_was_applied():
     assert "job_mark_as_applied" in instruction
 
 
+def test_job_agent_instruction_describes_applied_status_correctly():
+    from src.chatbot import PROJECT_AGENT_INSTRUCTIONS
+
+    instruction = PROJECT_AGENT_INSTRUCTIONS["job-agent"]
+
+    assert "status til Søkt" in instruction
+
+
 def test_job_agent_instruction_allows_only_approved_database_writes():
     from src.chatbot import PROJECT_AGENT_INSTRUCTIONS
 
