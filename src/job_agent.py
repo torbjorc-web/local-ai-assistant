@@ -500,7 +500,14 @@ def get_job_action_queue(
             item["Deadline"]
         )
 
-        if today <= deadline <= deadline_limit:
+        job_deadline_limit = deadline_limit
+
+        if item.get("Priority") == "Høy":
+            job_deadline_limit = date.fromordinal(
+                today.toordinal() + 8
+            )
+
+        if today <= deadline <= job_deadline_limit:
             result.append(item)
 
     result.sort(
