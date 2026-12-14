@@ -93,6 +93,16 @@ class AgentLoop:
             allow_controlled_execution
         )
 
+    async def execute_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+    ) -> dict:
+        return await self._registry.execute(
+            name,
+            arguments,
+        )
+
     async def run(
         self,
         messages: list[dict[str, Any]],

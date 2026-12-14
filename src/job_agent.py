@@ -742,9 +742,18 @@ def find_job_advertisement(
 
     normalized_position = position.strip().casefold()
 
+    def normalized_result_title(result):
+        title = result.title.strip().casefold()
+
+        suffix = " - arbeidsplassen.no"
+        if title.endswith(suffix):
+            title = title.removesuffix(suffix).strip()
+
+        return title
+
     ranked_results.sort(
         key=lambda result: (
-            result.title.strip().casefold()
+            normalized_result_title(result)
             != normalized_position
         )
     )
@@ -967,6 +976,22 @@ def search_jobs(
         )
 
     return results
+
+
+def get_preferred_advertisement_url(
+    advertisement: dict,
+) -> str | None:
+    preferred = advertisement.get("preferred")
+
+    if not isinstance(preferred, dict):
+        return None
+
+    url = preferred.get("url")
+
+    if not isinstance(url, str) or not url:
+        return None
+
+    return url
 
 
 def discover_job_candidates(

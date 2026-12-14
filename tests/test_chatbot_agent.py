@@ -1469,6 +1469,347 @@ async def test_agent_chat_routes_job_agent_without_project_loop():
 
 
 @pytest.mark.anyio
+async def test_job_agent_receives_personal_job_database_instruction():
+    observed = {}
+
+    class FakeLoop:
+        async def run(
+            self,
+            messages,
+            *,
+            allowed_tools=None,
+        ):
+            observed["messages"] = messages
+            return AgentLoopResult(
+                content="Stillingen finnes ikke i jobbdatabasen.",
+                messages=messages,
+                tool_executions=[],
+                rounds=1,
+            )
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.agent_loop = FakeLoop()
+    chatbot.job_agent_loop = chatbot.agent_loop
+    chatbot.project_agent_loops = {}
+    chatbot._begin_chat_turn = (
+        lambda user_input, *, agent_id=None: [
+            {"role": "user", "content": user_input}
+        ]
+    )
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    await chatbot.agent_chat(
+        (
+            "Finn Fullstackutvikler hos Oslo universitetssykehus "
+            "og sjekk om den allerede finnes i jobbdatabasen"
+        ),
+        agent_id="job-agent",
+    )
+
+    instruction = observed["messages"][1]["content"]
+    assert (
+        "Jobbdatabasen er brukerens personlige database. Ikke påstå at "
+        "jobber blir synlige for andre kandidater eller fulgt opp av et team "
+        "når de legges til der."
+    ) in instruction
+
+
+@pytest.mark.anyio
+async def test_job_agent_result_content_reflects_verified_discovery():
+    preferred_url = (
+        "https://arbeidsplassen.nav.no/stillinger/stilling/"
+        "42beab7f-afb3-49f9-9b9d-e02cac2bb232"
+    )
+
+    class FakeLoop:
+        async def run(self, messages, *, allowed_tools=None):
+            return AgentLoopResult(
+                content=(
+                    'Det finnes ingen treff på "Fullstackutvikler" '
+                    "hos Oslo universitetssykehus i jobbdatabasen. "
+                    "Vil du at jeg søker etter den oppdaterte "
+                    "jobbannonsen på nettet?"
+                ),
+                messages=messages,
+                tool_executions=[
+                    AgentToolExecution(
+                        name="job_find_existing",
+                        arguments={
+                            "position": "Fullstackutvikler",
+                            "company": "Oslo universitetssykehus",
+                        },
+                        result={"jobs": []},
+                    )
+                ],
+                rounds=2,
+            )
+
+        async def execute_tool(self, name, arguments):
+            if name == "job_find_advertisement":
+                return {
+                    "query": "Fullstackutvikler Oslo universitetssykehus",
+                    "preferred": {
+                        "title": "Fullstackutvikler",
+                        "url": preferred_url,
+                        "content": "Preferred OUS ad",
+                    },
+                    "alternatives": [],
+                }
+            if name == "job_verify_advertisement":
+                return {
+                    "verified": True,
+                    "job_ad": {
+                        "title": "Fullstackutvikler",
+                        "url": preferred_url,
+                    },
+                }
+            raise AssertionError(f"Unexpected tool call: {name}")
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.agent_loop = FakeLoop()
+    chatbot.job_agent_loop = chatbot.agent_loop
+    chatbot.project_agent_loops = {}
+    chatbot._begin_chat_turn = (
+        lambda user_input, *, agent_id=None: [
+            {"role": "user", "content": user_input}
+        ]
+    )
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat(
+        (
+            "Finn Fullstackutvikler hos Oslo universitetssykehus "
+            "og sjekk om den allerede finnes i jobbdatabasen"
+        ),
+        agent_id="job-agent",
+    )
+
+    assert preferred_url in result.content
+    assert "Vil du at jeg søker" not in result.content
+
+
+@pytest.mark.anyio
+async def test_job_agent_uses_verified_preferred_ad_without_active_field():
+    preferred_url = (
+        "https://arbeidsplassen.nav.no/stillinger/stilling/"
+        "42beab7f-afb3-49f9-9b9d-e02cac2bb232"
+    )
+    execute_calls = []
+
+    class FakeLoop:
+        async def run(self, messages, *, allowed_tools=None):
+            return AgentLoopResult(
+                content="Ingen treff i jobbdatabasen.",
+                messages=messages,
+                tool_executions=[
+                    AgentToolExecution(
+                        name="job_find_existing",
+                        arguments={
+                            "position": "Fullstackutvikler",
+                            "company": "Oslo universitetssykehus",
+                        },
+                        result={"jobs": []},
+                    )
+                ],
+                rounds=1,
+            )
+
+        async def execute_tool(self, name, arguments):
+            execute_calls.append(
+                {"name": name, "arguments": arguments}
+            )
+            if name == "job_find_advertisement":
+                return {
+                    "preferred": {
+                        "title": "Fullstackutvikler",
+                        "url": preferred_url,
+                        "content": "Preferred OUS ad",
+                    },
+                    "alternatives": [],
+                }
+            if name == "job_verify_advertisement":
+                return {
+                    "verified": True,
+                    "url": preferred_url,
+                    "job_ad": {
+                        "title": "Fullstackutvikler",
+                        "company": "Oslo universitetssykehus",
+                        "url": preferred_url,
+                    },
+                }
+            raise AssertionError(f"Unexpected tool call: {name}")
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.agent_loop = FakeLoop()
+    chatbot.job_agent_loop = chatbot.agent_loop
+    chatbot.project_agent_loops = {}
+    chatbot._begin_chat_turn = (
+        lambda user_input, *, agent_id=None: [
+            {"role": "user", "content": user_input}
+        ]
+    )
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat(
+        (
+            "Finn Fullstackutvikler hos Oslo universitetssykehus "
+            "og sjekk om den allerede finnes i jobbdatabasen"
+        ),
+        agent_id="job-agent",
+    )
+
+    assert execute_calls == [
+        {
+            "name": "job_find_advertisement",
+            "arguments": {
+                "position": "Fullstackutvikler",
+                "company": "Oslo universitetssykehus",
+            },
+        },
+        {
+            "name": "job_verify_advertisement",
+            "arguments": {"url": preferred_url},
+        },
+    ]
+    assert "Fullstackutvikler" in result.content
+    assert "Oslo universitetssykehus" in result.content
+    assert preferred_url in result.content
+
+
+@pytest.mark.anyio
+async def test_job_agent_uses_deterministic_discovery_fallback_after_empty_lookup():
+    preferred_url = (
+        "https://arbeidsplassen.nav.no/stillinger/stilling/"
+        "42beab7f-afb3-49f9-9b9d-e02cac2bb232"
+    )
+    alternative_url = (
+        "https://arbeidsplassen.nav.no/stillinger/stilling/"
+        "d9236053-10a1-4014-9287-c5e55f69c9c3"
+    )
+
+    run_calls = []
+    execute_calls = []
+
+    class FakeLoop:
+        async def run(
+            self,
+            messages,
+            *,
+            allowed_tools=None,
+        ):
+            run_calls.append(
+                {
+                    "messages": messages,
+                    "allowed_tools": allowed_tools,
+                }
+            )
+
+            return AgentLoopResult(
+                content=(
+                    'Jobben "Fullstackutvikler" hos Oslo universitetssykehus '
+                    "finnes ikke i din jobbdatabase. "
+                    "Vil du søke etter annonsen på nettet?"
+                ),
+                messages=messages,
+                tool_executions=[
+                    AgentToolExecution(
+                        name="job_find_existing",
+                        arguments={
+                            "position": "Fullstackutvikler",
+                            "company": "Oslo universitetssykehus",
+                        },
+                        result={"jobs": []},
+                    )
+                ],
+                rounds=1,
+            )
+
+        async def execute_tool(
+            self,
+            name,
+            arguments,
+        ):
+            execute_calls.append(
+                {
+                    "name": name,
+                    "arguments": arguments,
+                }
+            )
+
+            if name == "job_find_advertisement":
+                return {
+                    "query": "Fullstackutvikler Oslo universitetssykehus",
+                    "preferred": {
+                        "title": "Fullstackutvikler",
+                        "url": preferred_url,
+                        "content": "Preferred OUS ad",
+                    },
+                    "alternatives": [
+                        {
+                            "title": "Fullstackutvikler (ingeniør)",
+                            "url": alternative_url,
+                            "content": "Alternative OUS ad",
+                        }
+                    ],
+                }
+
+            if name == "job_verify_advertisement":
+                return {
+                    "verified": True,
+                    "active": True,
+                    "job_ad": {
+                        "title": "Fullstackutvikler",
+                        "url": arguments["url"],
+                    },
+                }
+
+            raise AssertionError(f"Unexpected tool call: {name}")
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.agent_loop = FakeLoop()
+    chatbot.job_agent_loop = chatbot.agent_loop
+    chatbot.project_agent_loops = {}
+    chatbot._begin_chat_turn = (
+        lambda user_input, *, agent_id=None: [
+            {"role": "user", "content": user_input}
+        ]
+    )
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat(
+        (
+            "Finn Fullstackutvikler hos Oslo universitetssykehus "
+            "og sjekk om den allerede finnes i jobbdatabasen"
+        ),
+        agent_id="job-agent",
+    )
+
+    assert len(run_calls) == 1
+    assert execute_calls == [
+        {
+            "name": "job_find_advertisement",
+            "arguments": {
+                "position": "Fullstackutvikler",
+                "company": "Oslo universitetssykehus",
+            },
+        },
+        {
+            "name": "job_verify_advertisement",
+            "arguments": {"url": preferred_url},
+        },
+    ]
+    assert result.content == (
+        "Fant og verifiserte stillingsannonsen "
+        "Fullstackutvikler hos Oslo universitetssykehus: "
+        f"{preferred_url}"
+    )
+
+
+@pytest.mark.anyio
 async def test_job_agent_continues_ad_discovery_after_empty_database_lookup():
     from src.agent_loop import (
         AgentLoopResult,
@@ -1477,6 +1818,7 @@ async def test_job_agent_continues_ad_discovery_after_empty_database_lookup():
     from src.chatbot import Chatbot
 
     calls = []
+    execute_calls = []
 
     class FakeLoop:
         async def run(
@@ -1492,50 +1834,41 @@ async def test_job_agent_continues_ad_discovery_after_empty_database_lookup():
                 }
             )
 
-            if len(calls) == 1:
-                return AgentLoopResult(
-                    content=(
-                        "Ingen treff i jobbdatabasen. "
-                        "Vil du at jeg søker etter annonsen?"
-                    ),
-                    messages=messages,
-                    tool_executions=[
-                        AgentToolExecution(
-                            name="job_find_existing",
-                            arguments={
-                                "position": "Fullstackutvikler",
-                                "company": "Oslo universitetssykehus",
-                            },
-                            result={"jobs": []},
-                        )
-                    ],
-                    rounds=2,
-                )
-
             return AgentLoopResult(
-                content="Fant OUS-annonsen.",
+                content=(
+                    "Ingen treff i jobbdatabasen. "
+                    "Vil du at jeg søker etter annonsen?"
+                ),
                 messages=messages,
                 tool_executions=[
                     AgentToolExecution(
-                        name="job_find_advertisement",
+                        name="job_find_existing",
                         arguments={
                             "position": "Fullstackutvikler",
                             "company": "Oslo universitetssykehus",
                         },
-                        result={
-                            "preferred": {
-                                "url": (
-                                    "https://arbeidsplassen.nav.no/"
-                                    "stillinger/stilling/"
-                                    "42beab7f-afb3-49f9-9b9d-"
-                                    "e02cac2bb232"
-                                )
-                            }
-                        },
+                        result={"jobs": []},
                     )
                 ],
                 rounds=2,
             )
+
+        async def execute_tool(self, name, arguments):
+            execute_calls.append((name, arguments))
+            if name == "job_find_advertisement":
+                return {
+                    "preferred": {
+                        "url": (
+                            "https://arbeidsplassen.nav.no/"
+                            "stillinger/stilling/"
+                            "42beab7f-afb3-49f9-9b9d-e02cac2bb232"
+                        )
+                    },
+                    "alternatives": [],
+                }
+            if name == "job_verify_advertisement":
+                return {"verified": True, "active": True}
+            raise AssertionError(f"Unexpected tool: {name}")
 
     chatbot = object.__new__(Chatbot)
 
@@ -1567,13 +1900,11 @@ async def test_job_agent_continues_ad_discovery_after_empty_database_lookup():
         agent_id="job-agent",
     )
 
-    assert len(calls) == 2
-    assert calls[1]["allowed_tools"] == [
+    assert len(calls) == 1
+    assert [name for name, _ in execute_calls] == [
         "job_find_advertisement",
         "job_verify_advertisement",
     ]
-    assert result.content == "Fant OUS-annonsen."
-    assert result.rounds == 4
 
     assert [
         execution.name
@@ -1581,6 +1912,7 @@ async def test_job_agent_continues_ad_discovery_after_empty_database_lookup():
     ] == [
         "job_find_existing",
         "job_find_advertisement",
+        "job_verify_advertisement",
     ]
 
     assert (
@@ -1588,6 +1920,247 @@ async def test_job_agent_continues_ad_discovery_after_empty_database_lookup():
         .result["preferred"]["url"]
         .endswith("42beab7f-afb3-49f9-9b9d-e02cac2bb232")
     )
+
+
+@pytest.mark.anyio
+async def test_job_agent_falls_back_to_ad_discovery_after_unsuccessful_web_lookup():
+    calls = []
+    execute_calls = []
+
+    class FakeLoop:
+        async def run(self, messages, *, allowed_tools=None):
+            calls.append({
+                "messages": messages,
+                "allowed_tools": allowed_tools,
+            })
+
+            return AgentLoopResult(
+                content="Fant informasjon om sykehuset, men ikke stillingsannonsen.",
+                messages=messages,
+                tool_executions=[
+                    AgentToolExecution(
+                        name="job_find_existing",
+                        arguments={
+                            "position": "Fullstackutvikler",
+                            "company": "Oslo universitetssykehus",
+                        },
+                        result={"jobs": []},
+                    ),
+                    AgentToolExecution(
+                        name="web_search",
+                        arguments={
+                            "query": "Fullstackutvikler Oslo universitetssykehus",
+                        },
+                        result={"results": [{"url": "https://example.test/ous"}]},
+                    ),
+                    AgentToolExecution(
+                        name="ego_read_page",
+                        arguments={"url": "https://example.test/ous"},
+                        result={"snapshot": "Generell informasjon om sykehuset."},
+                    ),
+                ],
+                rounds=4,
+            )
+
+        async def execute_tool(self, name, arguments):
+            execute_calls.append((name, arguments))
+            if name == "job_find_advertisement":
+                return {
+                    "preferred": {
+                        "url": (
+                            "https://arbeidsplassen.nav.no/"
+                            "stillinger/stilling/"
+                            "42beab7f-afb3-49f9-9b9d-e02cac2bb232"
+                        )
+                    },
+                    "alternatives": [],
+                }
+            if name == "job_verify_advertisement":
+                return {"verified": True, "active": True}
+            raise AssertionError(f"Unexpected tool: {name}")
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.agent_loop = FakeLoop()
+    chatbot.job_agent_loop = FakeLoop()
+    chatbot.project_agent_loops = {}
+    chatbot._begin_chat_turn = (
+        lambda user_input, *, agent_id=None: [
+            {"role": "user", "content": user_input}
+        ]
+    )
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat(
+        (
+            "Finn Fullstackutvikler hos Oslo universitetssykehus "
+            "og sjekk om den allerede finnes i jobbdatabasen"
+        ),
+        agent_id="job-agent",
+    )
+
+    assert len(calls) == 1
+    assert [name for name, _ in execute_calls] == [
+        "job_find_advertisement",
+        "job_verify_advertisement",
+    ]
+    assert [
+        execution.name
+        for execution in result.tool_executions
+    ] == [
+        "job_find_existing",
+        "web_search",
+        "ego_read_page",
+        "job_find_advertisement",
+        "job_verify_advertisement",
+    ]
+    assert (
+        result.tool_executions[-2]
+        .result["preferred"]["url"]
+        .endswith("42beab7f-afb3-49f9-9b9d-e02cac2bb232")
+    )
+
+
+@pytest.mark.anyio
+async def test_job_agent_fallback_reads_preferred_advertisement(
+    monkeypatch,
+    tmp_path,
+):
+    import sqlite3
+
+    import src.tools as tools
+    from src.agent_loop import AgentLoop
+    from src.tools.job_agent_tool import create_job_verify_advertisement_tool
+    from src.web_search import WebSearchResult
+
+    preferred_url = (
+        "https://arbeidsplassen.nav.no/stillinger/stilling/"
+        "42beab7f-afb3-49f9-9b9d-e02cac2bb232"
+    )
+    alternative_url = (
+        "https://arbeidsplassen.nav.no/stillinger/stilling/"
+        "d9236053-10a1-4014-9287-c5e55f69c9c3"
+    )
+
+    db_path = tmp_path / "jobs.db"
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                DateApplied DATE
+            )
+            """
+        )
+
+    class FakeSearchService:
+        def search(self, query, time_range=None):
+            return [
+                WebSearchResult(
+                    title="Fullstackutvikler (ingeniør) - arbeidsplassen.no",
+                    url=alternative_url,
+                    content="Institutt for kreftgenetikk, Oslo universitetssykehus HF",
+                ),
+                WebSearchResult(
+                    title="Fullstackutvikler - arbeidsplassen.no",
+                    url=preferred_url,
+                    content="Oslo universitetssykehus HF Informasjonssikkerhet",
+                ),
+            ]
+
+    class FakePageReader:
+        def __init__(self):
+            self.urls = []
+
+        async def read_page(self, url):
+            self.urls.append(url)
+            return SimpleNamespace(
+                title="Fullstackutvikler",
+                url=url,
+                snapshot=(
+                    "Stilling: Fullstackutvikler\n"
+                    "Arbeidsgiver: Oslo universitetssykehus\n"
+                    "Vi søker en utvikler til å arbeide med systemer."
+                ),
+            )
+
+    page_reader = FakePageReader()
+    monkeypatch.setattr(
+        tools,
+        "create_job_verify_advertisement_tool",
+        lambda: create_job_verify_advertisement_tool(page_reader=page_reader),
+    )
+    registry = tools.create_job_agent_tool_registry(
+        db_path=db_path,
+        search_service=FakeSearchService(),
+    )
+
+    search_arguments = {
+        "position": "Fullstackutvikler",
+        "company": "Oslo universitetssykehus",
+    }
+
+    def tool_response(name, arguments):
+        return {
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"function": {"name": name, "arguments": arguments}}
+                ],
+            }
+        }
+
+    class FakeModel:
+        def __init__(self):
+            self.offered_tools = []
+            self.responses = iter([
+                tool_response("job_find_existing", search_arguments),
+                {"message": {"role": "assistant", "content": "Ingen treff."}},
+            ])
+
+        def chat(self, *, model, messages, tools):
+            self.offered_tools.append(
+                [tool["function"]["name"] for tool in tools]
+            )
+            return next(self.responses)
+
+    model = FakeModel()
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+    )
+    chatbot = object.__new__(Chatbot)
+    chatbot.agent_loop = loop
+    chatbot.job_agent_loop = loop
+    chatbot.project_agent_loops = {}
+    chatbot._begin_chat_turn = (
+        lambda user_input, *, agent_id=None: [
+            {"role": "user", "content": user_input}
+        ]
+    )
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat(
+        (
+            "Finn Fullstackutvikler hos Oslo universitetssykehus "
+            "og sjekk om den allerede finnes i jobbdatabasen"
+        ),
+        agent_id="job-agent",
+    )
+
+    executions = {execution.name: execution for execution in result.tool_executions}
+    assert executions["job_find_existing"].result == {"jobs": []}
+    assert executions["job_find_advertisement"].result["preferred"]["url"] == preferred_url
+    assert executions["job_find_advertisement"].result["alternatives"][0]["url"] == alternative_url
+    assert len(model.offered_tools) == 2
+    assert page_reader.urls == [preferred_url]
 
 
 @pytest.mark.anyio

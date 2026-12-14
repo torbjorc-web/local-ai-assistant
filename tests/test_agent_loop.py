@@ -104,6 +104,21 @@ async def test_direct_answer_returns_without_executing_tools():
 
 
 @pytest.mark.anyio
+async def test_execute_tool_uses_registry():
+    registry = ToolRegistry()
+    register_tool(registry)
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=FakeModel([]),
+    )
+
+    result = await loop.execute_tool("read_demo", {"value": "hello"})
+
+    assert result == {"value": "hello"}
+
+
+@pytest.mark.anyio
 async def test_run_can_limit_tools_to_allowed_names():
     registry = ToolRegistry()
     register_tool(registry)

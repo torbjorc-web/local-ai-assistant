@@ -603,6 +603,48 @@ def test_arbeidsplassen_provider_filters_feed_by_profile_relevance():
     ]
 
 
+def test_normalize_feed_accepts_product_data_specialist_with_configured_profile():
+    from src.arbeidsplassen_feed import ArbeidsplassenJobProvider
+    from src.job_agent import (
+        DEFAULT_JOB_SEARCH_CONFIG_PATH,
+        load_job_search_profile,
+    )
+
+    profile = load_job_search_profile(DEFAULT_JOB_SEARCH_CONFIG_PATH)
+    provider = ArbeidsplassenJobProvider()
+
+    feed_payload = {
+        "items": [
+            {
+                "title": "Product Data Specialist",
+                "url": "https://example.test/atea-product-data",
+                "content_text": (
+                    "Product data, master data, "
+                    "data quality and automation"
+                ),
+                "_feed_entry": {
+                    "status": "ACTIVE",
+                    "title": "Product Data Specialist",
+                    "municipal": "Drammen",
+                    "uuid": "atea-product-data",
+                },
+            }
+        ]
+    }
+
+    diagnostics = {}
+
+    candidates = provider.normalize_feed(
+        feed_payload,
+        profile=profile,
+        diagnostics=diagnostics,
+    )
+
+    assert [candidate["title"] for candidate in candidates] == [
+        "Product Data Specialist"
+    ]
+
+
 def test_normalize_feed_collects_profile_filter_diagnostics():
     from src.arbeidsplassen_feed import ArbeidsplassenJobProvider
 
