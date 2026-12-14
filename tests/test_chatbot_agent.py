@@ -784,6 +784,14 @@ def test_oda_agent_has_dedicated_agent_instruction():
     assert "Oda" in instruction
 
 
+def test_oda_instruction_requires_all_requested_products():
+    instruction = PROJECT_AGENT_INSTRUCTIONS["oda"]
+
+    assert "make sure the final response covers every requested product" in instruction
+    assert "provide one recommendation for each requested product" in instruction
+    assert "Do not omit a product group" in instruction
+
+
 def test_job_agent_instruction_uses_action_queue_for_urgent_jobs():
     from src.chatbot import PROJECT_AGENT_INSTRUCTIONS
 
@@ -1011,7 +1019,7 @@ async def test_agent_chat_routes_oda_inside_runtime_lifecycle():
         "timeplan": ForbiddenLoop(),
         "lokal-booking-drammen": ForbiddenLoop(),
     }
-    chatbot.oda_runtime_factory = lambda: runtime
+    chatbot.oda_runtime_factory = lambda **kwargs: runtime
 
     def create_oda_loop(registry):
         assert registry is runtime.registry
@@ -1138,6 +1146,9 @@ async def test_oda_agent_can_use_read_only_product_search():
     )
 
     class FakeOdaRuntime:
+        def __init__(self, *, requested_products=None):
+            pass
+
         async def __aenter__(self):
             events.append("runtime.enter")
             self.registry = registry
@@ -1192,6 +1203,333 @@ async def test_oda_agent_can_use_read_only_product_search():
         "client.call_tool",
         "model.chat",
         "runtime.exit",
+    ]
+
+
+async def _run_oda_product_search(model_queries, user_message="Finn melk hos Oda"):
+    from src.agent_loop import AgentLoop
+    from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
+    from src.oda_tools import create_oda_tool_registry
+
+    calls = []
+
+    class FakeOdaClient:
+        async def call_tool(self, name, arguments):
+            calls.append((name, arguments))
+            return {"items": []}
+
+    definitions = []
+    for name in sorted(ODA_READ_ONLY_TOOLS | ODA_WRITE_TOOLS):
+        if name == "product_search":
+            schema = {
+                "type": "object",
+                "properties": {
+                    "queries": {"type": "array", "items": {"type": "string"}},
+                    "page": {"type": "integer"},
+                    "size": {"type": "integer"},
+                },
+                "required": ["queries"],
+                "additionalProperties": False,
+            }
+        else:
+            schema = {"type": "object", "properties": {}, "additionalProperties": False}
+        definitions.append({
+            "name": name,
+            "description": f"Fake definition for {name}.",
+            "input_schema": schema,
+        })
+
+    class FakeOdaRuntime:
+        def __init__(self, *, requested_products=None):
+            self.registry = create_oda_tool_registry(
+                client=FakeOdaClient(),
+                tool_definitions=definitions,
+                requested_products=requested_products,
+            )
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+    class FakeModel:
+        def chat(self, *, model, messages, tools):
+            if not any(message["role"] == "tool" for message in messages):
+                return {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "function": {
+                                "name": "product_search",
+                                "arguments": {
+                                    "queries": model_queries,
+                                    "page": 1,
+                                    "size": 10,
+                                },
+                            },
+                        }],
+                    }
+                }
+            return {"message": {"role": "assistant", "content": "Fant melk hos Oda."}}
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_runtime_factory = FakeOdaRuntime
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model",
+        registry=oda_registry,
+        chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    await chatbot.agent_chat(user_message, agent_id="oda")
+
+    return calls
+
+
+@pytest.mark.anyio
+async def test_oda_product_search_excludes_oda_from_product_queries():
+    calls = await _run_oda_product_search(["melk", "Oda"])
+
+    assert calls == [
+        ("product_search", {"queries": ["melk"], "page": 1, "size": 10})
+    ]
+
+
+@pytest.mark.anyio
+async def test_oda_product_search_preserves_original_norwegian_product_query():
+    calls = await _run_oda_product_search(["milk"])
+
+    assert [arguments["queries"] for name, arguments in calls] == [["melk"]]
+
+
+@pytest.mark.anyio
+async def test_oda_product_search_preserves_other_single_product_names():
+    calls = await _run_oda_product_search(["oat milk"], "Finn havremelk på Oda")
+
+    assert [arguments["queries"] for name, arguments in calls] == [["havremelk"]]
+
+
+@pytest.mark.anyio
+async def test_oda_product_search_does_not_replace_multi_product_queries():
+    calls = await _run_oda_product_search(
+        ["milk", "eggs"], "Finn melk og egg hos Oda"
+    )
+
+    assert [arguments["queries"] for name, arguments in calls] == [["milk", "eggs"]]
+
+
+@pytest.mark.anyio
+async def test_oda_multi_product_response_gets_one_followup_for_missing_group():
+    import json
+
+    result, _, oda_result, search_calls, model_calls = (
+        await _run_oda_grouped_product_search(
+            "Jeg anbefaler Test Grovbrød til brød og Test Egg 12 stk til egg.",
+            repair_response=(
+                "Jeg anbefaler Test Grovbrød til brød, "
+                "Test Lettmelk til melk og Test Egg 12 stk til egg."
+            ),
+        )
+    )
+
+    assert search_calls == [
+        {"queries": ["brød", "melk", "egg"], "page": 1, "size": 3}
+    ]
+    assert len(model_calls) == 3
+    assert any(
+        message["role"] == "tool"
+        and json.loads(message["content"]) == oda_result
+        for message in model_calls[2]
+    )
+    assert any(
+        message["role"] == "system"
+        and "omitted requested product groups: melk." in message["content"]
+        for message in model_calls[2]
+    )
+    assert "Test Grovbrød" in result.content
+    assert "Test Lettmelk" in result.content
+    assert "Test Egg 12 stk" in result.content
+
+
+def test_missing_product_groups_checks_available_names_case_insensitively():
+    from src.chatbot import _missing_product_groups
+
+    executions = [
+        AgentToolExecution(
+            name="product_search",
+            arguments={},
+            result={
+                "result": [
+                    {"query": "brød", "products": [{"name": "Test Grovbrød"}]},
+                    {"query": "melk", "products": [{"name": ""}, {"name": "Test Lettmelk"}]},
+                    {"query": "egg", "products": []},
+                ]
+            },
+        )
+    ]
+
+    assert _missing_product_groups("Jeg velger TEST GROVBRØD.", executions) == ["melk"]
+
+
+async def _run_oda_grouped_product_search(model_response, repair_response=None):
+    import json
+    from copy import deepcopy
+
+    from src.agent_loop import AgentLoop
+    from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
+    from src.oda_tools import create_oda_tool_registry
+
+    tool_messages = []
+    search_calls = []
+    model_calls = []
+    oda_result = {
+        "result": [
+            {
+                "query": "brød",
+                "has_more": False,
+                "products": [{"name": "Test Grovbrød", "price": "35.00"}],
+            },
+            {
+                "query": "melk",
+                "has_more": False,
+                "products": [{"name": "Test Lettmelk", "price": "20.00"}],
+            },
+            {
+                "query": "egg",
+                "has_more": False,
+                "products": [{"name": "Test Egg 12 stk", "price": "45.00"}],
+            },
+        ]
+    }
+
+    class FakeOdaClient:
+        async def call_tool(self, name, arguments):
+            assert name == "product_search"
+            assert arguments["queries"] == ["brød", "melk", "egg"]
+            search_calls.append(arguments)
+            return oda_result
+
+    tool_definitions = []
+    for tool_name in sorted(ODA_READ_ONLY_TOOLS | ODA_WRITE_TOOLS):
+        if tool_name == "product_search":
+            schema = {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "queries": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 1,
+                        "maxItems": 10,
+                    },
+                    "page": {"type": "integer"},
+                    "size": {"type": "integer"},
+                },
+                "required": ["queries"],
+            }
+        else:
+            schema = {"type": "object", "additionalProperties": False, "properties": {}}
+        tool_definitions.append({
+            "name": tool_name,
+            "description": f"Fake definition for {tool_name}.",
+            "input_schema": schema,
+        })
+
+    registry = create_oda_tool_registry(
+        client=FakeOdaClient(),
+        tool_definitions=tool_definitions,
+    )
+
+    class FakeOdaRuntime:
+        async def __aenter__(self):
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            pass
+
+    class FakeModel:
+        def __init__(self):
+            self.calls = 0
+
+        def chat(self, *, model, messages, tools):
+            self.calls += 1
+            model_calls.append(deepcopy(messages))
+            if self.calls == 1:
+                return {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "function": {
+                                "name": "product_search",
+                                "arguments": {
+                                    "queries": ["brød", "melk", "egg"],
+                                    "page": 1,
+                                    "size": 3,
+                                },
+                            }
+                        }],
+                    }
+                }
+
+            tool_message = next(
+                message for message in reversed(messages)
+                if message["role"] == "tool"
+            )
+            tool_messages.append(json.loads(tool_message["content"]))
+            content = model_response
+            if self.calls > 2 and repair_response is not None:
+                content = repair_response
+            return {"message": {"role": "assistant", "content": content}}
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_runtime_factory = FakeOdaRuntime
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model",
+        registry=oda_registry,
+        chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat(
+        (
+            "Jeg trenger brød, melk og egg. "
+            "Finn passende alternativer på Oda med pris, "
+            "og foreslå ett alternativ for hver vare."
+        ),
+        agent_id="oda",
+    )
+
+    return result, tool_messages, oda_result, search_calls, model_calls
+
+
+@pytest.mark.anyio
+async def test_oda_agent_preserves_all_product_search_result_groups():
+    _, tool_messages, oda_result, _, _ = await _run_oda_grouped_product_search(
+        "Oda response"
+    )
+
+    assert tool_messages
+    assert all(
+        tool_message == oda_result
+        for tool_message in tool_messages
+    )
+    groups = tool_messages[0]["result"]
+    assert [group["query"] for group in groups] == [
+        "brød",
+        "melk",
+        "egg",
     ]
 
 

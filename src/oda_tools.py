@@ -9,7 +9,7 @@ from src.oda_mcp import (
     classify_oda_tool,
     execute_oda_tool,
 )
-from src.tools.registry import ToolDefinition, ToolRegistry
+from src.tools.registry import ToolArgumentsError, ToolDefinition, ToolRegistry
 
 
 class _ActiveOdaClient:
@@ -28,9 +28,10 @@ class _ActiveOdaClient:
 
 
 class OdaToolRuntime:
-    def __init__(self, *, callback_server, oauth_client):
+    def __init__(self, *, callback_server, oauth_client, requested_products=None):
         self.callback_server = callback_server
         self.oauth_client = oauth_client
+        self.requested_products = requested_products
         self._registry: ToolRegistry | None = None
         self._connected_client = None
         self._active_client: _ActiveOdaClient | None = None
@@ -60,6 +61,7 @@ class OdaToolRuntime:
             self._registry = create_oda_tool_registry(
                 client=self._active_client,
                 tool_definitions=tool_definitions,
+                requested_products=self.requested_products,
             )
             self._exit_stack = stack.pop_all()
             return self
@@ -87,7 +89,9 @@ class OdaToolRuntime:
             self._exit_stack = None
 
 
-def create_live_oda_tool_runtime(*, flow_factory=None) -> OdaToolRuntime:
+def create_live_oda_tool_runtime(
+    *, flow_factory=None, requested_products=None,
+) -> OdaToolRuntime:
     if flow_factory is None:
         from src.oda_mcp import create_oda_read_only_oauth_flow
 
@@ -97,6 +101,7 @@ def create_live_oda_tool_runtime(*, flow_factory=None) -> OdaToolRuntime:
     return OdaToolRuntime(
         callback_server=flow["callback_server"],
         oauth_client=flow["oauth_client"],
+        requested_products=requested_products,
     )
 
 
@@ -104,6 +109,7 @@ def create_oda_tool_registry(
     *,
     client,
     tool_definitions,
+    requested_products=None,
 ) -> ToolRegistry:
     registry = ToolRegistry()
     definitions_by_name = {
@@ -113,6 +119,22 @@ def create_oda_tool_registry(
 
     def create_handler(tool_name):
         async def handler(**arguments):
+            if tool_name == "product_search":
+                queries = arguments.get("queries")
+                if isinstance(queries, list):
+                    filtered_queries = [
+                        query
+                        for query in queries
+                        if str(query).strip().casefold() != "oda"
+                    ]
+                    if requested_products:
+                        filtered_queries = list(requested_products)
+                    if queries and not filtered_queries:
+                        raise ToolArgumentsError(
+                            "product_search requires a product query."
+                        )
+                    arguments["queries"] = filtered_queries
+
             return await execute_oda_tool(
                 client=client,
                 tool_name=tool_name,
