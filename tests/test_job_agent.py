@@ -3408,22 +3408,26 @@ async def test_job_find_advertisement_prefers_exact_ous_fullstack_ad(
         def search(self, query, time_range=None):
             return [
                 WebSearchResult(
-                    title="Fullstackutvikler (ingeniør)",
+                    title=(
+                        "Fullstackutvikler (ingeniør) "
+                        "- arbeidsplassen.no"
+                    ),
                     url=(
-                        "https://arbeidsplassen.nav.no/stillinger/stilling/"
+                        "https://arbeidsplassen.nav.no/"
+                        "stillinger/stilling/"
                         "d9236053-10a1-4014-9287-c5e55f69c9c3"
                     ),
                     content=(
-                        "Oslo universitetssykehus HF "
-                        "Institutt for kreftgenetikk og informatikk"
+                        "Institutt for kreftgenetikk og informatikk, "
+                        "Oslo Universitetssykehus HF"
                     ),
                 ),
                 WebSearchResult(
-                    title="Fullstackutvikler",
+                    title="Fullstackutvikler - arbeidsplassen.no",
                     url=expected_url,
                     content=(
                         "Oslo universitetssykehus HF "
-                        "Avdeling for informasjonssikkerhet"
+                        "Informasjonssikkerhet"
                     ),
                 ),
             ]
@@ -3442,6 +3446,37 @@ async def test_job_find_advertisement_prefers_exact_ous_fullstack_ad(
     )
 
     assert result["preferred"]["url"] == expected_url
+
+
+def test_preferred_advertisement_url_is_selected_for_verification():
+    from src.job_agent import get_preferred_advertisement_url
+
+    preferred_url = (
+        "https://arbeidsplassen.nav.no/stillinger/stilling/"
+        "42beab7f-afb3-49f9-9b9d-e02cac2bb232"
+    )
+    alternative_url = (
+        "https://arbeidsplassen.nav.no/stillinger/stilling/"
+        "d9236053-10a1-4014-9287-c5e55f69c9c3"
+    )
+
+    advertisement = {
+        "preferred": {
+            "title": "Fullstackutvikler",
+            "url": preferred_url,
+        },
+        "alternatives": [
+            {
+                "title": "Fullstackutvikler (ingeniør)",
+                "url": alternative_url,
+            }
+        ],
+    }
+
+    assert (
+        get_preferred_advertisement_url(advertisement)
+        == preferred_url
+    )
 
 
 def test_job_agent_registry_includes_ego_read_page(tmp_path):

@@ -6,10 +6,14 @@ from zoneinfo import ZoneInfo
 
 import ollama
 
-from src.job_agent import get_job_database_path
+from src.job_agent import (
+    get_job_database_path,
+    get_preferred_advertisement_url,
+)
 from src.agent_loop import (
     AgentLoop,
     AgentLoopResult,
+    AgentToolError,
     AgentToolExecution,
     _serialize_tool_result,
 )
@@ -101,6 +105,9 @@ PROJECT_AGENT_INSTRUCTIONS = {
         "Du skal hjelpe med å finne, analysere og vurdere jobbannonser. "
         "Vurderinger skal bygge på kandidatens CV, jobs.db og "
         "dokumentert informasjon. "
+        "Jobbdatabasen er brukerens personlige database. Ikke påstå at "
+        "jobber blir synlige for andre kandidater eller fulgt opp av et team "
+        "når de legges til der. "
         "Ukjent informasjon skal ikke behandles som manglende kompetanse. "
         "Når brukeren spør hva som haster, hva som skal prioriteres, "
         "eller hvilke jobber som bør behandles eller søkes nå, skal du "
@@ -880,43 +887,68 @@ class Chatbot:
             )
 
             if should_continue_discovery:
-                followup_messages = list(
-                    result.messages
-                )
-                followup_messages.append(
-                    {
-                        "role": "system",
-                        "content": (
-                            "The database lookup returned no jobs, "
-                            "but the user already asked you to find "
-                            "the advertisement. Continue now with "
-                            "job_find_advertisement using the known "
-                            "position and company. Do not ask the "
-                            "user for permission and do not perform "
-                            "any database write."
-                        ),
-                    }
-                )
+                position = empty_lookup.arguments.get("position")
+                company = empty_lookup.arguments.get("company")
+                if (
+                    not isinstance(position, str)
+                    or not position.strip()
+                    or not isinstance(company, str)
+                    or not company.strip()
+                ):
+                    raise AgentToolError(
+                        "Advertisement discovery requires a position and company "
+                        "from the database lookup."
+                    )
 
-                followup = await agent_loop.run(
-                    followup_messages,
-                    allowed_tools=[
-                        "job_find_advertisement",
-                        "job_verify_advertisement",
-                    ],
+                advertisement_arguments = {
+                    "position": position,
+                    "company": company,
+                }
+                advertisement = await agent_loop.execute_tool(
+                    "job_find_advertisement",
+                    advertisement_arguments,
                 )
+                additional_executions = [
+                    AgentToolExecution(
+                        name="job_find_advertisement",
+                        arguments=advertisement_arguments,
+                        result=advertisement,
+                    )
+                ]
+                preferred_url = get_preferred_advertisement_url(advertisement)
+
+                if preferred_url:
+                    verification_arguments = {"url": preferred_url}
+                    verification = await agent_loop.execute_tool(
+                        "job_verify_advertisement",
+                        verification_arguments,
+                    )
+                    if verification.get("verified") is True:
+                        result = AgentLoopResult(
+                            content=(
+                                "Fant og verifiserte stillingsannonsen "
+                                f"{position} hos {company}: "
+                                f"{preferred_url}"
+                            ),
+                            messages=result.messages,
+                            tool_executions=result.tool_executions,
+                            rounds=result.rounds,
+                        )
+                    additional_executions.append(
+                        AgentToolExecution(
+                            name="job_verify_advertisement",
+                            arguments=verification_arguments,
+                            result=verification,
+                        )
+                    )
 
                 result = AgentLoopResult(
-                    content=followup.content,
-                    messages=followup.messages,
+                    content=result.content,
+                    messages=result.messages,
                     tool_executions=(
-                        result.tool_executions
-                        + followup.tool_executions
+                        result.tool_executions + additional_executions
                     ),
-                    rounds=(
-                        result.rounds
-                        + followup.rounds
-                    ),
+                    rounds=result.rounds,
                 )
 
         assistant_message = (
