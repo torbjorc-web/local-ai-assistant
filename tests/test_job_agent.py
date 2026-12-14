@@ -9212,6 +9212,66 @@ def test_get_job_action_queue_includes_unapplied_job_due_in_two_days(
     assert result[0]["Deadline"] == "2026-12-10"
 
 
+def test_high_priority_job_enters_action_queue_eight_days_before_deadline(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import get_job_action_queue
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID,
+                Position,
+                CompanyName,
+                Deadline,
+                Applied,
+                Status,
+                Notes,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                97,
+                "Digital Solution Specialist",
+                "VIPO AS",
+                "2026-12-22",
+                0,
+                "Vurderes",
+                "Power Platform, Power BI og AI.",
+                "Høy",
+            ),
+        )
+
+    jobs = get_job_action_queue(
+        db_path=db_path,
+        today=date(2026, 12, 14),
+    )
+
+    assert [job["JobID"] for job in jobs] == [97]
+
+
 def test_get_job_action_queue_excludes_applied_jobs(
     tmp_path,
 ):
