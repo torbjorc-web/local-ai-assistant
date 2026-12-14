@@ -2194,6 +2194,44 @@ def test_oda_tool_registry_ignores_unknown_definitions(oda_tool_definitions):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_oda_registry_preserves_norwegian_characters(
+    oda_tool_definitions,
+    anyio_backend,
+):
+    from src.oda_tools import create_oda_tool_registry
+
+    calls = []
+
+    class FakeOdaClient:
+        async def call_tool(self, name, arguments):
+            calls.append((name, arguments))
+            return {"result": []}
+
+    product_search = next(
+        definition for definition in oda_tool_definitions
+        if definition["name"] == "product_search"
+    )
+    product_search["input_schema"]["properties"].update({
+        "page": {"type": "integer"},
+        "size": {"type": "integer"},
+    })
+    registry = create_oda_tool_registry(
+        client=FakeOdaClient(),
+        tool_definitions=oda_tool_definitions,
+    )
+
+    await registry.execute(
+        "product_search",
+        {"queries": ["brød"], "page": 1, "size": 3},
+    )
+
+    assert calls == [
+        ("product_search", {"queries": ["brød"], "page": 1, "size": 3})
+    ]
+
+
+@pytest.mark.anyio
 async def test_oda_tool_registry_executes_read_only_through_policy(monkeypatch, oda_tool_definitions):
     import src.oda_tools as module
 
@@ -2511,6 +2549,47 @@ async def test_oda_tool_runtime_builds_registry_and_closes_resources(oda_tool_de
         "client.exit",
         "server.stop",
     ]
+
+
+@pytest.mark.anyio
+async def test_oda_tool_runtime_passes_requested_products_to_registry(oda_tool_definitions):
+    from src.oda_tools import create_live_oda_tool_runtime
+
+    calls = []
+
+    class FakeCallbackServer:
+        async def start(self):
+            pass
+
+        async def stop(self):
+            pass
+
+    class FakeOdaClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            pass
+
+        async def list_tool_definitions(self):
+            return oda_tool_definitions
+
+        async def call_tool(self, name, arguments):
+            calls.append((name, arguments))
+            return {"products": []}
+
+    runtime = create_live_oda_tool_runtime(
+        flow_factory=lambda: {
+            "callback_server": FakeCallbackServer(),
+            "oauth_client": FakeOdaClient(),
+        },
+        requested_products=["melk"],
+    )
+
+    async with runtime as active:
+        await active.registry.execute("product_search", {"queries": ["milk"]})
+
+    assert calls == [("product_search", {"queries": ["melk"]})]
 
 
 @pytest.mark.anyio

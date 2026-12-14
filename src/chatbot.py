@@ -49,6 +49,47 @@ _ODA_EXPLICIT_PRODUCT_LIST = re.compile(
     r"\s+og\s+[\w-]+)(?=\s*(?:[.!?]|$))",
     re.IGNORECASE,
 )
+_ODA_SINGLE_PRODUCT = re.compile(
+    r"\s*finn\s+([^\W\d_]+(?:-[^\W\d_]+)?)\s+"
+    r"(?:hos|på)\s+oda\s*[.!?]?\s*",
+    re.IGNORECASE,
+)
+
+
+def _missing_product_groups(
+    content: str,
+    executions: list[AgentToolExecution],
+) -> list[str]:
+    names_by_query: dict[str, list[str]] = {}
+    original_queries: dict[str, str] = {}
+    for execution in executions:
+        if execution.name != "product_search":
+            continue
+        groups = execution.result.get("result")
+        if not isinstance(groups, list):
+            continue
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            query = group.get("query")
+            products = group.get("products")
+            if not isinstance(query, str) or not query.strip() or not isinstance(products, list):
+                continue
+            key = query.casefold()
+            original_queries.setdefault(key, query)
+            names = names_by_query.setdefault(key, [])
+            for product in products:
+                if isinstance(product, dict):
+                    name = product.get("name")
+                    if isinstance(name, str) and name.strip():
+                        names.append(name.casefold())
+
+    normalized_content = content.casefold()
+    return [
+        original_queries[query]
+        for query, names in names_by_query.items()
+        if names and not any(name in normalized_content for name in names)
+    ]
 
 
 PROJECT_AGENT_INSTRUCTIONS = {
@@ -77,6 +118,12 @@ PROJECT_AGENT_INSTRUCTIONS = {
         "Use only the Oda tools made available to this agent. "
         "Prefer read-only tools for searching, inspecting products, "
         "recipes, carts, orders, lists, and delivery information. "
+        "When the user asks for multiple products, make sure the final "
+        "response covers every requested product when search results are "
+        "available for each one. If the user asks for one recommendation "
+        "per product, provide one recommendation for each requested product. "
+        "Do not omit a product group that is present in the product_search "
+        "result. "
         "Tools that modify the cart, lists, delivery selection, or "
         "other Oda state require explicit write approval before execution. "
         "Never bypass tool write approval. "
@@ -717,7 +764,14 @@ class Chatbot:
                 )
 
         if agent_id == "oda":
-            async with self.oda_runtime_factory() as oda_runtime:
+            single_product = _ODA_SINGLE_PRODUCT.fullmatch(user_input)
+            if single_product:
+                oda_runtime = self.oda_runtime_factory(
+                    requested_products=[single_product.group(1)]
+                )
+            else:
+                oda_runtime = self.oda_runtime_factory()
+            async with oda_runtime:
                 oda_loop = self.oda_loop_factory(oda_runtime.registry)
                 product_list = _ODA_EXPLICIT_PRODUCT_LIST.search(user_input)
                 if product_list:
@@ -804,6 +858,42 @@ class Chatbot:
                                 + followup.tool_executions
                             ),
                             rounds=result.rounds + followup.rounds,
+                        )
+
+                    requested_queries = {
+                        product.casefold() for product in requested_products
+                    }
+                    missing_groups = [
+                        query
+                        for query in _missing_product_groups(
+                            result.content,
+                            result.tool_executions,
+                        )
+                        if query.casefold() in requested_queries
+                    ]
+                    if missing_groups:
+                        repair_messages = list(result.messages)
+                        repair_messages.append({
+                            "role": "system",
+                            "content": (
+                                "Your previous answer omitted requested product groups: "
+                                + ", ".join(missing_groups)
+                                + ". Revise the answer so every requested product group "
+                                "with available search results is represented. "
+                                "Give one recommendation for each requested product. "
+                                "Use only the existing product_search results. "
+                                "Do not perform another product search."
+                            ),
+                        })
+                        repair = await oda_loop.run(
+                            repair_messages,
+                            allowed_tools=[],
+                        )
+                        result = AgentLoopResult(
+                            content=repair.content,
+                            messages=repair.messages,
+                            tool_executions=result.tool_executions,
+                            rounds=result.rounds + repair.rounds,
                         )
                 else:
                     result = await oda_loop.run(messages_with_context)

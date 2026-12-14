@@ -94,6 +94,35 @@ def test_agent_chat_route_passes_agent_id(client, monkeypatch):
     )
 
 
+def test_agent_chat_accepts_job_agent_json_body(client, monkeypatch):
+    chatbot = SimpleNamespace(
+        agent_chat=AsyncMock(
+            return_value=AgentLoopResult(
+                content="Fant annonsen.",
+                messages=[],
+                rounds=1,
+            )
+        )
+    )
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_chatbot,
+        lambda: chatbot,
+    )
+    message = (
+        "Finn Fullstackutvikler hos Oslo universitetssykehus "
+        "og sjekk om den allerede finnes i jobbdatabasen"
+    )
+
+    response = client.post(
+        "/agent/chat",
+        json={"message": message, "agent_id": "job-agent"},
+    )
+
+    assert response.status_code == 200
+    chatbot.agent_chat.assert_awaited_once_with(message, agent_id="job-agent")
+
+
 def test_agent_chat_route_passes_oda_agent_id(client, monkeypatch):
     chatbot = SimpleNamespace(
         agent_chat=AsyncMock(
