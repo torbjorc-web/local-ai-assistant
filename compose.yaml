@@ -2,7 +2,7 @@ services:
   ollama:
     image: ollama/ollama:latest
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     volumes:
       - ollama:/root/.ollama
     deploy:
@@ -17,7 +17,7 @@ services:
   searxng:
     image: searxng/searxng:latest
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       - ./searxng:/etc/searxng
     restart: unless-stopped
@@ -32,6 +32,8 @@ services:
       MODEL: ${MODEL:-gemma3:4b}
       AGENT_MODEL: ${AGENT_MODEL:-qwen3:8b-q4_K_M}
       PROJECT_ROOT: /app
+      AUTH_USERNAME: ${AUTH_USERNAME:-}
+      AUTH_PASSWORD_HASH: ${AUTH_PASSWORD_HASH:-}
       TIMEPLAN_PROJECT_ROOT: /projects/timeplan
       LOKAL_BOOKING_DRAMMEN_PROJECT_ROOT: /projects/lokal-booking-drammen
       JOB_AGENT_DB_PATH: /job-agent/jobs.db
@@ -52,7 +54,7 @@ services:
       EGO_BRIDGE_API_KEY: ${EGO_BRIDGE_API_KEY}
       EGO_BRIDGE_TIMEOUT_SECONDS: ${EGO_BRIDGE_TIMEOUT_SECONDS:-120}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./data:/app/data
       - ./data/secrets:/app/data/secrets

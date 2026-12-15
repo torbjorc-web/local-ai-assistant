@@ -20,6 +20,7 @@ from src.agent_loop import (
     AgentPermissionError,
     AgentToolError,
 )
+from src.auth import router as auth_router
 from src.config import (
     DOCUMENTS_PATH,
     MAX_UPLOAD_SIZE,
@@ -71,6 +72,8 @@ app = FastAPI(
     ),
     version="0.1.0",
 )
+
+app.include_router(auth_router)
 
 app.mount(
     "/web-assets",
