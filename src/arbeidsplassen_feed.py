@@ -52,12 +52,14 @@ class ArbeidsplassenJobProvider:
         self,
         url: str,
     ) -> dict | None:
-        request = Request(
-            url,
-            headers=self._headers(),
-        )
+        def open_request(token):
+            headers = {"Accept": "application/json"}
 
-        try:
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+
+            request = Request(url, headers=headers)
+
             with self.opener(
                 request,
                 timeout=self.timeout,
@@ -68,10 +70,36 @@ class ArbeidsplassenJobProvider:
                 return json.loads(
                     response.read().decode("utf-8")
                 )
+
+        try:
+            return open_request(self.token)
+
         except HTTPError as error:
             if error.code == 304:
                 return None
-            raise
+
+            if error.code != 401:
+                raise
+
+        public_token_url = (
+            f"{self.base_url}/api/publicToken"
+        )
+
+        request = Request(public_token_url)
+
+        with self.opener(
+            request,
+            timeout=self.timeout,
+        ) as response:
+            text = response.read().decode("utf-8")
+
+        lines = text.strip().splitlines()
+        public_token = lines[-1].strip() if lines else ""
+
+        if not public_token:
+            raise ValueError("Public feed token is empty")
+
+        return open_request(public_token)
 
     def fetch_feed(
         self,

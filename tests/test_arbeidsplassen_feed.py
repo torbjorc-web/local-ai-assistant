@@ -1494,3 +1494,70 @@ def test_arbeidsplassen_provider_fetch_feed_entry_accepts_json_wrapper():
     )
 
     assert ad_content == payload["json"]
+
+
+def test_arbeidsplassen_retries_401_with_public_token():
+    import io
+    import json
+    from urllib.error import HTTPError
+
+    from src.arbeidsplassen_feed import ArbeidsplassenJobProvider
+
+    attempts = []
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def fake_opener(request, timeout=None):
+        auth = request.get_header("Authorization")
+        attempts.append((request.full_url, auth))
+
+        if request.full_url.endswith("/api/publicToken"):
+            return FakeResponse(
+                b"Current public token for Nav Job Vacancy Feed:\n"
+                b"public-test-token"
+            )
+
+        if auth == "Bearer old-token":
+            raise HTTPError(
+                request.full_url, 401,
+                "Unauthorized", {}, None
+            )
+
+        if auth == "Bearer public-test-token":
+            return FakeResponse(json.dumps({
+                "items": [],
+                "next_url": None,
+                "next_id": None,
+            }).encode("utf-8"))
+
+        raise AssertionError("Unexpected request")
+
+    provider = ArbeidsplassenJobProvider(
+        base_url="https://example.test",
+        token="old-token",
+        opener=fake_opener,
+        max_pages_per_poll=1,
+    )
+
+    result = provider.fetch_feed()
+
+    assert result == []
+    assert attempts == [
+        (
+            "https://example.test/api/v1/feed?last=true",
+            "Bearer old-token",
+        ),
+        (
+            "https://example.test/api/publicToken",
+            None,
+        ),
+        (
+            "https://example.test/api/v1/feed?last=true",
+            "Bearer public-test-token",
+        ),
+    ]
