@@ -3,6 +3,275 @@
 from src.job_agent import get_job_profile
 
 
+def test_build_republication_search_queries_for_withdrawn_usn_job():
+    from src.job_agent import build_republication_search_queries
+
+    previous_jobs = [
+        {
+            "id": 66,
+            "title": "Funksjonell rådgiver",
+            "employer": "Universitetet i Sørøst-Norge",
+            "location": "Vestfold / Drammen",
+            "status": "withdrawn",
+            "application_status": "applied",
+        }
+    ]
+
+    queries = build_republication_search_queries(previous_jobs)
+
+    assert len(queries) >= 1
+    assert any(
+        "Funksjonell rådgiver" in query
+        and "Universitetet i Sørøst-Norge" in query
+        for query in queries
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        pytest.param(
+            {"status": "active"},
+            id="not_withdrawn",
+        ),
+        pytest.param(
+            {"application_status": "not_applied"},
+            id="not_applied",
+        ),
+        pytest.param(
+            {"title": ""},
+            id="missing_title",
+        ),
+        pytest.param(
+            {"employer": None},
+            id="missing_employer",
+        ),
+    ],
+)
+def test_republication_search_queries_filter_invalid_jobs(changes):
+    from src.job_agent import build_republication_search_queries
+
+    job = {
+        "id": 66,
+        "title": "Funksjonell rådgiver",
+        "employer": "Universitetet i Sørøst-Norge",
+        "location": "Vestfold / Drammen",
+        "status": "withdrawn",
+        "application_status": "applied",
+    }
+
+    job.update(changes)
+
+    queries = build_republication_search_queries([job])
+
+    assert queries == []
+
+
+def test_republication_search_queries_remove_duplicates():
+    from src.job_agent import build_republication_search_queries
+
+    job = {
+        "id": 66,
+        "title": "Funksjonell rådgiver",
+        "employer": "Universitetet i Sørøst-Norge",
+        "location": "Vestfold / Drammen",
+        "status": "withdrawn",
+        "application_status": "applied",
+    }
+
+    duplicate = {
+        **job,
+        "id": 99,
+    }
+
+    queries = build_republication_search_queries([job, duplicate])
+
+    assert queries == [
+        "Funksjonell rådgiver Universitetet i Sørøst-Norge"
+    ]
+
+
+def test_load_withdrawn_applied_jobs_usn_66(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from src.job_agent import load_withdrawn_applied_jobs
+
+    db_path = tmp_path / "jobs #1.db"
+
+    with closing(sqlite3.connect(db_path)) as con, con:
+        con.execute(
+            """
+            CREATE TABLE Jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT,
+                CompanyName TEXT,
+                Location TEXT,
+                JobURL TEXT,
+                Applied INTEGER,
+                Status TEXT,
+                DateApplied DATE,
+                Notes TEXT
+            )
+            """
+        )
+        con.execute(
+            """
+            INSERT INTO Jobs (
+                JobID, Position, CompanyName,
+                Location, JobURL, Applied,
+                Status, DateApplied, Notes
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                66,
+                "Funksjonell rådgiver",
+                "Universitetet i Sørøst-Norge",
+                "Vestfold",
+                "https://example.com/old-usn",
+                1,
+                "Søkt",
+                "2026-12-01",
+                "Trukket av arbeidsgiver. Ny utlysning forventes.",
+            ),
+        )
+        con.executemany(
+            "INSERT INTO Jobs (JobID, Applied, Notes) VALUES (?, ?, ?)",
+            [
+                (67, 0, "Trukket av arbeidsgiver"),
+                (68, 1, "Stillingen er stengt"),
+                (69, 1, None),
+            ],
+        )
+
+    jobs = load_withdrawn_applied_jobs(db_path)
+
+    assert len(jobs) == 1
+
+    job = jobs[0]
+    assert job["id"] == 66
+    assert job["title"] == "Funksjonell rådgiver"
+    assert job["employer"] == "Universitetet i Sørøst-Norge"
+    assert job["location"] == "Vestfold"
+    assert job["url"] == "https://example.com/old-usn"
+    assert job["status"] == "withdrawn"
+    assert job["application_status"] == "applied"
+
+    with closing(sqlite3.connect(db_path)) as con:
+        original = con.execute(
+            """
+            SELECT Applied, Status, DateApplied
+            FROM Jobs
+            WHERE JobID = 66
+            """
+        ).fetchone()
+
+    assert original == (1, "Søkt", "2026-12-01")
+
+
+def test_load_withdrawn_applied_jobs_does_not_create_database(tmp_path):
+    import sqlite3
+
+    from src.job_agent import load_withdrawn_applied_jobs
+
+    db_path = tmp_path / "missing.db"
+
+    with pytest.raises(sqlite3.OperationalError):
+        load_withdrawn_applied_jobs(db_path)
+
+    assert not db_path.exists()
+
+
+def test_detects_republished_usn_job():
+    from src.job_agent import match_republished_job
+
+    previous = {
+        "id": 42,
+        "employer": "Universitetet i Sørøst-Norge",
+        "title": "Funksjonell rådgiver",
+        "location": "Drammen",
+        "status": "withdrawn",
+        "application_status": "applied",
+        "url": "https://example.com/old-usn",
+    }
+
+    new = {
+        "employer": "Universitetet i Sørøst-Norge (USN)",
+        "title": "Funksjonell rådgiver",
+        "location": "Drammen",
+        "url": "https://example.com/new-usn",
+    }
+
+    result = match_republished_job(previous, new)
+
+    assert result["is_republication"] is True
+    assert result["previous_job_id"] == 42
+    assert result["requires_confirmation"] is True
+    assert result["score"] >= 85
+
+
+@pytest.mark.parametrize(
+    "previous_changes,new_changes",
+    [
+        pytest.param(
+            {},
+            {"employer": "Universitetet i Oslo"},
+            id="different_employer",
+        ),
+        pytest.param(
+            {},
+            {"title": "Systemutvikler"},
+            id="different_title",
+        ),
+        pytest.param(
+            {},
+            {"url": "https://example.com/old-usn"},
+            id="same_url",
+        ),
+        pytest.param(
+            {"status": "active"},
+            {},
+            id="not_withdrawn",
+        ),
+        pytest.param(
+            {"application_status": "not_applied"},
+            {},
+            id="not_applied",
+        ),
+    ],
+)
+def test_republished_job_rejects_false_matches(
+    previous_changes, new_changes
+):
+    from src.job_agent import match_republished_job
+
+    previous = {
+        "id": 42,
+        "employer": "Universitetet i Sørøst-Norge",
+        "title": "Funksjonell rådgiver",
+        "location": "Drammen",
+        "status": "withdrawn",
+        "application_status": "applied",
+        "url": "https://example.com/old-usn",
+    }
+
+    new = {
+        "employer": "Universitetet i Sørøst-Norge (USN)",
+        "title": "Funksjonell rådgiver",
+        "location": "Drammen",
+        "url": "https://example.com/new-usn",
+    }
+
+    previous.update(previous_changes)
+    new.update(new_changes)
+
+    result = match_republished_job(previous, new)
+
+    assert result["is_republication"] is False
+    assert result["requires_confirmation"] is False
+
+
 def test_job_profile_contains_preferred_roles():
     profile = get_job_profile()
 
@@ -4727,6 +4996,47 @@ async def test_job_agent_registry_executes_injected_web_search_service(
     }
 
 
+def test_build_job_search_queries_without_locations():
+    from src.job_agent import build_job_search_queries
+
+    profile = {
+        "preferred_roles": [
+            "applikasjonsforvalter",
+            "systemforvalter",
+            "IT-systemforvalter",
+            "Power BI",
+        ],
+        "preferred_locations": [
+            "Drammen",
+            "Asker",
+            "Oslo",
+        ],
+    }
+
+    queries = build_job_search_queries(
+        profile,
+        include_locations=False,
+    )
+
+    assert queries == [
+        "applikasjonsforvalter",
+        "systemforvalter",
+        "IT-systemforvalter",
+        "Power BI",
+    ]
+
+
+def test_build_job_search_queries_without_location_preferences():
+    from src.job_agent import build_job_search_queries
+
+    profile = {"preferred_roles": ["systemforvalter"]}
+
+    assert build_job_search_queries(
+        profile,
+        include_locations=False,
+    ) == ["systemforvalter"]
+
+
 def test_build_job_search_queries_combines_role_and_location():
     from src.job_agent import build_job_search_queries
 
@@ -5555,6 +5865,7 @@ def test_search_jobs_runs_profile_query_through_search_service():
     )
 
     assert search_service.queries == [
+        "!duckduckgo site:finn.no/job systemforvalter Drammen",
         "systemforvalter Drammen",
     ]
 
@@ -5569,6 +5880,78 @@ def test_search_jobs_runs_profile_query_through_search_service():
             "content": "Systemforvaltning og Microsoft 365",
         }
     ]
+
+
+def test_search_jobs_prioritizes_finn_before_general_search():
+    from src.job_agent import search_jobs
+
+    class FakeWebSearchService:
+        def __init__(self):
+            self.queries = []
+
+        def search(self, query, time_range=None):
+            self.queries.append(query)
+            return []
+
+    service = FakeWebSearchService()
+    profile = {
+        "preferred_roles": ["systemforvalter"],
+        "preferred_locations": ["Drammen"],
+    }
+
+    search_jobs(
+        profile,
+        search_service=service,
+    )
+
+    assert service.queries[0] == (
+        "!duckduckgo site:finn.no/job systemforvalter Drammen"
+    )
+
+
+@pytest.mark.parametrize("failed_source", [None, "finn", "general"])
+def test_search_jobs_preserves_finn_and_general_results(failed_source):
+    from types import SimpleNamespace
+
+    from src.job_agent import search_jobs
+
+    finn_url = "https://www.finn.no/job/ad/123"
+    general_url = "https://arbeidsplassen.nav.no/stillinger/stilling/456"
+
+    class FakeWebSearchService:
+        def __init__(self):
+            self.queries = []
+
+        def search(self, query):
+            self.queries.append(query)
+            source = "finn" if query.startswith("!duckduckgo site:") else "general"
+            if source == failed_source:
+                raise RuntimeError(f"{source} unavailable")
+            return [
+                SimpleNamespace(
+                    title="Systemforvalter",
+                    url=finn_url if source == "finn" else general_url,
+                    content="",
+                )
+            ]
+
+    service = FakeWebSearchService()
+    results = search_jobs(
+        {
+            "preferred_roles": ["systemforvalter"],
+            "preferred_locations": ["Drammen"],
+        },
+        search_service=service,
+    )
+
+    assert service.queries == [
+        "!duckduckgo site:finn.no/job systemforvalter Drammen",
+        "systemforvalter Drammen",
+    ]
+    assert {result["url"] for result in results} == (
+        ({finn_url} if failed_source != "finn" else set())
+        | ({general_url} if failed_source != "general" else set())
+    )
 
 
 def test_search_jobs_keeps_eika_data_engineer_ahv():
@@ -5627,6 +6010,42 @@ def test_search_jobs_keeps_eika_data_engineer_ahv():
                 "Eika Gruppen søker Data Engineer "
                 "AHV i Oslo."
             ),
+        }
+    ]
+
+
+def test_search_jobs_deduplicates_result_pages_across_searches():
+    from types import SimpleNamespace
+
+    from src.job_agent import search_jobs
+
+    page_url = "https://www.finn.no/job/search?q=systemforvalter"
+
+    class FakeWebSearchService:
+        def search(self, query):
+            return [
+                SimpleNamespace(
+                    title="Ledige stillinger",
+                    url=page_url,
+                    content="",
+                )
+            ]
+
+    requests = []
+    search_jobs(
+        {
+            "preferred_roles": ["systemforvalter"],
+            "preferred_locations": ["Drammen"],
+        },
+        search_service=FakeWebSearchService(),
+        result_page_requests=requests,
+    )
+
+    assert requests == [
+        {
+            "query": "systemforvalter Drammen",
+            "page_url": page_url,
+            "max_candidates": 10,
         }
     ]
 
@@ -6064,12 +6483,20 @@ def test_search_jobs_runs_multiple_queries_in_priority_order():
     )
 
     assert search_service.queries == [
+        "!duckduckgo site:finn.no/job systemforvalter Drammen",
+        "!google site:finn.no/job systemforvalter Drammen",
         "systemforvalter Drammen",
         "jobb stilling systemforvalter Drammen",
+        "!duckduckgo site:finn.no/job applikasjonsforvalter Drammen",
+        "!google site:finn.no/job applikasjonsforvalter Drammen",
         "applikasjonsforvalter Drammen",
         "jobb stilling applikasjonsforvalter Drammen",
+        "!duckduckgo site:finn.no/job systemforvalter Asker",
+        "!google site:finn.no/job systemforvalter Asker",
         "systemforvalter Asker",
         "jobb stilling systemforvalter Asker",
+        "!duckduckgo site:finn.no/job applikasjonsforvalter Asker",
+        "!google site:finn.no/job applikasjonsforvalter Asker",
         "applikasjonsforvalter Asker",
         "jobb stilling applikasjonsforvalter Asker",
     ]
@@ -6163,6 +6590,8 @@ def test_search_jobs_retries_empty_query_with_job_context():
     )
 
     assert search_service.queries == [
+        "!duckduckgo site:finn.no/job systemforvalter Drammen",
+        "!google site:finn.no/job systemforvalter Drammen",
         "systemforvalter Drammen",
         "jobb stilling systemforvalter Drammen",
     ]
@@ -6422,12 +6851,13 @@ def test_search_jobs_collects_filter_diagnostics(
     ]
 
     assert diagnostics == {
-        "search_results": 4,
-        "source_url_rejected": 1,
+        "search_results": 8,
+        "source_url_rejected": 2,
         "source_url_rejected_samples": [
-            {"title": "Search page", "url": rejected_url}
+            {"title": "Search page", "url": rejected_url},
+            {"title": "Search page", "url": rejected_url},
         ],
-        "url_duplicates": 1,
+        "url_duplicates": 4,
         "database_duplicates": 1,
         "returned": 1,
     }
@@ -6473,8 +6903,8 @@ def test_search_jobs_diagnostics_include_limited_rejected_source_samples():
 
     assert result == []
 
-    assert diagnostics["search_results"] == 12
-    assert diagnostics["source_url_rejected"] == 12
+    assert diagnostics["search_results"] == 24
+    assert diagnostics["source_url_rejected"] == 24
 
     assert diagnostics["source_url_rejected_samples"] == [
         {
@@ -9987,6 +10417,7 @@ async def test_daily_job_workflow_expands_finn_result_page_requests(
         }
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 12),
         db_path=db_path,
         search_service=FakeWebSearchService(),
@@ -10095,6 +10526,7 @@ async def test_daily_job_workflow_continues_when_finn_result_page_read_fails(
         }
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 12),
         db_path=db_path,
         search_service=FakeWebSearchService(),
@@ -10214,6 +10646,7 @@ async def test_daily_job_workflow_replaces_generic_vy_url_with_specific_ad(
         }
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 12),
         db_path=db_path,
         search_service=object(),
@@ -10314,6 +10747,7 @@ async def test_daily_job_workflow_keeps_direct_job_url_without_lookup(
         )
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 12),
         db_path=db_path,
         search_service=object(),
@@ -10413,6 +10847,7 @@ async def test_daily_job_workflow_keeps_generic_url_when_no_better_ad_is_found(
         }
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 12),
         db_path=db_path,
         search_service=object(),
@@ -10545,6 +10980,7 @@ async def test_daily_job_workflow_returns_action_queue_and_new_candidates(
         }
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 8),
         db_path=db_path,
         search_service=object(),
@@ -10584,6 +11020,7 @@ async def test_daily_job_workflow_returns_action_queue_and_new_candidates(
                 "job": action_queue[0],
             }
         ],
+        "republication_matches": [],
         "duplicate_count": 0,
         "created_count": 0,
     }
@@ -10753,6 +11190,7 @@ async def test_daily_job_workflow_filters_action_queue_verification(
         return verification
 
     result = await module.run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 11),
         db_path=tmp_path / "jobs.db",
         search_service=object(),
@@ -10829,6 +11267,7 @@ async def test_daily_job_workflow_loads_action_queue_from_database(
         return []
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 8),
         db_path=db_path,
         search_service=object(),
@@ -10905,6 +11344,7 @@ async def test_daily_job_workflow_searches_for_new_candidates(
         return {}
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 8),
         db_path=db_path,
         search_service=search_service,
@@ -10964,6 +11404,7 @@ async def test_daily_job_workflow_uses_default_search_profile(
         return []
 
     await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 8),
         db_path=db_path,
         search_service=search_service,
@@ -11060,6 +11501,7 @@ async def test_daily_job_workflow_reads_new_candidate_pages(
         return {}
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 8),
         db_path=db_path,
         search_service=FakeSearchService(),
@@ -11170,6 +11612,7 @@ async def test_daily_job_workflow_routes_candidates_by_source(
         }
 
     await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 9),
         db_path=db_path,
         search_service=object(),
@@ -11272,6 +11715,7 @@ async def test_daily_job_workflow_uses_combined_discovery(
     arbeidsplassen_provider = object()
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 9),
         db_path=db_path,
         search_service=search_service,
@@ -11362,6 +11806,7 @@ async def test_daily_job_workflow_returns_discovery_diagnostics(
         return []
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 10),
         db_path=db_path,
         search_service=object(),
@@ -11464,6 +11909,7 @@ async def test_daily_job_workflow_evaluates_new_candidates(
         }
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 8),
         db_path=db_path,
         search_service=FakeSearchService(),
@@ -11582,6 +12028,7 @@ async def test_daily_job_workflow_returns_prioritized_verified_recommendations(
         return evaluations[candidate["url"]]
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 9),
         db_path=db_path,
         search_service=FakeSearchService(),
@@ -11700,6 +12147,7 @@ async def test_daily_job_workflow_prioritizes_urgent_action_queue_job(
         }
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 9),
         db_path=db_path,
         search_service=FakeSearchService(),
@@ -11785,6 +12233,7 @@ async def test_daily_job_workflow_marks_action_queue_job_apply_today(
         )
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 9),
         db_path=db_path,
         search_service=object(),
@@ -11862,6 +12311,7 @@ async def test_daily_job_workflow_marks_new_candidate_as_consider(
         }
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 9),
         db_path=db_path,
         search_service=FakeSearchService(),
@@ -11927,6 +12377,7 @@ async def test_daily_job_workflow_explains_action_queue_deadline_priority(
         )
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 9),
         db_path=db_path,
         search_service=object(),
@@ -11998,6 +12449,7 @@ async def test_daily_job_workflow_marks_next_day_deadline_as_urgent(
         )
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 9),
         db_path=db_path,
         search_service=object(),
@@ -12067,6 +12519,7 @@ async def test_daily_job_workflow_plans_action_queue_job_due_in_two_days(
         )
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 9),
         db_path=db_path,
         search_service=object(),
@@ -12148,6 +12601,7 @@ async def test_daily_job_workflow_explains_new_candidate_job_score(
         }
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 9),
         db_path=db_path,
         search_service=FakeSearchService(),
@@ -12349,6 +12803,38 @@ def test_format_daily_job_recommendations_handles_empty_list():
     assert result == "Ingen jobber å prioritere i dag."
 
 
+def test_daily_report_includes_usn_republication():
+    from src.job_agent import format_daily_job_recommendations
+
+    republication_matches = [
+        {
+            "previous_job_id": 66,
+            "score": 85,
+            "requires_confirmation": True,
+            "candidate": {
+                "url": "https://example.com/new-usn-66",
+            },
+            "job_ad": {
+                "position": "Funksjonell rådgiver",
+                "company": "Universitetet i Sørøst-Norge",
+            },
+        }
+    ]
+
+    report = format_daily_job_recommendations(
+        recommendations=[],
+        republication_matches=republication_matches,
+    )
+
+    assert "MULIG NYUTLYSNING" in report
+    assert "Funksjonell rådgiver" in report
+    assert "Universitetet i Sørøst-Norge" in report
+    assert "JobID: 66" in report
+    assert "https://example.com/new-usn-66" in report
+    assert "Vurder å søke på nytt" in report
+    assert "Ingen jobber å prioritere i dag." not in report
+
+
 @pytest.mark.anyio
 @pytest.mark.usefixtures("verified_example_employer")
 async def test_daily_job_workflow_does_not_persist_duplicate_candidate(
@@ -12439,6 +12925,7 @@ async def test_daily_job_workflow_does_not_persist_duplicate_candidate(
         )
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 8),
         db_path=db_path,
         search_service=FakeSearchService(),
@@ -12535,6 +13022,7 @@ async def test_daily_job_workflow_does_not_persist_unverified_candidate(
         )
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 9),
         db_path=db_path,
         search_service=FakeSearchService(),
@@ -12654,6 +13142,7 @@ async def test_daily_job_workflow_persists_relevant_new_candidate(
         )
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 8),
         db_path=db_path,
         search_service=FakeSearchService(),
@@ -12764,6 +13253,7 @@ async def test_daily_job_workflow_does_not_persist_rejected_candidate(
         )
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 8),
         db_path=db_path,
         search_service=FakeSearchService(),
@@ -12873,6 +13363,7 @@ async def test_daily_job_workflow_persists_candidate_to_review(
         )
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 8),
         db_path=db_path,
         search_service=FakeSearchService(),
@@ -12894,6 +13385,560 @@ async def test_daily_job_workflow_persists_candidate_to_review(
     ]
     assert result["created_count"] == 1
     assert result["duplicate_count"] == 0
+
+
+@pytest.mark.anyio
+async def test_usn_66_end_to_end_read_only(tmp_path, monkeypatch):
+    import hashlib
+    import socket
+    import sqlite3
+    from contextlib import closing
+    from datetime import date
+    from pathlib import Path
+
+    import src.job_agent as job_agent
+
+    original_path = Path.home() / "jobs.db"
+    if not original_path.is_file():
+        pytest.skip("Local job database is not available")
+
+    snapshot_path = tmp_path / "jobs.db"
+    try:
+        with closing(
+            sqlite3.connect(
+                f"{original_path.resolve().as_uri()}?mode=ro",
+                uri=True,
+            )
+        ) as original, closing(sqlite3.connect(snapshot_path)) as snapshot:
+            original.backup(snapshot)
+
+        before_digest = hashlib.sha256(snapshot_path.read_bytes()).digest()
+
+        def block_network(*args, **kwargs):
+            raise AssertionError(
+                "Network access attempted during isolated dry-run"
+            )
+
+        monkeypatch.setattr(socket, "create_connection", block_network)
+        monkeypatch.setattr(socket.socket, "connect", block_network)
+
+        with closing(
+            sqlite3.connect(
+                f"{snapshot_path.resolve().as_uri()}?mode=ro",
+                uri=True,
+            )
+        ) as snapshot:
+            before = snapshot.execute(
+                "SELECT * FROM Jobs WHERE JobID = ?", (66,)
+            ).fetchone()
+        assert before is not None
+
+        new_candidate = {
+            "source": "web",
+            "url": "https://example.com/new-usn-66",
+        }
+
+        def fake_discover(profile, **kwargs):
+            return [new_candidate]
+
+        async def fake_evaluate(candidate, **kwargs):
+            return {
+                "verified": True,
+                "duplicate": False,
+                "continue_evaluation": False,
+                "job_ad": {
+                    "position": "Funksjonell rådgiver",
+                    "company": "Universitetet i Sørøst-Norge",
+                    "location": "Vestfold / Drammen",
+                    "url": candidate["url"],
+                },
+            }
+
+        monkeypatch.setattr(job_agent, "get_job_action_queue", lambda **kwargs: [])
+        result = await job_agent.run_daily_job_workflow(
+            today=date(2026, 12, 10),
+            db_path=snapshot_path,
+            search_service=object(),
+            page_reader=object(),
+            discover_candidates_func=fake_discover,
+            evaluate_candidate_func=fake_evaluate,
+            persist_candidate_func=None,
+            verify_action_queue_job_func=None,
+            find_job_advertisement_func=None,
+        )
+
+        with closing(
+            sqlite3.connect(
+                f"{snapshot_path.resolve().as_uri()}?mode=ro",
+                uri=True,
+            )
+        ) as snapshot:
+            after = snapshot.execute(
+                "SELECT * FROM Jobs WHERE JobID = ?", (66,)
+            ).fetchone()
+
+        assert after == before
+        assert hashlib.sha256(snapshot_path.read_bytes()).digest() == before_digest
+        matches = result["republication_matches"]
+        assert len(matches) == 1
+        assert matches[0]["previous_job_id"] == 66
+        assert matches[0]["requires_confirmation"] is True
+    finally:
+        snapshot_path.unlink(missing_ok=True)
+
+
+@pytest.mark.anyio
+async def test_daily_workflow_loads_republication_history_automatically(
+    tmp_path,
+    monkeypatch,
+):
+    import sqlite3
+    from contextlib import closing
+    from datetime import date
+
+    import src.job_agent as job_agent
+
+    db_path = tmp_path / "jobs.db"
+    with closing(sqlite3.connect(db_path)) as con, con:
+        con.execute(
+            """
+            CREATE TABLE Jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT,
+                CompanyName TEXT,
+                Location TEXT,
+                JobURL TEXT,
+                Applied INTEGER,
+                Status TEXT,
+                DateApplied DATE,
+                Notes TEXT,
+                Deadline DATE,
+                Priority TEXT
+            )
+            """
+        )
+        con.execute(
+            """
+            INSERT INTO Jobs (
+                JobID, Position, CompanyName, Location, JobURL,
+                Applied, Status, DateApplied, Notes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                66,
+                "Funksjonell rådgiver",
+                "Universitetet i Sørøst-Norge",
+                "Vestfold",
+                "https://example.com/old-usn",
+                1,
+                "Søkt",
+                "2026-12-01",
+                "Trukket av arbeidsgiver. Ny utlysning forventes.",
+            ),
+        )
+        before = con.execute("SELECT * FROM Jobs").fetchall()
+
+    loaded_paths = []
+    original_loader = job_agent.load_withdrawn_applied_jobs
+
+    def tracked_loader(path):
+        loaded_paths.append(path)
+        return original_loader(path)
+
+    monkeypatch.setattr(job_agent, "load_withdrawn_applied_jobs", tracked_loader)
+    candidate = {"url": "https://example.com/new-usn"}
+
+    def discover_candidates(
+        profile, *, search_service, arbeidsplassen_provider, db_path,
+        diagnostics=None,
+    ):
+        return [candidate]
+
+    async def evaluate_candidate(
+        candidate, *, page_reader, db_path, candidate_profile,
+    ):
+        return {
+            "verified": True,
+            "duplicate": False,
+            "continue_evaluation": False,
+            "job_score": 85,
+            "recommendation": "VURDER",
+            "job_ad": {
+                "position": "Funksjonell rådgiver",
+                "company": "Universitetet i Sørøst-Norge (USN)",
+                "location": "Vestfold",
+                "url": candidate["url"],
+            },
+        }
+
+    result = await job_agent.run_daily_job_workflow(
+        today=date(2026, 12, 10),
+        db_path=db_path,
+        search_service=object(),
+        page_reader=object(),
+        discover_candidates_func=discover_candidates,
+        evaluate_candidate_func=evaluate_candidate,
+        persist_candidate_func=None,
+        verify_action_queue_job_func=None,
+    )
+
+    with closing(sqlite3.connect(db_path)) as con:
+        after = con.execute("SELECT * FROM Jobs").fetchall()
+
+    assert after == before
+    assert loaded_paths == [db_path]
+    assert len(result["republication_matches"]) == 1
+    assert result["republication_matches"][0]["previous_job_id"] == 66
+
+
+@pytest.mark.anyio
+async def test_daily_workflow_searches_withdrawn_usn_job(monkeypatch):
+    from datetime import date
+
+    import src.job_agent as job_agent
+
+    search_calls = []
+
+    class FakeSearchService:
+        def search(self, query):
+            search_calls.append(query)
+            return []
+
+    previous_usn_job = {
+        "id": 66,
+        "title": "Funksjonell rådgiver",
+        "employer": "Universitetet i Sørøst-Norge",
+        "location": "Vestfold / Drammen",
+        "status": "withdrawn",
+        "application_status": "applied",
+    }
+
+    def fake_discover(profile, **kwargs):
+        return []
+
+    monkeypatch.setattr(job_agent, "get_job_action_queue", lambda **kwargs: [])
+
+    await job_agent.run_daily_job_workflow(
+        today=date(2026, 12, 10),
+        db_path=None,
+        search_service=FakeSearchService(),
+        page_reader=object(),
+        discover_candidates_func=fake_discover,
+        load_previous_jobs_func=lambda db_path: [previous_usn_job],
+        enable_republication_search=True,
+        persist_candidate_func=None,
+        verify_action_queue_job_func=None,
+    )
+
+    expected_query = (
+        "Funksjonell rådgiver "
+        "Universitetet i Sørøst-Norge"
+    )
+
+    assert expected_query in search_calls
+
+
+@pytest.mark.anyio
+async def test_workflow_republication_search_candidate_flow(monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+
+    import src.job_agent as job_agent
+
+    search_calls = []
+    evaluated_urls = []
+    old_url = "https://arbeidsplassen.nav.no/stillinger/stilling/old-usn"
+    new_url = "https://arbeidsplassen.nav.no/stillinger/stilling/new-usn"
+    previous_job = {
+        "id": 66,
+        "title": "Funksjonell rådgiver",
+        "employer": "Universitetet i Sørøst-Norge",
+        "location": "Vestfold / Drammen",
+        "url": old_url,
+        "status": "withdrawn",
+        "application_status": "applied",
+    }
+
+    class FakeSearchService:
+        def search(self, query):
+            search_calls.append(query)
+            return [
+                SimpleNamespace(
+                    title="Funksjonell rådgiver",
+                    url=new_url,
+                    content="Universitetet i Sørøst-Norge",
+                ),
+                SimpleNamespace(
+                    title="Funksjonell rådgiver",
+                    url=old_url,
+                    content="Tidligere annonse",
+                ),
+                SimpleNamespace(
+                    title="Funksjonell rådgiver",
+                    url=new_url,
+                    content="Duplikat",
+                ),
+                SimpleNamespace(
+                    title="Funksjonell rådgiver",
+                    url="https://example.com/untrusted-usn",
+                    content="Ikke verifisert kilde",
+                ),
+            ]
+
+    def fake_discover(profile, **kwargs):
+        return []
+
+    async def fake_evaluate(candidate, **kwargs):
+        evaluated_urls.append(candidate["url"])
+        return {"verified": False, "continue_evaluation": False}
+
+    monkeypatch.setattr(job_agent, "get_job_action_queue", lambda **kwargs: [])
+    result = await job_agent.run_daily_job_workflow(
+        today=date(2026, 12, 10),
+        db_path=None,
+        search_service=FakeSearchService(),
+        page_reader=object(),
+        discover_candidates_func=fake_discover,
+        evaluate_candidate_func=fake_evaluate,
+        evaluate_arbeidsplassen_candidate_func=fake_evaluate,
+        verify_action_queue_job_func=None,
+        read_finn_result_page_candidates_func=None,
+        load_previous_jobs_func=lambda db_path: [previous_job],
+        persist_candidate_func=None,
+        enable_republication_search=True,
+    )
+
+    expected_query = (
+        "Funksjonell rådgiver "
+        "Universitetet i Sørøst-Norge"
+    )
+    assert expected_query in search_calls
+    urls = {candidate["url"] for candidate in result["new_candidates"]}
+    assert new_url in urls
+    assert old_url not in urls
+    assert urls == {new_url}
+    assert evaluated_urls == [new_url]
+
+
+@pytest.mark.anyio
+async def test_republication_search_filters_existing_candidates_and_database_jobs(
+    tmp_path, monkeypatch,
+):
+    import sqlite3
+    from contextlib import closing
+    from datetime import date
+    from types import SimpleNamespace
+
+    import src.job_agent as job_agent
+
+    db_path = tmp_path / "jobs.db"
+    stored_url = "https://www.finn.no/job/ad/123"
+    discovered_url = "https://www.finn.no/job/ad/456"
+    with closing(sqlite3.connect(db_path)) as connection, connection:
+        connection.execute("CREATE TABLE Jobs (JobURL TEXT)")
+        connection.execute("INSERT INTO Jobs VALUES (?)", (stored_url,))
+
+    class FakeSearchService:
+        def search(self, query):
+            return [
+                SimpleNamespace(title="Stilling", url=url, content="")
+                for url in (stored_url, discovered_url)
+            ]
+
+    def fake_discover(profile, **kwargs):
+        return [{"url": discovered_url}]
+
+    async def fake_evaluate(candidate, **kwargs):
+        return {"verified": False, "continue_evaluation": False}
+
+    monkeypatch.setattr(job_agent, "get_job_action_queue", lambda **kwargs: [])
+    result = await job_agent.run_daily_job_workflow(
+        today=date(2026, 12, 10),
+        db_path=db_path,
+        search_service=FakeSearchService(),
+        page_reader=object(),
+        discover_candidates_func=fake_discover,
+        evaluate_candidate_func=fake_evaluate,
+        load_previous_jobs_func=lambda path: [{
+            "title": "Funksjonell rådgiver",
+            "employer": "Universitetet i Sørøst-Norge",
+            "status": "withdrawn",
+            "application_status": "applied",
+        }],
+        enable_republication_search=True,
+        persist_candidate_func=None,
+        verify_action_queue_job_func=None,
+    )
+
+    assert [candidate["url"] for candidate in result["new_candidates"]] == [
+        discovered_url
+    ]
+    with closing(sqlite3.connect(db_path)) as connection:
+        assert connection.execute("SELECT JobURL FROM Jobs").fetchall() == [
+            (stored_url,)
+        ]
+
+
+@pytest.mark.anyio
+async def test_workflow_republication_search_is_disabled_by_default(monkeypatch):
+    import inspect
+    from datetime import date
+
+    import src.job_agent as job_agent
+
+    search_calls = []
+
+    class FakeSearchService:
+        def search(self, query):
+            search_calls.append(query)
+            return []
+
+    previous_job = {
+        "id": 66,
+        "title": "Funksjonell rådgiver",
+        "employer": "Universitetet i Sørøst-Norge",
+        "status": "withdrawn",
+        "application_status": "applied",
+    }
+
+    def fake_discover(profile, **kwargs):
+        return []
+
+    monkeypatch.setattr(job_agent, "get_job_action_queue", lambda **kwargs: [])
+    existing_workflow_kwargs = {
+        "today": date(2026, 12, 10),
+        "db_path": None,
+        "search_service": FakeSearchService(),
+        "page_reader": object(),
+        "discover_candidates_func": fake_discover,
+        "load_previous_jobs_func": lambda db_path: [previous_job],
+        "persist_candidate_func": None,
+        "verify_action_queue_job_func": None,
+    }
+    assert "enable_republication_search" not in existing_workflow_kwargs
+
+    await job_agent.run_daily_job_workflow(**existing_workflow_kwargs)
+
+    assert search_calls == []
+    assert (
+        inspect.signature(job_agent.run_daily_job_workflow)
+        .parameters["enable_republication_search"]
+        .default
+        is False
+    )
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_reports_usn_republication(tmp_path):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    db_path = tmp_path / "jobs.db"
+    previous_usn_job = {
+        "id": 42,
+        "employer": "Universitetet i Sørøst-Norge",
+        "title": "Funksjonell rådgiver",
+        "location": "Drammen",
+        "status": "withdrawn",
+        "application_status": "applied",
+        "url": "https://example.com/old-usn",
+    }
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Location TEXT,
+                JobURL TEXT,
+                Applied INTEGER,
+                Status TEXT,
+                DateApplied DATE,
+                Deadline DATE,
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                JobID, Position, CompanyName, Location, JobURL,
+                Applied, Status, DateApplied
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                previous_usn_job["id"],
+                previous_usn_job["title"],
+                previous_usn_job["employer"],
+                previous_usn_job["location"],
+                previous_usn_job["url"],
+                1,
+                previous_usn_job["status"],
+                "2026-10-01",
+            ),
+        )
+        before = connection.execute("SELECT * FROM jobs").fetchall()
+
+    candidate = {
+        "url": "https://example.com/new-usn",
+    }
+
+    def discover_candidates(
+        profile, *, search_service, arbeidsplassen_provider, db_path,
+        diagnostics=None,
+    ):
+        return [candidate]
+
+    async def evaluate_candidate(
+        candidate, *, page_reader, db_path, candidate_profile,
+    ):
+        return {
+            "verified": True,
+            "duplicate": False,
+            "continue_evaluation": False,
+            "job_score": 85,
+            "recommendation": "VURDER",
+            "job_ad": {
+                "position": "Funksjonell rådgiver",
+                "company": "Universitetet i Sørøst-Norge (USN)",
+                "location": "Drammen",
+                "url": candidate["url"],
+            },
+        }
+
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 10),
+        db_path=db_path,
+        search_service=object(),
+        page_reader=object(),
+        discover_candidates_func=discover_candidates,
+        evaluate_candidate_func=evaluate_candidate,
+        load_previous_jobs_func=lambda db_path: [previous_usn_job],
+    )
+
+    with sqlite3.connect(db_path) as connection:
+        after = connection.execute("SELECT * FROM jobs").fetchall()
+
+    assert result["new_candidates"] == [candidate]
+    assert result["evaluated_candidates"][0]["candidate"] == candidate
+    assert result["created_count"] == 0
+    assert after == before
+    assert len(result["republication_matches"]) == 1
+    match = result["republication_matches"][0]
+    assert match["candidate"] == candidate
+    assert match["previous_job_id"] == 42
+    assert match["requires_confirmation"] is True
+    assert match["job_ad"] == {
+        "position": "Funksjonell rådgiver",
+        "company": "Universitetet i Sørøst-Norge (USN)",
+        "location": "Drammen",
+        "url": "https://example.com/new-usn",
+    }
 
 
 @pytest.mark.anyio
@@ -13824,6 +14869,7 @@ async def test_daily_job_workflow_does_not_persist_incomplete_evaluation(
         persisted.append(kwargs)
 
     result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
         today=date(2026, 12, 10),
         db_path=db_path,
         search_service=object(),
@@ -13946,3 +14992,105 @@ async def test_daily_job_workflow_persists_relevant_candidate_to_database(
 
     assert result["created_count"] == 1
     assert result["duplicate_count"] == 0
+
+
+def test_search_jobs_uses_duckduckgo_for_finn_search():
+    from src.job_agent import search_jobs
+
+    class FakeWebSearchService:
+        def __init__(self):
+            self.queries = []
+
+        def search(self, query, time_range=None):
+            self.queries.append(query)
+            return []
+
+    service = FakeWebSearchService()
+    profile = {
+        "preferred_roles": ["systemforvalter"],
+        "preferred_locations": ["Drammen"],
+    }
+
+    results = search_jobs(
+        profile,
+        search_service=service,
+    )
+
+    assert service.queries[0] == (
+        "!duckduckgo site:finn.no/job "
+        "systemforvalter Drammen"
+    )
+    assert "systemforvalter Drammen" in service.queries
+    assert results == []
+
+
+def test_search_jobs_falls_back_to_google_when_duckduckgo_empty():
+    from src.job_agent import search_jobs
+
+    class FakeWebSearchService:
+        def __init__(self):
+            self.queries = []
+
+        def search(self, query, time_range=None):
+            self.queries.append(query)
+            return []
+
+    service = FakeWebSearchService()
+    profile = {
+        "preferred_roles": ["systemforvalter"],
+        "preferred_locations": ["Drammen"],
+    }
+
+    results = search_jobs(
+        profile,
+        search_service=service,
+        db_path=None,
+    )
+
+    finn_ddg = (
+        "!duckduckgo site:finn.no/job "
+        "systemforvalter Drammen"
+    )
+    finn_google = (
+        "!google site:finn.no/job "
+        "systemforvalter Drammen"
+    )
+
+    assert finn_ddg in service.queries
+    assert finn_google in service.queries
+    assert service.queries.index(finn_ddg) < (
+        service.queries.index(finn_google)
+    )
+    assert "systemforvalter Drammen" in service.queries
+    assert results == []
+
+
+def test_search_jobs_keeps_google_fallback_and_general_results():
+    from types import SimpleNamespace
+
+    from src.job_agent import search_jobs
+
+    finn_url = "https://www.finn.no/job/ad/123"
+    general_url = "https://arbeidsplassen.nav.no/stillinger/stilling/456"
+
+    class FakeWebSearchService:
+        def search(self, query, time_range=None):
+            if query.startswith("!duckduckgo"):
+                return []
+            return [
+                SimpleNamespace(
+                    title="Systemforvalter",
+                    url=finn_url if query.startswith("!google") else general_url,
+                    content="",
+                )
+            ]
+
+    results = search_jobs(
+        {
+            "preferred_roles": ["systemforvalter"],
+            "preferred_locations": ["Drammen"],
+        },
+        search_service=FakeWebSearchService(),
+    )
+
+    assert {result["url"] for result in results} == {finn_url, general_url}

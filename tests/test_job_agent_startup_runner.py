@@ -678,6 +678,7 @@ def test_cli_dry_run_details_include_web_filter_diagnostics(
             page_reader=object(),
             evaluate_candidate_func=fake_evaluate,
             persist_candidate_func=None,
+            load_previous_jobs_func=lambda db_path: [],
         )
 
     monkeypatch.setattr(
@@ -693,19 +694,61 @@ def test_cli_dry_run_details_include_web_filter_diagnostics(
     job_agent_startup_runner.run_cli(["--dry-run", "--details"])
 
     output = json.loads(capsys.readouterr().out)
-    assert calls == ["systemforvalter Drammen"]
+    assert calls == [
+        "!duckduckgo site:finn.no/job systemforvalter Drammen",
+        "systemforvalter Drammen",
+    ]
     assert output["new_candidates_count"] == 1
     assert output["evaluated_candidates_count"] == 1
     assert output["discovery_diagnostics"]["web"] == {
-        "search_results": 2,
-        "source_url_rejected": 1,
+        "search_results": 4,
+        "source_url_rejected": 2,
         "source_url_rejected_samples": [
-            {"title": "Search page", "url": "https://example.test/search"}
+            {"title": "Search page", "url": "https://example.test/search"},
+            {"title": "Search page", "url": "https://example.test/search"},
         ],
-        "url_duplicates": 0,
+        "url_duplicates": 1,
         "database_duplicates": 0,
         "returned": 1,
     }
+
+
+def test_cli_reports_usn_republication(monkeypatch, capsys, tmp_path):
+    import src.job_agent_startup_runner as module
+
+    match = {
+        "previous_job_id": 66,
+        "score": 85,
+        "requires_confirmation": True,
+        "candidate": {"url": "https://example.com/new-usn-66"},
+        "job_ad": {
+            "position": "Funksjonell rådgiver",
+            "company": "Universitetet i Sørøst-Norge",
+        },
+    }
+
+    async def fake_main(*, dry_run=False):
+        assert dry_run is False
+        return {
+            "recommendations": [],
+            "republication_matches": [match],
+        }
+
+    monkeypatch.setattr(module, "main", fake_main)
+    monkeypatch.setenv("JOB_REPORT_EMAIL_ENABLED", "false")
+    output_path = tmp_path / "summary.txt"
+
+    module.run_cli([], output_path=output_path)
+
+    output = capsys.readouterr().out
+    assert "MULIG NYUTLYSNING" in output
+    assert "Funksjonell rådgiver" in output
+    assert "Universitetet i Sørøst-Norge" in output
+    assert "JobID: 66" in output
+    assert "https://example.com/new-usn-66" in output
+    assert "Vurder å søke på nytt" in output
+    assert "Ingen jobber å prioritere i dag." not in output
+    assert output_path.read_text(encoding="utf-8") == output.rstrip("\n")
 
 
 def test_cli_prints_daily_recommendation_summary(
