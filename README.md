@@ -167,6 +167,35 @@ When running the app outside Compose, the defaults are `OLLAMA_HOST` at
 `http://localhost:11434` and `SEARXNG_URL` at `http://localhost:8080`.
 Set either environment variable to use a different service address.
 
+### User sessions
+
+The optional authentication endpoints use one configured user. Set
+`AUTH_USERNAME` and `AUTH_PASSWORD_HASH` in the server environment before
+starting the API. Generate a scrypt hash without putting the password in the
+command history (PowerShell):
+
+```powershell
+$env:AUTH_USERNAME = "your-user"
+$env:AUTH_PASSWORD_HASH = python -c "import getpass, hashlib, secrets; s=secrets.token_bytes(16); d=hashlib.scrypt(getpass.getpass().encode(), salt=s, n=16384, r=8, p=1, dklen=32); print('scrypt:16384:8:1:'+s.hex()+':'+d.hex())"
+```
+
+Keep the hash and environment configuration private; do not commit them.
+Without valid configuration login is unavailable. `POST /auth/login` accepts
+`username` and `password`, `GET /auth/session` checks the session, and
+`POST /auth/logout` revokes it. Sessions last one hour and live only in the
+server process: restarting it or using multiple workers invalidates or
+separates sessions. Cookies are HttpOnly and SameSite=Strict, with Secure set
+for HTTPS requests. Use HTTPS with correctly configured trusted proxies when
+accessing the service beyond the local machine.
+
+Login is blocked for 15 minutes after five failed attempts within 15 minutes.
+The limit is global within each server process; one client can therefore block
+other users, and separate processes do not share the limit. A restart resets it.
+
+This is an initial session mechanism, not complete access control: existing
+endpoints do not require a session, and the job approval API remains blocked.
+Never expose the credentials in frontend code.
+
 ### OCR on Windows
 
 Install Tesseract and make sure it is available at:
