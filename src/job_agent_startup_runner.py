@@ -173,7 +173,10 @@ def run_cli(
     else:
         formatted_recommendations = (
             format_daily_job_recommendations(
-                result.get("recommendations", [])
+                result.get("recommendations", []),
+                republication_matches=result.get(
+                    "republication_matches", []
+                ),
             )
         )
 

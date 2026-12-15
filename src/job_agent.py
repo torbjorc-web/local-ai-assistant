@@ -250,6 +250,41 @@ def get_job_database_path():
     return Path(db_path)
 
 
+def load_withdrawn_applied_jobs(db_path) -> list[dict]:
+    import sqlite3
+
+    con = sqlite3.connect(
+        f"{Path(db_path).resolve().as_uri()}?mode=ro",
+        uri=True,
+    )
+    con.row_factory = sqlite3.Row
+
+    try:
+        rows = con.execute(
+            """
+            SELECT JobID, Position, CompanyName, Location, JobURL
+            FROM Jobs
+            WHERE Applied = 1
+              AND LOWER(Notes) LIKE '%trukket av arbeidsgiver%'
+            """
+        ).fetchall()
+
+        return [
+            {
+                "id": row["JobID"],
+                "title": row["Position"],
+                "employer": row["CompanyName"],
+                "location": row["Location"],
+                "url": row["JobURL"],
+                "status": "withdrawn",
+                "application_status": "applied",
+            }
+            for row in rows
+        ]
+    finally:
+        con.close()
+
+
 def find_jobs_by_text(
     db_path,
     query: str | None = None,
@@ -677,10 +712,42 @@ def default_job_search_profile(
     }
 
 
+def build_republication_search_queries(
+    previous_jobs: list[dict],
+) -> list[str]:
+    queries = []
+
+    for job in previous_jobs:
+        if (
+            job.get("status") != "withdrawn"
+            or job.get("application_status") != "applied"
+        ):
+            continue
+
+        title = (job.get("title") or "").strip()
+        employer = (job.get("employer") or "").strip()
+
+        if not title or not employer:
+            continue
+
+        query = f"{title} {employer}"
+
+        if query not in queries:
+            queries.append(query)
+
+    return queries
+
+
 def build_job_search_queries(
     profile: dict,
+    *,
+    include_locations: bool = True,
 ) -> list[str]:
     roles = profile.get("preferred_roles", [])
+
+    if not include_locations:
+        return list(roles)
+
     locations = profile.get("preferred_locations", [])
 
     if not roles or not locations:
@@ -795,15 +862,28 @@ def search_jobs(
 
     results = []
     seen_urls = set()
+    seen_result_pages = set()
     search_results_count = 0
     source_url_rejected = 0
     source_url_rejected_samples = []
     url_duplicates = 0
     database_duplicates = 0
 
-    for query in queries:
+    searches = (
+        (query, search_query, is_general)
+        for query in queries
+        for search_query, is_general in (
+            (f"!duckduckgo site:finn.no/job {query}", False),
+            (query, True),
+        )
+    )
+
+    for query, search_query, is_general in searches:
         try:
-            search_results = search_service.search(query)
+            search_results = search_service.search(search_query)
+            if not search_results and not is_general:
+                search_query = f"!google site:finn.no/job {query}"
+                search_results = search_service.search(search_query)
         except (
             RuntimeError,
             OSError,
@@ -813,12 +893,12 @@ def search_jobs(
         ) as error:
             logging.getLogger(__name__).warning(
                 "Job search query %r failed: %s",
-                query,
+                search_query,
                 error,
             )
             continue
 
-        if not search_results:
+        if not search_results and is_general:
             retry_query = f"jobb stilling {query}"
 
             try:
@@ -892,6 +972,20 @@ def search_jobs(
                 }
             )
             direct_results_for_query += 1
+
+        if (
+            direct_results_for_query == 0
+            and finn_result_pages
+            and (
+                result_page_requests is not None
+                or result_page_discovery_func is not None
+            )
+        ):
+            result_page_key = (query, finn_result_pages[0].url)
+            if result_page_key in seen_result_pages:
+                finn_result_pages = []
+            else:
+                seen_result_pages.add(result_page_key)
 
         if (
             direct_results_for_query == 0
@@ -1417,8 +1511,11 @@ async def run_daily_job_search(
 
 def format_daily_job_recommendations(
     recommendations: list[dict],
+    republication_matches: list[dict] | None = None,
 ) -> str:
-    if not recommendations:
+    republication_matches = republication_matches or []
+
+    if not recommendations and not republication_matches:
         return "Ingen jobber å prioritere i dag."
 
     formatted = []
@@ -1483,6 +1580,34 @@ def format_daily_job_recommendations(
             "\n".join(lines)
         )
 
+    for match in republication_matches:
+        candidate = match.get("candidate") or {}
+        job_ad = match.get("job_ad") or {}
+
+        lines = [
+            "MULIG NYUTLYSNING",
+            (
+                f'{job_ad.get("position", "")} – '
+                f'{job_ad.get("company", "")}'
+            ),
+            f'JobID: {match["previous_job_id"]}',
+            "Vurder å søke på nytt",
+        ]
+
+        url = candidate.get("url")
+
+        if url:
+            lines.extend(
+                [
+                    "ANNONSE:",
+                    url,
+                ]
+            )
+
+        formatted.append(
+            "\n".join(lines)
+        )
+
     return "\n\n".join(formatted)
 
 
@@ -1520,6 +1645,8 @@ async def run_daily_job_workflow(
         evaluate_arbeidsplassen_candidate
     ),
     persist_candidate_func=add_job_candidate,
+    load_previous_jobs_func=None,
+    enable_republication_search: bool = False,
     verify_action_queue_job_func=verify_action_queue_job,
     find_job_advertisement_func=find_job_advertisement,
     read_finn_result_page_candidates_func=(
@@ -1621,6 +1748,54 @@ async def run_daily_job_workflow(
     evaluated_candidates = []
     duplicate_count = 0
     created_count = 0
+    previous_jobs = (
+        load_previous_jobs_func(db_path)
+        if load_previous_jobs_func is not None
+        else load_withdrawn_applied_jobs(db_path)
+        if db_path is not None
+        else []
+    )
+    republication_matches = []
+
+    if enable_republication_search:
+        previous_urls = {
+            job.get("url")
+            for job in previous_jobs
+            if job.get("url")
+        }
+
+        queries = build_republication_search_queries(previous_jobs)
+
+        for query in queries:
+            search_results = search_service.search(query)
+
+            for result in search_results:
+                url = result.url
+
+                if not is_job_source_url(url):
+                    continue
+
+                if url in previous_urls:
+                    continue
+
+                if url in existing_candidate_urls:
+                    continue
+
+                if (
+                    db_path is not None
+                    and find_job_by_url(db_path, url) is not None
+                ):
+                    continue
+
+                existing_candidate_urls.add(url)
+                new_candidates.append(
+                    {
+                        "query": query,
+                        "title": result.title,
+                        "url": url,
+                        "content": result.content,
+                    }
+                )
 
     for candidate in new_candidates:
         if candidate.get("source") == "arbeidsplassen":
@@ -1648,6 +1823,28 @@ async def run_daily_job_workflow(
                 "evaluation": evaluation,
             }
         )
+
+        job_ad = evaluation.get("job_ad") or {}
+        new_job = {
+            "employer": job_ad.get("company") or "",
+            "title": job_ad.get("position") or "",
+            "location": job_ad.get("location") or "",
+            "url": job_ad.get("url") or candidate.get("url"),
+        }
+
+        if evaluation.get("verified") is True:
+            for previous in previous_jobs:
+                match = match_republished_job(
+                    previous,
+                    new_job,
+                )
+
+                if match["is_republication"]:
+                    republication_matches.append({
+                        **match,
+                        "candidate": candidate,
+                        "job_ad": job_ad,
+                    })
 
         if evaluation.get("duplicate"):
             duplicate_count += 1
@@ -1808,6 +2005,7 @@ async def run_daily_job_workflow(
         "evaluated_candidates": evaluated_candidates,
         "discovery_diagnostics": discovery_diagnostics,
         "recommendations": recommendations,
+        "republication_matches": republication_matches,
         "duplicate_count": duplicate_count,
         "created_count": created_count,
     }
@@ -1965,3 +2163,56 @@ def is_job_source_url(
         )
 
     return False
+
+
+def match_republished_job(previous: dict, new: dict) -> dict:
+    def normalize(value: str) -> str:
+        return (
+            value.lower()
+            .replace("(usn)", "")
+            .strip()
+        )
+
+    eligible = (
+        previous.get("status") == "withdrawn"
+        and previous.get("application_status") == "applied"
+    )
+
+    same_employer = (
+        normalize(previous.get("employer", ""))
+        == normalize(new.get("employer", ""))
+    )
+
+    same_title = (
+        normalize(previous.get("title", ""))
+        == normalize(new.get("title", ""))
+    )
+
+    same_location = (
+        normalize(previous.get("location", ""))
+        == normalize(new.get("location", ""))
+    )
+
+    different_url = previous.get("url") != new.get("url")
+
+    score = (
+        35 * same_employer
+        + 30 * same_title
+        + 15 * same_location
+        + 5 * different_url
+    )
+
+    is_republication = (
+        eligible
+        and same_employer
+        and same_title
+        and different_url
+        and score >= 80
+    )
+
+    return {
+        "is_republication": is_republication,
+        "previous_job_id": previous.get("id"),
+        "requires_confirmation": is_republication,
+        "score": score,
+    }
