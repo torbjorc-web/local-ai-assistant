@@ -24,6 +24,8 @@ from src.services.job_matching import (
     summarize_requirement_matches,
 )
 
+MINIMUM_KNOWN_WEIGHT_FOR_RECOMMENDATION = 60
+
 
 def evaluate_job_ad(
     job_ad: dict,
@@ -142,13 +144,25 @@ def evaluate_job_ad(
                 )
                 result.update(normalized)
                 result["recommendation"] = None
-                if result["known_weight"] >= 60:
+                if (
+                    result["known_weight"]
+                    >= MINIMUM_KNOWN_WEIGHT_FOR_RECOMMENDATION
+                ):
                     result["recommendation"] = recommend_job(
                         result["job_score"],
                         commute_minutes=job_ad.get(
                             "commute_minutes"
                         ),
                     )
+                else:
+                    result["recommendation_diagnostic"] = {
+                        "status": "withheld",
+                        "reason": "insufficient_known_weight",
+                        "known_weight": result["known_weight"],
+                        "minimum_known_weight": (
+                            MINIMUM_KNOWN_WEIGHT_FOR_RECOMMENDATION
+                        ),
+                    }
 
         result["professional_match_known"] = (
             is_professional_match_known(
