@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
@@ -11,6 +12,48 @@ WORD_NAMESPACE = {
         "wordprocessingml/2006/main"
     ),
 }
+
+_SKILL_SECTION = re.compile(
+    r"^\s*(?:technical\s+skills?|core\s+skills?|skills?|"
+    r"kompetanse(?:områder)?|ferdigheter|teknologier)\s*:\s*(.*)$",
+    re.IGNORECASE,
+)
+_SKILL_SEPARATOR = re.compile(
+    r"\s*(?:[,;|•]|\band\b|\bog\b)\s*",
+    re.IGNORECASE,
+)
+_NORWEGIAN_SKILL_SECTIONS = {
+    "kjernekompetanse",
+    "utvalgte prosjekter",
+    "teknisk oversikt",
+}
+_NORWEGIAN_NON_SKILL_SECTIONS = {
+    "arbeidserfaring",
+    "utdanning",
+    "språk",
+    "referanser",
+}
+_PERSONAL_INFO_LABEL = re.compile(
+    r"^(?:name|navn|e-?mail|email|phone|telefon|address|adresse|"
+    r"contact|kontakt|private marker|profile marker)\b",
+    re.IGNORECASE,
+)
+_NON_SKILL_CONTENT_LABEL = re.compile(
+    r"^(?:description|beskrivelse|summary|oppsummering|"
+    r"project description|prosjektbeskrivelse)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_END = re.compile(r"[.!?]\s*$")
+_CONTACT_DETAIL = re.compile(
+    r"(?:"
+    r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}"
+    r"|https?://\S+"
+    r"|www\.\S+"
+    r"|(?:[\w-]+\.)+[A-Za-z]{2,}/\S+"
+    r"|(?<!\w)\+?\d[\d\s().-]{6,}\d(?!\w)"
+    r")",
+    re.IGNORECASE,
+)
 
 
 def read_cv_text(cv_path: Path) -> str:
@@ -38,6 +81,67 @@ def read_cv_text(cv_path: Path) -> str:
             paragraphs.append(paragraph_text)
 
     return "\n".join(paragraphs)
+
+
+def discover_candidate_skills(cv_text: str) -> list[str]:
+    skills = []
+    seen = set()
+    norwegian_section = None
+
+    for line in cv_text.splitlines():
+        if _CONTACT_DETAIL.search(line):
+            continue
+
+        section = _SKILL_SECTION.match(line)
+        if section is not None:
+            skill_text = section.group(1)
+        else:
+            heading = line.strip().rstrip(":").casefold()
+            if heading in _NORWEGIAN_SKILL_SECTIONS:
+                norwegian_section = heading
+                continue
+
+            if heading in _NORWEGIAN_NON_SKILL_SECTIONS:
+                norwegian_section = None
+                continue
+
+            if norwegian_section is None:
+                continue
+
+            skill_text = line
+            label = None
+            if ":" in line:
+                label, skill_text = line.split(":", 1)
+                if _PERSONAL_INFO_LABEL.match(label.strip()):
+                    norwegian_section = None
+                    continue
+                if _NON_SKILL_CONTENT_LABEL.match(label.strip()):
+                    continue
+
+            if norwegian_section == "utvalgte prosjekter":
+                if len(_SKILL_SEPARATOR.split(skill_text)) == 1:
+                    continue
+                if (
+                    label is None
+                    and _SENTENCE_END.search(skill_text)
+                    and not re.search(r"[,;|•]", skill_text)
+                ):
+                    continue
+
+        for candidate in _SKILL_SEPARATOR.split(skill_text):
+            skill = candidate.strip().strip(",;:").rstrip(".").strip()
+            normalized = skill.casefold()
+            if (
+                not skill
+                or normalized in seen
+                or _CONTACT_DETAIL.search(skill)
+            ):
+                continue
+
+            seen.add(normalized)
+            skills.append(skill)
+
+    return skills
 
 
 def find_skill_evidence(

@@ -23,6 +23,8 @@ data/documents/*
 # Keep document folder in Git
 !data/documents/.gitkeep
 
+/Torbjorn_Carlsen_CV ny.docx
+
 # Local models
 models/
 
@@ -39,3 +41,4 @@ searxng/settings.yml
 benchmark-*.json
 
 data/logs/
+/Diplomer/
