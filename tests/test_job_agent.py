@@ -11629,6 +11629,123 @@ async def test_daily_job_workflow_excludes_inactive_action_queue_job(
 
 
 @pytest.mark.anyio
+async def test_daily_job_workflow_continues_after_ego_bridge_verification_failure(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+    from src.services.ego_browser import (
+        EgoBrowserReadResult,
+        EgoBrowserResponseError,
+    )
+
+    db_path = tmp_path / "jobs.db"
+    failed_url = "https://www.finn.no/job/ad/479059301"
+    successful_url = "https://www.finn.no/job/ad/479059302"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+        connection.executemany(
+            """
+            INSERT INTO jobs (
+                Position,
+                CompanyName,
+                Deadline,
+                JobURL,
+                Applied,
+                Status,
+                Notes,
+                Priority
+            )
+            VALUES (?, ?, ?, ?, 0, 'Vurderes', ?, 'Høy')
+            """,
+            [
+                (
+                    "Systemforvalter",
+                    "Example One AS",
+                    None,
+                    failed_url,
+                    "Søknadsfrist snarest.",
+                ),
+                (
+                    "Data Engineer",
+                    "Example Two AS",
+                    None,
+                    successful_url,
+                    "Søknadsfrist snarest.",
+                ),
+            ],
+        )
+
+    class FakePageReader:
+        def __init__(self):
+            self.urls = []
+
+        async def read_page(self, url):
+            self.urls.append(url)
+            if url == failed_url:
+                raise EgoBrowserResponseError(
+                    "Ego Bridge returned HTTP 500"
+                )
+
+            return EgoBrowserReadResult(
+                task_space_id=1,
+                page="job-page",
+                url=url,
+                title="Data Engineer",
+                snapshot=(
+                    "Stilling: Data Engineer\n"
+                    "Arbeidsgiver: Example Two AS"
+                ),
+            )
+
+    page_reader = FakePageReader()
+    result = await run_daily_job_workflow(
+        today=date(2026, 12, 16),
+        db_path=db_path,
+        search_service=object(),
+        page_reader=page_reader,
+        discover_candidates_func=lambda *args, **kwargs: [],
+        load_previous_jobs_func=lambda db_path: [],
+    )
+
+    assert page_reader.urls == [failed_url, successful_url]
+    assert {
+        job["JobURL"]: job["Status"]
+        for job in result["action_queue"]
+    }[failed_url] == "Vurderes"
+    assert [
+        recommendation["job"]["JobURL"]
+        for recommendation in result["recommendations"]
+        if recommendation["source"] == "action_queue"
+    ] == [successful_url]
+
+    with sqlite3.connect(db_path) as connection:
+        failed_status = connection.execute(
+            "SELECT Status FROM jobs WHERE JobURL = ?",
+            (failed_url,),
+        ).fetchone()[0]
+
+    assert failed_status == "Vurderes"
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("verification", "recommended"),
     [

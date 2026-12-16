@@ -13,6 +13,7 @@ from ollama import RequestError, ResponseError
 
 from src.services.ego_browser import (
     EgoBrowserError,
+    EgoBrowserResponseError,
     EgoBrowserService,
 )
 from src.services.job_database import find_job_by_url
@@ -1910,10 +1911,19 @@ async def run_daily_job_workflow(
                 job["JobURL"] = preferred["url"]
 
         if verify_action_queue_job_func is not None:
-            verification = await verify_action_queue_job_func(
-                job,
-                page_reader,
-            )
+            try:
+                verification = await verify_action_queue_job_func(
+                    job,
+                    page_reader,
+                )
+            except EgoBrowserResponseError as error:
+                logging.getLogger(__name__).warning(
+                    "Action-queue verification failed for JobID %s "
+                    "(%s); advertisement was not confirmed inactive.",
+                    job.get("JobID"),
+                    type(error).__name__,
+                )
+                continue
 
             if (
                 verification.get("verified") is not True

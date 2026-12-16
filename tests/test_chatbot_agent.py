@@ -300,6 +300,11 @@ def test_timeplan_agent_loop_allows_controlled_execution(
 ):
     created_loops = []
 
+    monkeypatch.delenv(
+        "JOB_AGENT_DB_PATH",
+        raising=False,
+    )
+
     timeplan_root = tmp_path / "timeplan"
     booking_root = tmp_path / "lokal-booking-drammen"
 
