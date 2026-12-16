@@ -120,10 +120,23 @@ def login(credentials: LoginRequest, request: Request, response: Response):
 
 @router.get("/session")
 def session(request: Request):
+    username, _ = get_authenticated_session(request)
+    return {"username": username}
+
+
+def get_authenticated_session(
+    request: Request,
+) -> tuple[str, str]:
     token = request.cookies.get("session")
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required.",
+        )
+
+    key = _session_key(token)
     with _sessions_lock:
-        key = _session_key(token) if token else None
-        current = _sessions.get(key) if key else None
+        current = _sessions.get(key)
         if current and current[1] <= _now():
             del _sessions[key]
             current = None
@@ -132,7 +145,7 @@ def session(request: Request):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required.",
         )
-    return {"username": current[0]}
+    return current[0], key
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)

@@ -3193,6 +3193,23 @@ def test_job_agent_registry_is_isolated_from_project_tools(
     assert "project_run_tests" not in registry.names()
 
 
+def test_job_agent_registry_does_not_expose_approval_endpoints_as_tools(
+    tmp_path,
+):
+    from src.tools import create_job_agent_tool_registry
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    assert not any(
+        "approval" in name.lower()
+        or "confirmation" in name.lower()
+        or "approve" in name.lower()
+        for name in registry.names()
+    )
+
+
 def test_job_agent_registry_exposes_read_only_candidate_profile_tool(
     tmp_path,
     monkeypatch,
@@ -15685,3 +15702,333 @@ def test_search_jobs_keeps_google_fallback_and_general_results():
     )
 
     assert {result["url"] for result in results} == {finn_url, general_url}
+
+
+def test_failed_approval_does_not_create_missing_jobs_database(tmp_path):
+    from src.job_approval import (
+        InvalidJobApprovalConfirmation,
+        JobApprovalQueue,
+    )
+
+    db_path = tmp_path / "jobs.db"
+    queue = JobApprovalQueue(
+        db_path=db_path,
+        queue_path=tmp_path / "approvals.db",
+    )
+    proposal = queue.propose({
+        "position": "Systemforvalter",
+        "company_name": "Test AS",
+        "job_url": "https://example.test/job",
+    })
+
+    with pytest.raises(InvalidJobApprovalConfirmation):
+        queue.approve_with_confirmation(
+            proposal_id=proposal["proposal_id"],
+            confirmation_token="invalid-token",
+            session_hash="test-session",
+            action="approve_job_proposal",
+        )
+
+    assert queue.get_proposal(proposal["proposal_id"])["status"] == "pending"
+    assert not db_path.exists()
+
+
+def test_job_approval_rejects_wal_mode_for_cross_database_atomicity(tmp_path):
+    import hashlib
+    import sqlite3
+
+    from src.job_approval import (
+        InvalidJobApprovalConfirmation,
+        JobApprovalQueue,
+    )
+
+    db_path = tmp_path / "jobs.db"
+    queue_path = tmp_path / "approvals.db"
+    with sqlite3.connect(db_path) as connection:
+        journal_mode = connection.execute(
+            "PRAGMA journal_mode=WAL"
+        ).fetchone()[0]
+        connection.execute("""
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Location TEXT,
+                JobURL TEXT UNIQUE
+            )
+        """)
+    assert journal_mode.lower() == "wal"
+
+    queue = JobApprovalQueue(
+        db_path=db_path,
+        queue_path=queue_path,
+    )
+    proposal = queue.propose({
+        "position": "Systemforvalter",
+        "company_name": "Test AS",
+        "job_url": "https://example.test/wal-job",
+    })
+    session_hash = "test-session"
+    confirmation_token = queue.issue_confirmation_token(
+        proposal_id=proposal["proposal_id"],
+        session_hash=session_hash,
+        action="approve_job_proposal",
+    )
+
+    try:
+        queue.approve_with_confirmation(
+            proposal_id=proposal["proposal_id"],
+            confirmation_token=confirmation_token,
+            session_hash=session_hash,
+            action="approve_job_proposal",
+        )
+    except InvalidJobApprovalConfirmation:
+        approval_rejected = True
+    else:
+        approval_rejected = False
+
+    token_hash = hashlib.sha256(
+        confirmation_token.encode("utf-8")
+    ).hexdigest()
+    with sqlite3.connect(db_path) as connection:
+        actual_journal_mode = connection.execute(
+            "PRAGMA journal_mode"
+        ).fetchone()[0]
+        job_count = connection.execute(
+            "SELECT COUNT(*) FROM jobs"
+        ).fetchone()[0]
+    with sqlite3.connect(queue_path) as connection:
+        proposal_status = connection.execute(
+            "SELECT status FROM proposals WHERE proposal_id = ?",
+            (proposal["proposal_id"],),
+        ).fetchone()[0]
+        token_count = connection.execute(
+            "SELECT COUNT(*) FROM confirmations WHERE token_hash = ?",
+            (token_hash,),
+        ).fetchone()[0]
+
+    assert {
+        "journal_mode": actual_journal_mode.lower(),
+        "approval_rejected": approval_rejected,
+        "job_count": job_count,
+        "proposal_status": proposal_status,
+        "token_count": token_count,
+    } == {
+        "journal_mode": "wal",
+        "approval_rejected": True,
+        "job_count": 0,
+        "proposal_status": "pending",
+        "token_count": 1,
+    }
+
+
+def test_job_candidate_requires_explicit_approval(tmp_path):
+    import sqlite3
+
+    from src.job_approval import JobApprovalQueue
+
+    db_path = tmp_path / "jobs.db"
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("""
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Location TEXT,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes'
+            )
+        """)
+        connection.execute(
+            "INSERT INTO jobs (JobID, Position, CompanyName) VALUES (?, ?, ?)",
+            (66, "Eksisterende", "Eksisterende AS"),
+        )
+
+    queue = JobApprovalQueue(db_path=db_path)
+    first_proposal = queue.propose({
+        "position": "Systemforvalter",
+        "company_name": "Test AS",
+        "location": "Drammen",
+        "job_url": "https://example.com/job/1",
+    })
+    first_id = first_proposal["proposal_id"]
+    second_proposal = queue.propose({
+        "position": "Prosjektmedarbeider",
+        "company_name": "Oslo kommune",
+        "job_url": "https://example.test/oslo",
+    })
+    second_id = second_proposal["proposal_id"]
+
+    assert first_id is not None
+    assert second_id is not None
+    assert first_id != second_id
+    pending = queue.get_proposal(second_id)
+    assert pending["status"] == "pending"
+
+    with sqlite3.connect(db_path) as connection:
+        before = connection.execute(
+            "SELECT JobID, Position, CompanyName FROM jobs ORDER BY JobID"
+        ).fetchall()
+    assert before == [(66, "Eksisterende", "Eksisterende AS")]
+
+    approved = queue.approve(
+        proposal_id=first_id,
+    )
+    job_id = approved["job_id"]
+
+    with sqlite3.connect(db_path) as connection:
+        after = connection.execute(
+            "SELECT JobID, Position, CompanyName, Location, JobURL "
+            "FROM jobs ORDER BY JobID"
+        ).fetchall()
+    assert after == [
+        (66, "Eksisterende", "Eksisterende AS", None, None),
+        (job_id, "Systemforvalter", "Test AS", "Drammen", "https://example.com/job/1"),
+    ]
+    assert job_id != 66
+    assert queue.get_proposal(first_id)["status"] == "approved"
+    assert queue.get_proposal(second_id) == pending
+
+    with pytest.raises(ValueError, match="already approved"):
+        queue.approve(
+            proposal_id=first_id,
+        )
+
+    with sqlite3.connect(db_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 2
+    assert queue.get_proposal(second_id) == pending
+
+
+@pytest.mark.parametrize("legacy_queue", [False, True])
+def test_job_approval_preserves_location(tmp_path, legacy_queue):
+    import sqlite3
+
+    from src.job_approval import JobApprovalQueue
+
+    db_path = tmp_path / "jobs.db"
+    queue_path = tmp_path / "approvals.db"
+
+    if legacy_queue:
+        with sqlite3.connect(queue_path) as con:
+            con.execute("""
+                CREATE TABLE proposals (
+                    proposal_id TEXT PRIMARY KEY,
+                    position TEXT NOT NULL,
+                    company_name TEXT NOT NULL,
+                    job_url TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    job_id INTEGER
+                )
+            """)
+            con.execute(
+                "INSERT INTO proposals (proposal_id, position, company_name, job_url) "
+                "VALUES (?, ?, ?, ?)",
+                ("old-id", "Eksisterende", "Tidligere AS", "https://example.test/old"),
+            )
+
+    with sqlite3.connect(db_path) as con:
+        con.execute("""
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Location TEXT,
+                JobURL TEXT UNIQUE,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes'
+            )
+        """)
+
+    queue = JobApprovalQueue(
+        db_path=db_path,
+        queue_path=queue_path,
+    )
+
+    first = queue.propose({
+        "position": "Systemforvalter",
+        "company_name": "Lindum",
+        "location": "Drammen",
+        "job_url": "https://example.test/lindum",
+    })
+
+    second = queue.propose({
+        "position": "Prosjektmedarbeider",
+        "company_name": "Oslo kommune",
+        "location": "Oslo",
+        "job_url": "https://example.test/oslo",
+    })
+
+    first_id = first["proposal_id"]
+    second_id = second["proposal_id"]
+
+    # Location skal bevares i forslagskøen.
+    stored = queue.get_proposal(first_id)
+
+    assert stored["location"] == "Drammen"
+
+    # Ingen stillinger registreres før godkjenning.
+    with sqlite3.connect(db_path) as con:
+        count = con.execute(
+            "SELECT COUNT(*) FROM jobs"
+        ).fetchone()[0]
+
+    assert count == 0
+
+    # Godkjenn bare Lindum.
+    approved = queue.approve(
+        proposal_id=first_id,
+    )
+
+    assert approved["status"] == "approved"
+    assert isinstance(approved["job_id"], int)
+
+    # Kontroller Location og faktisk JobID.
+    with sqlite3.connect(db_path) as con:
+        rows = con.execute("""
+            SELECT JobID, Position, Location
+            FROM jobs
+        """).fetchall()
+
+    assert rows == [
+        (
+            approved["job_id"],
+            "Systemforvalter",
+            "Drammen",
+        )
+    ]
+
+    # Oslo kommune skal fortsatt vente.
+    pending = queue.get_proposal(second_id)
+
+    assert pending["status"] == "pending"
+    assert pending["location"] == "Oslo"
+
+    without_location = queue.propose({
+        "position": "Konsulent",
+        "company_name": "Test AS",
+        "job_url": "https://example.test/no-location",
+    })
+    assert without_location["location"] is None
+    no_location_approval = queue.approve(proposal_id=without_location["proposal_id"])
+
+    if legacy_queue:
+        old_proposal = queue.get_proposal("old-id")
+        assert old_proposal["position"] == "Eksisterende"
+        assert old_proposal["status"] == "pending"
+        assert old_proposal["location"] is None
+        old_approval = queue.approve(proposal_id="old-id")
+
+    with sqlite3.connect(db_path) as con:
+        assert con.execute(
+            "SELECT Location FROM jobs WHERE JobID = ?",
+            (no_location_approval["job_id"],),
+        ).fetchone() == (None,)
+        if legacy_queue:
+            assert con.execute(
+                "SELECT Position, Location FROM jobs WHERE JobID = ?",
+                (old_approval["job_id"],),
+            ).fetchone() == ("Eksisterende", None)
+
+    assert queue.get_proposal(second_id) == pending
