@@ -3193,6 +3193,480 @@ def test_job_agent_registry_is_isolated_from_project_tools(
     assert "project_run_tests" not in registry.names()
 
 
+def test_job_agent_registry_exposes_read_only_candidate_profile_tool(
+    tmp_path,
+    monkeypatch,
+):
+    import zipfile
+
+    from src.tools import create_job_agent_tool_registry
+
+    fake_cv_path = tmp_path / "candidate.docx"
+    with zipfile.ZipFile(fake_cv_path, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            "<document>Fake CV: Python and project management.</document>",
+        )
+
+    monkeypatch.setenv(
+        "JOB_AGENT_CV_PATH",
+        str(fake_cv_path),
+    )
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    assert "job_get_candidate_profile" in registry.names()
+
+    tool = registry.get("job_get_candidate_profile")
+
+    assert tool.read_only is True
+    assert tool.controlled_execution is False
+
+
+@pytest.mark.anyio
+async def test_job_get_candidate_profile_tool_reads_configured_cv(
+    tmp_path,
+    monkeypatch,
+):
+    import zipfile
+
+    from src.tools import create_job_agent_tool_registry
+
+    cv_path = tmp_path / "candidate.docx"
+    document_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <w:document
+        xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+            <w:p><w:r><w:t>Python and SQL experience.</w:t></w:r></w:p>
+        </w:body>
+    </w:document>
+    """
+    with zipfile.ZipFile(cv_path, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            document_xml,
+        )
+
+    monkeypatch.setenv(
+        "JOB_AGENT_CV_PATH",
+        str(cv_path),
+    )
+    db_path = tmp_path / "jobs.db"
+    registry = create_job_agent_tool_registry(db_path=db_path)
+
+    result = await registry.execute(
+        "job_get_candidate_profile",
+        {
+            "skills": [
+                "Python",
+                "Kubernetes",
+            ],
+        },
+    )
+
+    assert result == {
+        "skills": {
+            "Python": {
+                "status": "documented",
+                "evidence": [
+                    "Python and SQL experience.",
+                ],
+                "evidence_types": [
+                    "mention",
+                ],
+            },
+            "Kubernetes": {
+                "status": "unknown",
+                "evidence": None,
+                "evidence_types": [],
+            },
+        },
+    }
+    assert not db_path.exists()
+
+
+@pytest.mark.anyio
+async def test_job_get_candidate_profile_tool_discovers_skills_without_arguments(
+    tmp_path,
+    monkeypatch,
+):
+    import json
+    import zipfile
+
+    from src.tools import create_job_agent_tool_registry
+
+    fake_cv_path = tmp_path / "fake-candidate.docx"
+    fake_cv_text = (
+        "Name: Private Test Candidate\n"
+        "Email: private-candidate@example.test\n"
+        "Profile marker: FAKE_CV_RAW_TEXT_DO_NOT_RETURN\n"
+        "Skills: C#, ASP.NET, SQL, Python and Power BI."
+    )
+    document_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <w:document
+        xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+            <w:p><w:r><w:t>Name: Private Test Candidate</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Email: private-candidate@example.test</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Profile marker: FAKE_CV_RAW_TEXT_DO_NOT_RETURN</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Skills: C#, ASP.NET, SQL, Python and Power BI.</w:t></w:r></w:p>
+        </w:body>
+    </w:document>
+    """
+    with zipfile.ZipFile(fake_cv_path, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            document_xml,
+        )
+
+    monkeypatch.setenv(
+        "JOB_AGENT_CV_PATH",
+        str(fake_cv_path),
+    )
+    db_path = tmp_path / "fake-jobs.db"
+    registry = create_job_agent_tool_registry(db_path=db_path)
+    tool = registry.get("job_get_candidate_profile")
+
+    assert tool.read_only is True
+    assert tool.controlled_execution is False
+
+    profile = await registry.execute(
+        "job_get_candidate_profile",
+        {},
+    )
+
+    expected_skills = {
+        "C#",
+        "ASP.NET",
+        "SQL",
+        "Python",
+        "Power BI",
+    }
+    assert expected_skills <= profile["skills"].keys()
+
+    serialized_profile = json.dumps(profile)
+    assert fake_cv_text not in serialized_profile
+    assert "FAKE_CV_RAW_TEXT_DO_NOT_RETURN" not in serialized_profile
+    assert "Private Test Candidate" not in serialized_profile
+    assert "private-candidate@example.test" not in serialized_profile
+    assert not db_path.exists()
+
+
+@pytest.mark.anyio
+async def test_job_get_candidate_profile_discovers_skills_from_norwegian_sections(
+    tmp_path,
+    monkeypatch,
+):
+    import json
+    import zipfile
+
+    from src.tools import create_job_agent_tool_registry
+
+    fake_cv_path = tmp_path / "synthetic-candidate.docx"
+    fake_cv_text = (
+        "Name: Synthetic Test Candidate\n"
+        "Email: synthetic-candidate@example.test\n"
+        "KJERNEKOMPETANSE\n"
+        "React og TypeScript og Python\n"
+        "UTVALGTE PROSJEKTER\n"
+        "Prosjekt: Django og SQL\n"
+        "TEKNISK OVERSIKT\n"
+        "React, TypeScript, Python, SQL og Django\n"
+        "Private marker: SYNTHETIC_CV_ONLY\n"
+    )
+    document_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <w:document
+        xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+            <w:p><w:r><w:t>Name: Synthetic Test Candidate</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Email: synthetic-candidate@example.test</w:t></w:r></w:p>
+            <w:p><w:r><w:t>KJERNEKOMPETANSE</w:t></w:r></w:p>
+            <w:p><w:r><w:t>React og TypeScript og Python</w:t></w:r></w:p>
+            <w:p><w:r><w:t>UTVALGTE PROSJEKTER</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Prosjekt: Django og SQL</w:t></w:r></w:p>
+            <w:p><w:r><w:t>TEKNISK OVERSIKT</w:t></w:r></w:p>
+            <w:p><w:r><w:t>React, TypeScript, Python, SQL og Django</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Private marker: SYNTHETIC_CV_ONLY</w:t></w:r></w:p>
+        </w:body>
+    </w:document>
+    """
+    with zipfile.ZipFile(fake_cv_path, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            document_xml,
+        )
+
+    monkeypatch.setenv(
+        "JOB_AGENT_CV_PATH",
+        str(fake_cv_path),
+    )
+    db_path = tmp_path / "synthetic-jobs.db"
+    registry = create_job_agent_tool_registry(db_path=db_path)
+
+    profile = await registry.execute(
+        "job_get_candidate_profile",
+        {},
+    )
+
+    returned_skills = set(profile["skills"])
+    expected_skills = {
+        "React",
+        "TypeScript",
+        "Python",
+        "SQL",
+        "Django",
+    }
+    assert expected_skills <= returned_skills, (
+        f"Actual returned skill names: {sorted(returned_skills)}"
+    )
+    assert "Ruby" not in returned_skills
+
+    serialized_profile = json.dumps(profile)
+    assert fake_cv_text not in serialized_profile
+    assert "Synthetic Test Candidate" not in serialized_profile
+    assert "synthetic-candidate@example.test" not in serialized_profile
+    assert "SYNTHETIC_CV_ONLY" not in serialized_profile
+    assert not db_path.exists()
+
+
+@pytest.mark.anyio
+async def test_job_get_candidate_profile_excludes_non_skill_cv_sections(
+    tmp_path,
+    monkeypatch,
+):
+    import json
+    import zipfile
+
+    from src.tools import create_job_agent_tool_registry
+
+    fake_cv_path = tmp_path / "sectioned-candidate.docx"
+    fake_cv_text = (
+        "Name: Synthetic Section Candidate\n"
+        "Email: section-candidate@example.test\n"
+        "KJERNEKOMPETANSE\n"
+        "Python, SQL\n"
+        "UTVALGTE PROSJEKTER\n"
+        "React, TypeScript\n"
+        "ARBEIDSERFARING\n"
+        "Drammen, 2010-d.d.\n"
+        "UTDANNING\n"
+        "Master i informatikk\n"
+        "TEKNISK OVERSIKT\n"
+        "Azure, Power BI\n"
+        "SPRÅK\n"
+        "Norsk, engelsk\n"
+        "REFERANSER\n"
+        "Oppgis på forespørsel.\n"
+    )
+    document_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <w:document
+        xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+            <w:p><w:r><w:t>Name: Synthetic Section Candidate</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Email: section-candidate@example.test</w:t></w:r></w:p>
+            <w:p><w:r><w:t>KJERNEKOMPETANSE</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Python, SQL</w:t></w:r></w:p>
+            <w:p><w:r><w:t>UTVALGTE PROSJEKTER</w:t></w:r></w:p>
+            <w:p><w:r><w:t>React, TypeScript</w:t></w:r></w:p>
+            <w:p><w:r><w:t>ARBEIDSERFARING</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Drammen, 2010-d.d.</w:t></w:r></w:p>
+            <w:p><w:r><w:t>UTDANNING</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Master i informatikk</w:t></w:r></w:p>
+            <w:p><w:r><w:t>TEKNISK OVERSIKT</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Azure, Power BI</w:t></w:r></w:p>
+            <w:p><w:r><w:t>SPRÅK</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Norsk, engelsk</w:t></w:r></w:p>
+            <w:p><w:r><w:t>REFERANSER</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Oppgis på forespørsel.</w:t></w:r></w:p>
+        </w:body>
+    </w:document>
+    """
+    with zipfile.ZipFile(fake_cv_path, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            document_xml,
+        )
+
+    monkeypatch.setenv(
+        "JOB_AGENT_CV_PATH",
+        str(fake_cv_path),
+    )
+    db_path = tmp_path / "sectioned-jobs.db"
+    registry = create_job_agent_tool_registry(db_path=db_path)
+
+    profile = await registry.execute(
+        "job_get_candidate_profile",
+        {},
+    )
+
+    returned_skills = set(profile["skills"])
+    expected_skills = {
+        "Python",
+        "SQL",
+        "React",
+        "TypeScript",
+        "Azure",
+        "Power BI",
+    }
+    assert expected_skills <= returned_skills, (
+        f"Actual returned skills: {sorted(returned_skills)}"
+    )
+
+    excluded_entries = {
+        "Drammen",
+        "2010-d.d",
+        "REFERANSER",
+        "Oppgis på forespørsel",
+    }
+    assert excluded_entries.isdisjoint(returned_skills), (
+        f"Non-skill entries returned: "
+        f"{sorted(excluded_entries & returned_skills)}; "
+        f"actual returned skills: {sorted(returned_skills)}"
+    )
+
+    serialized_profile = json.dumps(profile)
+    assert fake_cv_text not in serialized_profile
+    assert "Synthetic Section Candidate" not in serialized_profile
+    assert "section-candidate@example.test" not in serialized_profile
+    assert not db_path.exists()
+
+
+@pytest.mark.anyio
+async def test_job_get_candidate_profile_excludes_cv_text_from_skill_names(
+    tmp_path,
+    monkeypatch,
+):
+    import json
+    import zipfile
+
+    from src.tools import create_job_agent_tool_registry
+
+    fake_cv_path = tmp_path / "precision-candidate.docx"
+    fake_cv_text = (
+        "KJERNEKOMPETANSE\n"
+        "Python, SQL og React\n"
+        "UTVALGTE PROSJEKTER\n"
+        "Prosjekt: Kundeportal for datadrevet analyse\n"
+        "Beskrivelse: Utviklet kundeportal for analyse og "
+        "automatisert rapportering.\n"
+        "https://github.com/synthetic-candidate/project\n"
+        "TypeScript og ASP.NET\n"
+        "TEKNISK OVERSIKT\n"
+        "Azure, Power BI\n"
+    )
+    document_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <w:document
+        xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+            <w:p><w:r><w:t>KJERNEKOMPETANSE</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Python, SQL og React</w:t></w:r></w:p>
+            <w:p><w:r><w:t>UTVALGTE PROSJEKTER</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Prosjekt: Kundeportal for datadrevet analyse</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Beskrivelse: Utviklet kundeportal for analyse og automatisert rapportering.</w:t></w:r></w:p>
+            <w:p><w:r><w:t>https://github.com/synthetic-candidate/project</w:t></w:r></w:p>
+            <w:p><w:r><w:t>TypeScript og ASP.NET</w:t></w:r></w:p>
+            <w:p><w:r><w:t>TEKNISK OVERSIKT</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Azure, Power BI</w:t></w:r></w:p>
+        </w:body>
+    </w:document>
+    """
+    with zipfile.ZipFile(fake_cv_path, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            document_xml,
+        )
+
+    monkeypatch.setenv(
+        "JOB_AGENT_CV_PATH",
+        str(fake_cv_path),
+    )
+    db_path = tmp_path / "precision-jobs.db"
+    registry = create_job_agent_tool_registry(db_path=db_path)
+
+    profile = await registry.execute(
+        "job_get_candidate_profile",
+        {},
+    )
+
+    returned_skills = set(profile["skills"])
+    expected_skills = {
+        "Python",
+        "SQL",
+        "React",
+        "TypeScript",
+        "ASP.NET",
+        "Azure",
+        "Power BI",
+    }
+    assert expected_skills <= returned_skills, (
+        f"Actual returned skills: {sorted(returned_skills)}"
+    )
+
+    excluded_fragments = {
+        "Kundeportal for datadrevet analyse",
+        "Utviklet kundeportal for analyse",
+        "automatisert rapportering",
+    }
+    assert excluded_fragments.isdisjoint(returned_skills), (
+        f"CV text returned as skills: "
+        f"{sorted(excluded_fragments & returned_skills)}; "
+        f"actual returned skills: {sorted(returned_skills)}"
+    )
+    assert all(
+        "github.com" not in skill.casefold()
+        and "http" not in skill.casefold()
+        for skill in returned_skills
+    ), f"URL fragments returned as skills: {sorted(returned_skills)}"
+    assert "Kubernetes" not in returned_skills
+    assert fake_cv_text not in json.dumps(profile)
+    assert not db_path.exists()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "cv_content",
+    [
+        None,
+        b"not a DOCX file",
+    ],
+    ids=[
+        "missing",
+        "unreadable",
+    ],
+)
+async def test_job_get_candidate_profile_tool_handles_unavailable_cv_safely(
+    cv_content,
+    tmp_path,
+    monkeypatch,
+):
+    from src.tools import create_job_agent_tool_registry
+
+    cv_path = tmp_path / "candidate.docx"
+    if cv_content is not None:
+        cv_path.write_bytes(cv_content)
+
+    monkeypatch.setenv(
+        "JOB_AGENT_CV_PATH",
+        str(cv_path),
+    )
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="Candidate CV is unavailable or unreadable",
+    ) as exc_info:
+        await registry.execute(
+            "job_get_candidate_profile",
+            {"skills": ["Python"]},
+        )
+
+    assert str(cv_path) not in str(exc_info.value)
+
+
 def test_job_agent_registry_exposes_find_existing_job_tool(
     tmp_path,
 ):

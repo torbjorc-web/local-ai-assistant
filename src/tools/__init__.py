@@ -5,6 +5,7 @@ from src.tools.job_agent_tool import (
     JOB_EVALUATE_TOOL_NAME,
     JOB_FIND_ADVERTISEMENT_TOOL_NAME,
     JOB_FIND_EXISTING_TOOL_NAME,
+    JOB_GET_CANDIDATE_PROFILE_TOOL_NAME,
     JOB_GET_ACTION_QUEUE_TOOL_NAME,
     JOB_MARK_AS_APPLIED_TOOL_NAME,
     JOB_VERIFY_ADVERTISEMENT_TOOL_NAME,
@@ -12,6 +13,7 @@ from src.tools.job_agent_tool import (
     create_job_evaluate_tool,
     create_job_find_advertisement_tool,
     create_job_find_existing_tool,
+    create_job_get_candidate_profile_tool,
     create_job_get_action_queue_tool,
     create_job_mark_as_applied_tool,
     create_job_verify_advertisement_tool,
@@ -132,6 +134,10 @@ def create_job_agent_tool_registry(
     )
 
     registry.register(
+        create_job_get_candidate_profile_tool()
+    )
+
+    registry.register(
         create_job_find_advertisement_tool(
             search_service=search_service,
         )
@@ -158,6 +164,7 @@ __all__ = [
     "JOB_EVALUATE_TOOL_NAME",
     "JOB_FIND_ADVERTISEMENT_TOOL_NAME",
     "JOB_FIND_EXISTING_TOOL_NAME",
+    "JOB_GET_CANDIDATE_PROFILE_TOOL_NAME",
     "JOB_GET_ACTION_QUEUE_TOOL_NAME",
     "JOB_MARK_AS_APPLIED_TOOL_NAME",
     "JOB_VERIFY_ADVERTISEMENT_TOOL_NAME",

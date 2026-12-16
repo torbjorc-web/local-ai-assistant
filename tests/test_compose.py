@@ -29,8 +29,7 @@ def test_sensitive_project_mounts_remain_read_only():
             "/projects/lokal-booking-drammen:ro"
         ),
         (
-            "C:/Users/torbj/OneDrive/"
-            "Torbjorn_Carlsen_CV ny.docx:"
+            "./Torbjorn_Carlsen_CV ny.docx:"
             "/job-agent/candidate.docx:ro"
         ),
     ]

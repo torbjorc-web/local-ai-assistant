@@ -1,12 +1,20 @@
 ﻿from pathlib import Path
+import zipfile
+from xml.etree import ElementTree
 
 from src.job_agent import (
     add_job_candidate,
     find_jobs_by_text,
+    get_candidate_cv_path,
     get_job_action_queue,
     mark_job_as_applied,
 )
 from src.services.job_evaluation import evaluate_job_ad
+from src.services.candidate_profile import (
+    build_candidate_profile,
+    discover_candidate_skills,
+    read_cv_text,
+)
 from src.tools.registry import ToolDefinition
 from src.web_search import WebSearchService
 
@@ -18,6 +26,73 @@ JOB_GET_ACTION_QUEUE_TOOL_NAME = "job_get_action_queue"
 JOB_FIND_ADVERTISEMENT_TOOL_NAME = "job_find_advertisement"
 JOB_FIND_EXISTING_TOOL_NAME = "job_find_existing"
 JOB_VERIFY_ADVERTISEMENT_TOOL_NAME = "job_verify_advertisement"
+JOB_GET_CANDIDATE_PROFILE_TOOL_NAME = "job_get_candidate_profile"
+
+
+def create_job_get_candidate_profile_tool() -> ToolDefinition:
+    async def job_get_candidate_profile(
+        skills: list[str] | None = None,
+    ) -> dict:
+        try:
+            cv_text = read_cv_text(
+                get_candidate_cv_path(),
+            )
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            EOFError,
+            zipfile.BadZipFile,
+            ElementTree.ParseError,
+        ):
+            raise ValueError(
+                "Candidate CV is unavailable or unreadable."
+            ) from None
+
+        if skills is not None:
+            return build_candidate_profile(
+                cv_text,
+                skills,
+            )
+
+        candidate_profile = build_candidate_profile(
+            cv_text,
+            discover_candidate_skills(cv_text),
+        )
+        return {
+            "skills": {
+                skill: {
+                    "status": evidence["status"],
+                }
+                for skill, evidence in candidate_profile["skills"].items()
+                if evidence["status"] == "documented"
+            },
+        }
+
+    return ToolDefinition(
+        name=JOB_GET_CANDIDATE_PROFILE_TOOL_NAME,
+        description=(
+            "Build a structured profile for the requested skills "
+            "from the configured candidate CV. Returns only relevant "
+            "skill status and evidence; this tool is read-only."
+        ),
+        parameters={
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "skills": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                    },
+                    "minItems": 1,
+                },
+            },
+        },
+        handler=job_get_candidate_profile,
+        read_only=True,
+        controlled_execution=False,
+    )
 
 
 def create_job_verify_advertisement_tool(

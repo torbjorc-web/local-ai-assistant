@@ -132,6 +132,14 @@ PROJECT_AGENT_INSTRUCTIONS = {
     ),
     "job-agent": (
         "Du er JobAgent. "
+        "For an explicit open-ended request to find new jobs based on the "
+        "user's CV, first call job_get_candidate_profile without arguments. "
+        "Use only documented skills from the returned profile to formulate "
+        "a web_search query; do not invent or infer skills. Use web_search "
+        "for open-ended discovery, and use job_find_advertisement only when "
+        "both a specific position and employer are known. If profile "
+        "retrieval fails, tell the user that the CV profile could not be "
+        "retrieved and that no CV-based search was performed. "
         "When the user asks you to find a job advertisement or its URL, "
         "use web_search first if the specific advertisement URL is not known. "
         "Use ego_read_page to verify a candidate advertisement URL found by "
@@ -900,6 +908,24 @@ class Chatbot:
         else:
             agent_loop = self.agent_loop
 
+            normalized_input = user_input.casefold()
+            is_cv_based_open_search = (
+                agent_id == "job-agent"
+                and "cv" in normalized_input
+                and any(
+                    phrase in normalized_input
+                    for phrase in (
+                        "nye stillinger",
+                        "ny stilling",
+                        "nye jobber",
+                        "ny jobb",
+                        "new positions",
+                        "new jobs",
+                        "find jobs",
+                    )
+                )
+            )
+
             if agent_id == "job-agent":
                 job_agent_loop = getattr(
                     self,
@@ -922,7 +948,12 @@ class Chatbot:
 
             allowed_tools = None
 
-            if (
+            if is_cv_based_open_search:
+                allowed_tools = [
+                    "job_get_candidate_profile",
+                    "web_search",
+                ]
+            elif (
                 agent_id == "job-agent"
                 and "konkrete stillingsannonsen" in user_input.lower()
             ):
@@ -931,15 +962,32 @@ class Chatbot:
                     "job_verify_advertisement",
                 ]
 
-            if allowed_tools is None:
-                result = await agent_loop.run(
-                    messages_with_context
-                )
-            else:
-                result = await agent_loop.run(
-                    messages_with_context,
-                    allowed_tools=allowed_tools,
-                )
+            try:
+                if allowed_tools is None:
+                    result = await agent_loop.run(
+                        messages_with_context
+                    )
+                else:
+                    result = await agent_loop.run(
+                        messages_with_context,
+                        allowed_tools=allowed_tools,
+                    )
+            except AgentToolError as exc:
+                if (
+                    is_cv_based_open_search
+                    and "job_get_candidate_profile" in str(exc)
+                ):
+                    result = AgentLoopResult(
+                        content=(
+                            "Jeg kunne ikke hente kandidatprofilen fra CV-en. "
+                            "Jeg har derfor ikke utført et CV-basert jobbsøk."
+                        ),
+                        messages=messages_with_context,
+                        tool_executions=[],
+                        rounds=1,
+                    )
+                else:
+                    raise
 
         if agent_id == "job-agent":
             normalized_input = user_input.casefold()

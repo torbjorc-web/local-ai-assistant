@@ -1854,6 +1854,568 @@ async def test_job_agent_receives_personal_job_database_instruction():
 
 
 @pytest.mark.anyio
+async def test_job_agent_chat_uses_candidate_profile_for_cv_job_search(
+    monkeypatch,
+    tmp_path,
+):
+    import json
+
+    import src.tools.job_agent_tool as job_tool_module
+    from src.agent_loop import AgentLoop
+    from src.tools import create_job_agent_tool_registry
+
+    user_request = "Kan du finne nye stillinger for meg basert på CV?"
+    fake_cv_text = "Fake CV text mentioning Python and SQL."
+    fake_profile = {
+        "skills": {
+            "Python": {
+                "status": "documented",
+                "evidence": ["Fake CV evidence for Python."],
+            },
+        },
+    }
+    configured_cv_path = tmp_path / "fake-candidate.docx"
+    cv_reads = []
+    profile_inputs = []
+
+    def fake_read_cv_text(cv_path):
+        cv_reads.append(cv_path)
+        return fake_cv_text
+
+    def fake_build_candidate_profile(cv_text, skills):
+        profile_inputs.append(
+            {
+                "cv_text": cv_text,
+                "skills": skills,
+            }
+        )
+        return fake_profile
+
+    monkeypatch.setenv(
+        "JOB_AGENT_CV_PATH",
+        str(configured_cv_path),
+    )
+    monkeypatch.setattr(
+        job_tool_module,
+        "read_cv_text",
+        fake_read_cv_text,
+    )
+    monkeypatch.setattr(
+        job_tool_module,
+        "build_candidate_profile",
+        fake_build_candidate_profile,
+    )
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "fake-jobs.db",
+        search_service=object(),
+    )
+
+    class FakeModel:
+        def __init__(self):
+            self.offered_tools = []
+            self.messages_after_profile = None
+            self.calls = 0
+
+        def chat(self, *, model, messages, tools):
+            self.calls += 1
+            self.offered_tools.append(
+                [
+                    tool["function"]["name"]
+                    for tool in tools
+                ]
+            )
+
+            if self.calls == 1:
+                return {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "function": {
+                                    "name": "job_get_candidate_profile",
+                                    "arguments": {
+                                        "skills": [
+                                            "Python",
+                                            "SQL",
+                                        ],
+                                    },
+                                },
+                            },
+                        ],
+                    },
+                }
+
+            self.messages_after_profile = [
+                dict(message)
+                for message in messages
+            ]
+            return {
+                "message": {
+                    "role": "assistant",
+                    "content": "Jeg bruker CV-profilen til å finne relevante stillinger.",
+                },
+            }
+
+    model = FakeModel()
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+    )
+    chatbot = object.__new__(Chatbot)
+    chatbot.agent_loop = loop
+    chatbot.job_agent_loop = loop
+    chatbot.project_agent_loops = {}
+    chatbot._begin_chat_turn = (
+        lambda user_input, *, agent_id=None: [
+            {
+                "role": "user",
+                "content": user_input,
+            },
+        ]
+    )
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat(
+        user_request,
+        agent_id="job-agent",
+    )
+
+    assert "job_get_candidate_profile" in model.offered_tools[0]
+    assert [
+        execution.name
+        for execution in result.tool_executions
+    ] == ["job_get_candidate_profile"]
+    assert cv_reads == [configured_cv_path]
+    assert profile_inputs == [
+        {
+            "cv_text": fake_cv_text,
+            "skills": [
+                "Python",
+                "SQL",
+            ],
+        },
+    ]
+    assert any(
+        message["role"] == "tool"
+        and message["tool_name"] == "job_get_candidate_profile"
+        and json.loads(message["content"]) == fake_profile
+        for message in model.messages_after_profile
+    )
+
+
+@pytest.mark.anyio
+async def test_job_agent_uses_candidate_profile_to_formulate_job_search(
+    monkeypatch,
+    tmp_path,
+):
+    import json
+
+    import src.tools.job_agent_tool as job_tool_module
+    from src.agent_loop import AgentLoop
+    from src.tools import create_job_agent_tool_registry
+    from src.web_search import WebSearchResult
+
+    fake_profile = {
+        "skills": {
+            "C#": {
+                "status": "documented",
+            },
+            "ASP.NET": {
+                "status": "documented",
+            },
+            "SQL": {
+                "status": "documented",
+            },
+        },
+    }
+
+    monkeypatch.setenv(
+        "JOB_AGENT_CV_PATH",
+        str(tmp_path / "fake-candidate.docx"),
+    )
+    monkeypatch.setattr(
+        job_tool_module,
+        "read_cv_text",
+        lambda cv_path: "Fake CV text.",
+    )
+    monkeypatch.setattr(
+        job_tool_module,
+        "build_candidate_profile",
+        lambda cv_text, skills: fake_profile,
+    )
+
+    class FakeSearchService:
+        def __init__(self):
+            self.queries = []
+
+        def search(self, query, time_range=None):
+            self.queries.append(query)
+            return [
+                WebSearchResult(
+                    title="C# developer - arbeidsplassen.no",
+                    url=(
+                        "https://arbeidsplassen.nav.no/stillinger/"
+                        "stilling/42beab7f-afb3-49f9-9b9d-e02cac2bb232"
+                    ),
+                    content="Fake job result.",
+                ),
+            ]
+
+    search_service = FakeSearchService()
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "fake-jobs.db",
+        search_service=search_service,
+    )
+
+    class FakeModel:
+        def __init__(self):
+            self.calls = 0
+            self.profile_before_job_search = None
+            self.search_arguments = None
+
+        def chat(self, *, model, messages, tools):
+            self.calls += 1
+
+            if self.calls == 1:
+                return {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "function": {
+                                    "name": "job_get_candidate_profile",
+                                    "arguments": {},
+                                },
+                            },
+                        ],
+                    },
+                }
+
+            if self.calls == 2:
+                profile_message = next(
+                    message
+                    for message in messages
+                    if (
+                        message["role"] == "tool"
+                        and message["tool_name"]
+                        == "job_get_candidate_profile"
+                    )
+                )
+                self.profile_before_job_search = json.loads(
+                    profile_message["content"]
+                )
+                distinctive_skill = next(
+                    skill
+                    for skill, evidence in (
+                        self.profile_before_job_search["skills"].items()
+                    )
+                    if evidence["status"] == "documented"
+                )
+                self.search_arguments = {
+                    "query": f"{distinctive_skill} stillinger",
+                }
+                return {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "function": {
+                                    "name": "web_search",
+                                    "arguments": self.search_arguments,
+                                },
+                            },
+                        ],
+                    },
+                }
+
+            return {
+                "message": {
+                    "role": "assistant",
+                    "content": "Fant en relevant stilling.",
+                },
+            }
+
+    model = FakeModel()
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+    )
+    chatbot = object.__new__(Chatbot)
+    chatbot.agent_loop = loop
+    chatbot.job_agent_loop = loop
+    chatbot.project_agent_loops = {}
+    chatbot._begin_chat_turn = (
+        lambda user_input, *, agent_id=None: [
+            {
+                "role": "user",
+                "content": user_input,
+            },
+        ]
+    )
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat(
+        "Kan du finne nye stillinger for meg basert på CV?",
+        agent_id="job-agent",
+    )
+
+    assert model.profile_before_job_search == fake_profile
+    assert [
+        execution.name
+        for execution in result.tool_executions
+    ] == [
+        "job_get_candidate_profile",
+        "web_search",
+    ]
+    assert model.search_arguments == {
+        "query": "C# stillinger",
+    }
+    assert search_service.queries == [
+        "C# stillinger",
+    ]
+    assert any(
+        skill in model.search_arguments["query"]
+        for skill, evidence in fake_profile["skills"].items()
+        if evidence["status"] == "documented"
+    )
+    assert all(
+        execution.name != "job_find_advertisement"
+        for execution in result.tool_executions
+    )
+
+
+@pytest.mark.anyio
+async def test_job_agent_uses_profile_before_open_ended_web_search():
+    import json
+
+    from src.agent_loop import AgentLoop
+    from src.tools.registry import ToolDefinition, ToolRegistry
+
+    fake_profile = {
+        "skills": {
+            "C#": {
+                "status": "documented",
+            },
+            "ASP.NET": {
+                "status": "documented",
+            },
+            "SQL": {
+                "status": "documented",
+            },
+        },
+    }
+    tool_calls = []
+
+    def get_candidate_profile():
+        tool_calls.append(("job_get_candidate_profile", {}))
+        return fake_profile
+
+    def web_search(query):
+        tool_calls.append(("web_search", {"query": query}))
+        return {
+            "query": query,
+            "results": [],
+        }
+
+    def find_advertisement(position, company):
+        tool_calls.append(
+            (
+                "job_find_advertisement",
+                {
+                    "position": position,
+                    "company": company,
+                },
+            )
+        )
+        return {}
+
+    registry = ToolRegistry()
+    registry.register(
+        ToolDefinition(
+            name="job_get_candidate_profile",
+            description="Return a fake candidate skill profile.",
+            parameters={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {},
+            },
+            handler=get_candidate_profile,
+            read_only=True,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="web_search",
+            description="Return fake web search results.",
+            parameters={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "query": {
+                        "type": "string",
+                    },
+                },
+                "required": ["query"],
+            },
+            handler=web_search,
+            read_only=True,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="job_find_advertisement",
+            description="Return a fake specific-advertisement result.",
+            parameters={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "position": {
+                        "type": "string",
+                    },
+                    "company": {
+                        "type": "string",
+                    },
+                },
+                "required": ["position", "company"],
+            },
+            handler=find_advertisement,
+            read_only=True,
+        )
+    )
+
+    class FakeModel:
+        def __init__(self):
+            self.calls = 0
+            self.search_arguments = None
+            self.profile_reached_before_search = False
+
+        def chat(self, *, model, messages, tools):
+            self.calls += 1
+            instruction = next(
+                message["content"]
+                for message in messages
+                if message["role"] == "system"
+            )
+
+            if self.calls == 1:
+                if "job_get_candidate_profile" in instruction:
+                    name = "job_get_candidate_profile"
+                    arguments = {}
+                else:
+                    name = "web_search"
+                    arguments = {
+                        "query": "nye stillinger basert på CV-en min",
+                    }
+                return {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "function": {
+                                    "name": name,
+                                    "arguments": arguments,
+                                },
+                            },
+                        ],
+                    },
+                }
+
+            if self.calls == 2 and tool_calls[-1][0] == (
+                "job_get_candidate_profile"
+            ):
+                profile_message = next(
+                    message
+                    for message in messages
+                    if (
+                        message["role"] == "tool"
+                        and message["tool_name"]
+                        == "job_get_candidate_profile"
+                    )
+                )
+                profile = json.loads(profile_message["content"])
+                self.profile_reached_before_search = profile == fake_profile
+                skill = next(iter(profile["skills"]))
+                self.search_arguments = {
+                    "query": f"{skill} stillinger",
+                }
+                return {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "function": {
+                                    "name": "web_search",
+                                    "arguments": self.search_arguments,
+                                },
+                            },
+                        ],
+                    },
+                }
+
+            return {
+                "message": {
+                    "role": "assistant",
+                    "content": "Her er relevante stillinger.",
+                },
+            }
+
+    model = FakeModel()
+    loop = AgentLoop(
+        model="test-model",
+        registry=registry,
+        chat_model=model,
+    )
+    chatbot = object.__new__(Chatbot)
+    chatbot.agent_loop = loop
+    chatbot.job_agent_loop = loop
+    chatbot.project_agent_loops = {}
+    chatbot._begin_chat_turn = (
+        lambda user_input, *, agent_id=None: [
+            {
+                "role": "user",
+                "content": user_input,
+            },
+        ]
+    )
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat(
+        "Finn nye stillinger basert på CV-en min",
+        agent_id="job-agent",
+    )
+
+    actual_tool_sequence = [
+        execution.name
+        for execution in result.tool_executions
+    ]
+    expected_tool_sequence = [
+        "job_get_candidate_profile",
+        "web_search",
+    ]
+    assert actual_tool_sequence == expected_tool_sequence, (
+        f"Expected profile-first search; actual calls were "
+        f"{actual_tool_sequence} with arguments {tool_calls}."
+    )
+    assert model.profile_reached_before_search is True
+    assert any(
+        skill in model.search_arguments["query"]
+        for skill in fake_profile["skills"]
+    )
+    assert "job_find_advertisement" not in actual_tool_sequence
+
+
+@pytest.mark.anyio
 async def test_job_agent_result_content_reflects_verified_discovery():
     preferred_url = (
         "https://arbeidsplassen.nav.no/stillinger/stilling/"
