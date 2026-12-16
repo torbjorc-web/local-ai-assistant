@@ -251,18 +251,6 @@ The Compose file persists Ollama models in a named volume and application data
 under `./data`. The assistant image installs Tesseract with Norwegian and
 English language data.
 
-Oda OAuth tokens and their absolute expiry are stored in
-`data/secrets/oda-oauth.json`. Tokens saved before expiry tracking, or without
-an expiry, are treated as expired after restart and require refresh or a new
-authorization. Until OAuth metadata is discovered, refresh uses Oda's
-published `/o/token/` endpoint.
-
-For Oda requests matching a simple list such as "jeg trenger melk, egg og
-brød", `likely_to_buy` and `similar_and_related_products` are unavailable for
-the entire agent turn. Other phrasings do not activate this limited rule.
-If the agent finishes before searching every item in such a list, the missing
-searches are performed before the model is asked to summarize the results.
-
 Useful commands:
 
 ```powershell
@@ -270,6 +258,56 @@ docker compose logs -f assistant
 docker compose ps
 docker compose down
 ```
+
+## Oda agent
+
+Oda OAuth tokens and their absolute expiry are stored in
+`data/secrets/oda-oauth.json`. Tokens saved before expiry tracking, or without
+an expiry, are treated as expired after restart and require refresh or a new
+authorization. Until OAuth metadata is discovered, refresh uses Oda's
+published `/o/token/` endpoint.
+
+Validated product-search requests use `product_search`. For multiple requested
+items, the agent can perform follow-up searches for groups not yet searched
+and without a matching product with a verified name and price. An exact
+previously searched group is not automatically searched again when no match
+is found; the missing result is reported instead.
+
+### Known limitations and safety
+
+- Network and DNS failures can interrupt Oda MCP connections. Groups containing
+  only connection errors return HTTP 502; mixed groups are not classified as
+  connection errors. This does not fix the underlying DNS problem.
+- Structured interpretation using local Ollama can be unstable for short or
+  ambiguous requests.
+- Product relevance can be affected by missing category or product metadata.
+- Multi-product search has improved, but is not documented as stable for all
+  natural shopping lists. Single-product answers do not receive the same
+  verification as multi-product answers.
+- Cart-writing operations require explicit approval and are not enabled for
+  `AgentLoop`. Autonomous payments are not permitted.
+
+### VPN observation
+
+During live Oda MCP testing, NordVPN was connected to a US server and repeated
+requests failed with `Temporary failure in name resolution`. The failures
+could result in HTTP 500 and JSON parsing errors, even though direct DNS and
+HTTPS tests sometimes succeeded. After NordVPN was disabled, a read-only
+search for pizza succeeded and returned Dr. Oetker Rustica Pizza Double
+Pepperoni, priced at 94.50 kr with product ID `28891`.
+
+The VPN is a possible contributing factor, not a confirmed root cause. The
+product and price are a historical observation, not a guarantee of current
+availability or pricing.
+
+### Troubleshooting
+
+- Check Docker service status with `docker compose ps`.
+- Check DNS resolution and HTTPS connectivity from the `assistant` container.
+- Check the MCP session and authentication state.
+- Inspect backend logs when HTTP 502 occurs.
+- Check the VPN connection if DNS failures recur.
+- Do not log access tokens or other credentials.
 
 ## Web search and API
 
