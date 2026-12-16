@@ -1352,11 +1352,13 @@ async def evaluate_job_candidate(
             "recommendation": None,
         }
 
-    return evaluate_job_ad(
+    result = evaluate_job_ad(
         job_ad,
         db_path=db_path,
         candidate_profile=candidate_profile,
     )
+    result["verified"] = True
+    return result
 
 
 async def evaluate_arbeidsplassen_candidate(
@@ -1366,6 +1368,9 @@ async def evaluate_arbeidsplassen_candidate(
     candidate_profile: dict | None = None,
 ) -> dict:
     from src.services.job_evaluation import evaluate_job_ad
+    from src.services.job_advertisement import (
+        structure_job_advertisement,
+    )
 
     job_ad = arbeidsplassen_provider.fetch_job_ad(
         candidate
@@ -1378,16 +1383,81 @@ async def evaluate_arbeidsplassen_candidate(
             "recommendation": None,
         }
 
+    job_ad = dict(job_ad)
+    description = job_ad.get("description")
+    structured_job_ad = {}
+
+    if isinstance(description, str) and description.strip():
+        structured_job_ad = structure_job_advertisement(
+            description,
+        )
+
+        for field in (
+            "position",
+            "company",
+            "location",
+            "deadline",
+        ):
+            if not job_ad.get(field):
+                job_ad[field] = structured_job_ad.get(field)
+
+        for field in (
+            "required",
+            "requirements",
+            "preferred",
+            "communication",
+        ):
+            existing = job_ad.get(field, [])
+            if existing is None:
+                existing = []
+            if not isinstance(existing, list):
+                raise ValueError(
+                    f"Arbeidsplassen job ad {field} must be a list."
+                )
+
+            parsed = structured_job_ad.get(field, [])
+            job_ad[field] = existing + [
+                item
+                for item in parsed
+                if item not in existing
+            ]
+
+    has_ad_content = (
+        isinstance(description, str)
+        and bool(description.strip())
+    ) or any(
+        job_ad.get(field)
+        for field in (
+            "required",
+            "requirements",
+            "preferred",
+            "communication",
+        )
+    )
+
+    if not all(
+        isinstance(job_ad.get(field), str)
+        and job_ad[field].strip()
+        for field in ("position", "company", "url")
+    ) or not has_ad_content:
+        return {
+            "verified": False,
+            "continue_evaluation": False,
+            "recommendation": None,
+        }
+
     job_ad.setdefault(
         "url",
         candidate["url"],
     )
 
-    return evaluate_job_ad(
+    result = evaluate_job_ad(
         job_ad,
         db_path=db_path,
         candidate_profile=candidate_profile,
     )
+    result["verified"] = True
+    return result
 
 
 @dataclass

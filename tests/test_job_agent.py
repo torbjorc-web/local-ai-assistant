@@ -705,6 +705,101 @@ def test_default_job_search_profile_includes_data_engineer():
     ]
 
 
+def test_arbeidsplassen_normalize_feed_rejects_unmatched_developer_title_with_default_profile():
+    from src.arbeidsplassen_feed import ArbeidsplassenJobProvider
+    from src.job_agent import default_job_search_profile
+
+    title = "Software Developer"
+    feed_payload = {
+        "items": [
+            {
+                "_feed_entry": {
+                    "status": "ACTIVE",
+                    "title": title,
+                    "municipal": "Drammen",
+                    "uuid": "unmatched-developer",
+                },
+                "title": title,
+                "url": "https://example.test/jobs/unmatched-developer",
+                "content_text": "Synthetic diagnostic listing",
+            }
+        ]
+    }
+    diagnostics = {}
+
+    candidates = ArbeidsplassenJobProvider().normalize_feed(
+        feed_payload,
+        profile=default_job_search_profile(),
+        diagnostics=diagnostics,
+    )
+
+    assert candidates == []
+    assert diagnostics["role_rejected_titles"] == [title]
+    assert diagnostics["role_rejected"] == 1
+    assert diagnostics["location_rejected"] == 0
+
+
+def test_arbeidsplassen_normalize_feed_accepts_english_role_with_default_profile():
+    from src.arbeidsplassen_feed import ArbeidsplassenJobProvider
+    from src.job_agent import (
+        default_job_search_profile,
+        should_reject_job,
+    )
+
+    title = "Full Stack Developer & Data Analyst (.NET)"
+    feed_payload = {
+        "items": [
+            {
+                "_feed_entry": {
+                    "status": "ACTIVE",
+                    "title": title,
+                    "municipal": "Drammen",
+                    "uuid": "english-role-drammen",
+                },
+                "title": title,
+                "url": "https://example.test/jobs/english-role-drammen",
+                "content_text": "Synthetic diagnostic listing",
+            },
+            {
+                "_feed_entry": {
+                    "status": "ACTIVE",
+                    "title": "Data Engineer",
+                    "municipal": "Bergen",
+                    "uuid": "data-engineer-bergen",
+                },
+                "title": "Data Engineer",
+                "url": "https://example.test/jobs/data-engineer-bergen",
+                "content_text": "Synthetic location-filter listing",
+            },
+        ]
+    }
+    diagnostics = {}
+
+    candidates = ArbeidsplassenJobProvider().normalize_feed(
+        feed_payload,
+        profile=default_job_search_profile(),
+        diagnostics=diagnostics,
+    )
+
+    assert diagnostics["location_rejected"] == 1
+    assert should_reject_job(
+        {
+            "position": "Senior Data Engineer",
+            "location": "Drammen",
+        }
+    ) is True
+    assert candidates == [
+        {
+            "source": "arbeidsplassen",
+            "title": title,
+            "url": "https://example.test/jobs/english-role-drammen",
+            "content": "Synthetic diagnostic listing",
+            "source_id": "english-role-drammen",
+        }
+    ]
+    assert diagnostics["role_rejected_titles"] == []
+
+
 def test_job_agent_rejects_clearly_senior_role():
     from src.job_agent import should_reject_job
 
@@ -2908,6 +3003,56 @@ def test_evaluate_job_ad_does_not_recommend_with_insufficient_known_weight(
     assert result["known_weight"] == 5
     assert result["job_score"] == 0
     assert result["recommendation"] is None
+
+
+def test_evaluate_job_ad_reports_insufficient_known_weight(
+    monkeypatch,
+):
+    from src.services import job_evaluation
+
+    monkeypatch.setattr(
+        job_evaluation,
+        "find_existing_job",
+        lambda *args, **kwargs: None,
+    )
+    job_ad = {
+        "position": "Python Analyst",
+        "company": "Example AS",
+        "url": "https://example.test/jobs/python-analyst",
+        "requirements": [
+            {
+                "skill": "Python",
+                "required": True,
+            }
+        ],
+        "communication": [
+            "Opplæring og veiledning av brukere",
+        ],
+    }
+
+    result = job_evaluation.evaluate_job_ad(
+        job_ad,
+        db_path=None,
+        candidate_profile={
+            "skills": {
+                "Python": {
+                    "status": "documented",
+                    "evidence": ["Technical skills: Python"],
+                }
+            }
+        },
+    )
+
+    assert result["raw_score"] == 50
+    assert result["known_weight"] == 50
+    assert result["job_score"] == 100
+    assert result["recommendation"] is None
+    assert result["recommendation_diagnostic"] == {
+        "status": "withheld",
+        "reason": "insufficient_known_weight",
+        "known_weight": 50,
+        "minimum_known_weight": 60,
+    }
 
 
 def test_evaluate_job_ad_recommends_at_minimum_known_weight(
@@ -7893,6 +8038,191 @@ async def test_evaluate_arbeidsplassen_candidate_uses_structured_job_ad(
 
 
 @pytest.mark.anyio
+async def test_evaluate_arbeidsplassen_candidate_structures_and_scores_description(
+    monkeypatch,
+):
+    from src.arbeidsplassen_feed import ArbeidsplassenJobProvider
+    from src.job_agent import evaluate_arbeidsplassen_candidate
+    from src.services import job_evaluation
+
+    feed_url = (
+        "https://pam-stilling-feed.nav.no/"
+        "api/v1/feedentry/python-example"
+    )
+    feed_ad = {
+        "title": "Python Developer",
+        "employer": {"name": "Example AS"},
+        "workLocations": [{"municipal": "Drammen"}],
+        "sourceurl": (
+            "https://arbeidsplassen.nav.no/"
+            "stillinger/stilling/python-example"
+        ),
+        "description": (
+            "Kvalifikasjoner:\n"
+            "- Erfaring med Python\n"
+            "Arbeidsoppgaver:\n"
+            "- Opplæring og veiledning av brukere"
+        ),
+    }
+    normalizer = ArbeidsplassenJobProvider()
+
+    class FakeArbeidsplassenProvider:
+        def fetch_job_ad(self, candidate):
+            assert candidate["url"] == feed_url
+            return normalizer.normalize_feed_ad(feed_ad)
+
+    monkeypatch.setattr(
+        job_evaluation,
+        "find_existing_job",
+        lambda *args, **kwargs: None,
+    )
+
+    result = await evaluate_arbeidsplassen_candidate(
+        {
+            "source": "arbeidsplassen",
+            "title": "Python Developer",
+            "url": feed_url,
+            "content": "Synthetic feed candidate",
+        },
+        arbeidsplassen_provider=FakeArbeidsplassenProvider(),
+        db_path=None,
+        candidate_profile={
+            "skills": {
+                "Python": {
+                    "status": "documented",
+                    "evidence": ["Technical skills: Python"],
+                }
+            }
+        },
+    )
+
+    actual = {
+        "requirement_matches": result.get("requirement_matches"),
+        "requirements_match": result.get("requirements_match"),
+        "professional_match": result.get("professional_match"),
+        "technology_communication": result.get(
+            "technology_communication"
+        ),
+        "raw_score": result.get("raw_score"),
+        "known_weight": result.get("known_weight"),
+        "job_score": result.get("job_score"),
+        "recommendation": result.get("recommendation"),
+        "verified": result.get("verified", "<missing>"),
+    }
+
+    assert actual == {
+        "requirement_matches": [
+            {
+                "skill": "Python",
+                "status": "matched",
+                "required": True,
+            }
+        ],
+        "requirements_match": 15,
+        "professional_match": 30,
+        "technology_communication": 5,
+        "raw_score": 50,
+        "known_weight": 50,
+        "job_score": 100,
+        "recommendation": None,
+        "verified": True,
+    }, f"Actual evaluation values: {actual!r}"
+
+
+@pytest.mark.anyio
+async def test_arbeidsplassen_candidate_recommends_at_minimum_known_weight(
+    monkeypatch,
+):
+    from src.arbeidsplassen_feed import ArbeidsplassenJobProvider
+    from src.job_agent import evaluate_arbeidsplassen_candidate
+    from src.services import job_evaluation
+
+    feed_url = (
+        "https://pam-stilling-feed.nav.no/"
+        "api/v1/feedentry/python-recommendation"
+    )
+    feed_ad = {
+        "title": "Python Analyst",
+        "employer": {"name": "Example AS"},
+        "workLocations": [{"municipal": "Drammen"}],
+        "sourceurl": (
+            "https://arbeidsplassen.nav.no/"
+            "stillinger/stilling/python-recommendation"
+        ),
+        "description": (
+            "Kvalifikasjoner:\n"
+            "- Erfaring med Python\n"
+            "Arbeidsoppgaver:\n"
+            "- Opplæring og veiledning av brukere"
+        ),
+        "commute_minutes": 45,
+    }
+    normalizer = ArbeidsplassenJobProvider()
+
+    class FakeArbeidsplassenProvider:
+        def __init__(self, ad):
+            self.ad = ad
+
+        def fetch_job_ad(self, candidate):
+            assert candidate["url"] == feed_url
+            job_ad = normalizer.normalize_feed_ad(self.ad)
+            job_ad["commute_minutes"] = self.ad.get(
+                "commute_minutes"
+            )
+            return job_ad
+
+    monkeypatch.setattr(
+        job_evaluation,
+        "find_existing_job",
+        lambda *args, **kwargs: None,
+    )
+    candidate = {
+        "source": "arbeidsplassen",
+        "title": "Python Analyst",
+        "url": feed_url,
+        "content": "Synthetic feed candidate",
+    }
+    candidate_profile = {
+        "skills": {
+            "Python": {
+                "status": "documented",
+                "evidence": ["Technical skills: Python"],
+            }
+        }
+    }
+
+    result = await evaluate_arbeidsplassen_candidate(
+        candidate,
+        arbeidsplassen_provider=FakeArbeidsplassenProvider(
+            feed_ad
+        ),
+        db_path=None,
+        candidate_profile=candidate_profile,
+    )
+    incomplete_result = await evaluate_arbeidsplassen_candidate(
+        candidate,
+        arbeidsplassen_provider=FakeArbeidsplassenProvider(
+            {
+                **feed_ad,
+                "description": "",
+            }
+        ),
+        db_path=None,
+        candidate_profile=candidate_profile,
+    )
+
+    assert result["requirements_match"] == 15
+    assert result["professional_match"] == 30
+    assert result["technology_communication"] == 5
+    assert result["commute"] == 10
+    assert result["known_weight"] == 60
+    assert result["job_score"] == 100
+    assert result["recommendation"] in ("SØK", "VURDER")
+    assert result["verified"] is True
+    assert incomplete_result["verified"] is False
+
+
+@pytest.mark.anyio
 async def test_evaluate_job_candidate_rejects_unverified_ad(
     tmp_path,
 ):
@@ -10935,6 +11265,238 @@ async def test_daily_job_workflow_expands_finn_result_page_requests(
         eika_url,
         standard_url,
     ]
+
+
+@pytest.mark.anyio
+async def test_finn_result_page_candidate_loads_and_evaluates_ad(
+    monkeypatch,
+):
+    from datetime import date
+
+    import src.job_agent as job_agent
+    from src.services import job_evaluation
+    from src.services.ego_browser import EgoBrowserReadResult
+    from src.web_search import WebSearchResult
+
+    result_page_url = (
+        "https://www.finn.no/job/search?q=python"
+    )
+    advertisement_url = (
+        "https://www.finn.no/job/ad/123456789"
+    )
+
+    class FakeSearchService:
+        def search(self, query, time_range=None):
+            if "site:finn.no/job" in query:
+                return [
+                    WebSearchResult(
+                        title="Python Developer stillinger",
+                        url=result_page_url,
+                        content="FINN Jobb",
+                    )
+                ]
+            return []
+
+    class FakePageReader:
+        def __init__(self):
+            self.urls = []
+
+        async def read_page(self, url, **kwargs):
+            self.urls.append(url)
+
+            if url == result_page_url:
+                return EgoBrowserReadResult(
+                    task_space_id=1,
+                    page="finn-search",
+                    title="Python Developer | FINN Jobb",
+                    url=result_page_url,
+                    snapshot=(
+                        '<a href="/job/ad/123456789">'
+                        "Python Developer"
+                        "</a>"
+                    ),
+                )
+
+            if url == advertisement_url:
+                return EgoBrowserReadResult(
+                    task_space_id=1,
+                    page="finn-ad",
+                    title="Python Developer",
+                    url=advertisement_url,
+                    snapshot=(
+                        "Stilling: Python Developer\n"
+                        "Arbeidsgiver: Example AS\n"
+                        "Sted: Drammen\n"
+                        "Kvalifikasjoner:\n"
+                        "- Erfaring med Python\n"
+                        "Arbeidsoppgaver:\n"
+                        "- Opplæring og veiledning av brukere"
+                    ),
+                )
+
+            raise AssertionError(f"Unexpected page URL: {url}")
+
+    profile = {
+        "preferred_roles": ["python"],
+        "preferred_locations": ["Drammen"],
+        "verified_discovery_domains": [],
+    }
+    candidate_profile = {
+        "skills": {
+            "Python": {
+                "status": "documented",
+                "evidence": ["Technical skills: Python"],
+            }
+        }
+    }
+    page_reader = FakePageReader()
+
+    monkeypatch.setattr(
+        job_agent,
+        "default_job_search_profile",
+        lambda: profile,
+    )
+    monkeypatch.setattr(
+        job_agent,
+        "get_job_action_queue",
+        lambda **kwargs: [],
+    )
+    monkeypatch.setattr(
+        job_evaluation,
+        "find_existing_job",
+        lambda *args, **kwargs: None,
+    )
+
+    result = await job_agent.run_daily_job_workflow(
+        today=date(2026, 12, 16),
+        db_path=None,
+        search_service=FakeSearchService(),
+        page_reader=page_reader,
+        candidate_profile=candidate_profile,
+        persist_candidate_func=None,
+        load_previous_jobs_func=lambda db_path: [],
+    )
+
+    assert page_reader.urls == [
+        result_page_url,
+        advertisement_url,
+    ]
+    assert len(result["evaluated_candidates"]) == 1
+
+    evaluated = result["evaluated_candidates"][0]
+    assert evaluated["candidate"] == {
+        "source": "finn_result_page",
+        "query": "python Drammen",
+        "url": advertisement_url,
+    }
+    assert evaluated["evaluation"]["requirement_matches"] == [
+        {
+            "skill": "Python",
+            "status": "matched",
+            "required": True,
+        }
+    ]
+    assert evaluated["evaluation"]["requirements_match"] == 15
+    assert evaluated["evaluation"]["professional_match"] == 30
+    assert evaluated["evaluation"]["technology_communication"] == 5
+    assert evaluated["evaluation"]["known_weight"] == 50
+    assert evaluated["evaluation"]["job_score"] == 100
+    assert evaluated["evaluation"].get("verified") is True, (
+        "Successful page validation should be reflected in the "
+        f"evaluation: {evaluated['evaluation']!r}"
+    )
+
+
+@pytest.mark.anyio
+async def test_workflow_only_persists_candidates_at_known_weight_threshold(
+    monkeypatch,
+):
+    from datetime import date
+
+    import src.job_agent as job_agent
+    from src.services import job_evaluation
+
+    job_url = "https://example.test/jobs/python-analyst"
+    candidate = {
+        "title": "Python Analyst",
+        "url": job_url,
+    }
+    candidate_profile = {
+        "skills": {
+            "Python": {
+                "status": "documented",
+                "evidence": ["Technical skills: Python"],
+            }
+        }
+    }
+    persisted = []
+
+    monkeypatch.setattr(
+        job_evaluation,
+        "find_existing_job",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        job_agent,
+        "get_job_action_queue",
+        lambda **kwargs: [],
+    )
+
+    async def run_with_commute_information(commute_minutes):
+        job_ad = {
+            "position": "Python Analyst",
+            "company": "Example AS",
+            "location": "Drammen",
+            "url": job_url,
+            "requirements": [
+                {
+                    "skill": "Python",
+                    "required": True,
+                }
+            ],
+            "communication": [
+                "Opplæring og veiledning av brukere",
+            ],
+        }
+        if commute_minutes is not None:
+            job_ad["commute_minutes"] = commute_minutes
+
+        async def evaluate_candidate(candidate, **kwargs):
+            evaluation = job_evaluation.evaluate_job_ad(
+                job_ad,
+                db_path=None,
+                candidate_profile=candidate_profile,
+            )
+            evaluation["verified"] = True
+            evaluation["job_ad"] = job_ad
+            return evaluation
+
+        workflow_result = await job_agent.run_daily_job_workflow(
+            today=date(2026, 12, 16),
+            db_path=None,
+            search_service=object(),
+            page_reader=object(),
+            candidate_profile=candidate_profile,
+            discover_candidates_func=(
+                lambda profile, **kwargs: [candidate]
+            ),
+            evaluate_candidate_func=evaluate_candidate,
+            persist_candidate_func=lambda **job: persisted.append(job),
+            load_previous_jobs_func=lambda db_path: [],
+        )
+        return workflow_result["evaluated_candidates"][0]["evaluation"]
+
+    insufficient = await run_with_commute_information(None)
+    assert insufficient["known_weight"] == 50
+    assert insufficient["job_score"] == 100
+    assert insufficient["recommendation"] is None
+    assert persisted == []
+
+    sufficient = await run_with_commute_information(45)
+    assert sufficient["known_weight"] == 60
+    assert sufficient["job_score"] == 100
+    assert sufficient["recommendation"] == "SØK"
+    assert [job["job_url"] for job in persisted] == [job_url]
 
 
 @pytest.mark.anyio

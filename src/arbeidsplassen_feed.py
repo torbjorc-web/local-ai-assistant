@@ -5,6 +5,12 @@ from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 
 
+ENGLISH_ROLE_TERMS = (
+    "full stack developer",
+    "data analyst",
+)
+
+
 class ArbeidsplassenJobProvider:
     def __init__(
         self,
@@ -282,7 +288,10 @@ class ArbeidsplassenJobProvider:
 
                 role_matches = any(
                     role in title
-                    for role in preferred_roles
+                    for role in (
+                        *preferred_roles,
+                        *ENGLISH_ROLE_TERMS,
+                    )
                 )
                 location_matches = any(
                     preferred in location
