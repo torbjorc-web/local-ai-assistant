@@ -1,4 +1,6 @@
 import json
+import os
+import secrets
 from pathlib import Path
 from typing import Annotated
 
@@ -6,6 +8,7 @@ from fastapi import (
     Depends,
     FastAPI,
     File,
+    Header,
     HTTPException,
     Query,
     UploadFile,
@@ -119,6 +122,38 @@ async def job_agent_readiness(
         )
 
     return await chatbot.job_agent_runtime.readiness()
+
+
+@app.post(
+    "/job-approvals/{proposal_id}/approve",
+    tags=["JobAgent"],
+)
+async def approve_job_proposal(
+    proposal_id: str,
+    x_job_approval_key: str | None = Header(
+        default=None,
+        alias="X-Job-Approval-Key",
+    ),
+):
+    expected_key = os.getenv("JOB_APPROVAL_API_KEY")
+
+    if (
+        not expected_key
+        or not x_job_approval_key
+        or not secrets.compare_digest(
+            x_job_approval_key.encode("utf-8"),
+            expected_key.encode("utf-8"),
+        )
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required.",
+        )
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Explicit approval required.",
+    )
 
 
 @app.get(
