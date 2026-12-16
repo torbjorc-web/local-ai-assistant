@@ -1894,10 +1894,27 @@ def oda_tool_definitions():
     return definitions
 
 
+@pytest.fixture
+def oda_request_interpreter():
+    class FakeInterpreter:
+        async def interpret(self, original_text):
+            return {
+                "original_text": original_text,
+                "intent": "product_search",
+                "items": [
+                    {"text": item, "constraints": []}
+                    for item in ("melk", "egg", "brød")
+                ],
+            }
+
+    return FakeInterpreter()
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("anyio_backend", ["asyncio"])
 async def test_oda_agent_searches_each_explicit_product_before_related_tools(
     oda_tool_definitions,
+    oda_request_interpreter,
     anyio_backend,
 ):
     import json
@@ -1981,6 +1998,7 @@ async def test_oda_agent_searches_each_explicit_product_before_related_tools(
             }
 
     chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = oda_request_interpreter
     chatbot.oda_runtime_factory = FakeOdaRuntime
     chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
         model="test-model",
@@ -2014,6 +2032,7 @@ async def test_oda_agent_searches_each_explicit_product_before_related_tools(
 @pytest.mark.parametrize("anyio_backend", ["asyncio"])
 async def test_oda_explicit_list_does_not_finish_with_unsearched_products(
     oda_tool_definitions,
+    oda_request_interpreter,
     anyio_backend,
 ):
     import json
@@ -2092,6 +2111,7 @@ async def test_oda_explicit_list_does_not_finish_with_unsearched_products(
             }
 
     chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = oda_request_interpreter
     chatbot.oda_runtime_factory = FakeOdaRuntime
     chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
         model="test-model",

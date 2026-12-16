@@ -16,6 +16,18 @@ def anyio_backend():
     return "asyncio"
 
 
+def _fake_oda_interpreter(*items, intent="product_search"):
+    class FakeInterpreter:
+        async def interpret(self, original_text):
+            return {
+                "original_text": original_text,
+                "intent": intent,
+                "items": [{"text": item, "constraints": []} for item in items],
+            }
+
+    return FakeInterpreter()
+
+
 def test_chatbot_preserves_injected_job_agent_runtime(
     monkeypatch,
     tmp_path,
@@ -1002,13 +1014,20 @@ async def test_agent_chat_routes_oda_inside_runtime_lifecycle():
             self.registry = None
 
     class FakeOdaLoop:
-        async def run(self, messages):
+        async def run(self, messages, *, allowed_tools=None):
             events.append("oda.run")
             observed["messages"] = messages
             return AgentLoopResult(
-                content="Oda response",
+                content="melk: Test Lettmelk — 20.00",
                 messages=messages,
-                tool_executions=[],
+                tool_executions=[AgentToolExecution(
+                    name="product_search",
+                    arguments={"queries": ["melk"]},
+                    result={"result": [{
+                        "query": "melk",
+                        "products": [{"name": "Test Lettmelk", "price": "20.00"}],
+                    }]},
+                )],
                 rounds=1,
             )
 
@@ -1018,6 +1037,7 @@ async def test_agent_chat_routes_oda_inside_runtime_lifecycle():
 
     runtime = FakeOdaRuntime()
     chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = _fake_oda_interpreter("melk")
     chatbot.agent_loop = ForbiddenLoop()
     chatbot.job_agent_loop = ForbiddenLoop()
     chatbot.project_agent_loops = {
@@ -1039,7 +1059,7 @@ async def test_agent_chat_routes_oda_inside_runtime_lifecycle():
 
     result = await chatbot.agent_chat("Finn melk hos Oda", agent_id="oda")
 
-    assert result.content == "Oda response"
+    assert result.content == "melk: Test Lettmelk — 20.00"
     assert events == ["runtime.enter", "oda.run", "runtime.exit"]
     assert observed["messages"][1] == {
         "role": "system",
@@ -1092,6 +1112,7 @@ async def test_oda_agent_blocks_write_and_closes_runtime():
             }
 
     chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = _fake_oda_interpreter(intent="other")
     chatbot.oda_runtime_factory = FakeRuntime
     chatbot.oda_loop_factory = lambda registry: AgentLoop(
         model="test-model",
@@ -1126,7 +1147,9 @@ async def test_oda_agent_can_use_read_only_product_search():
         async def call_tool(self, name, arguments):
             events.append("client.call_tool")
             client_calls.append((name, arguments))
-            return {"products": [{"name": "Test milk"}]}
+            return {"products": [{
+                "name": "Test milk", "category": "Melk", "price": "20.00",
+            }]}
 
     tool_definitions = []
     for tool_name in sorted(ODA_READ_ONLY_TOOLS | ODA_WRITE_TOOLS):
@@ -1179,9 +1202,12 @@ async def test_oda_agent_can_use_read_only_product_search():
                         }],
                     },
                 }
-            return {"message": {"role": "assistant", "content": "I found Test milk."}}
+            return {"message": {
+                "role": "assistant", "content": "melk: Test milk — 20.00",
+            }}
 
     chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = _fake_oda_interpreter("melk")
     chatbot.oda_runtime_factory = FakeOdaRuntime
     chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
         model="test-model",
@@ -1196,12 +1222,14 @@ async def test_oda_agent_can_use_read_only_product_search():
 
     result = await chatbot.agent_chat("Finn melk hos Oda", agent_id="oda")
 
-    assert result.content == "I found Test milk."
+    assert result.content == "melk: Test milk — 20.00"
     assert client_calls == [("product_search", {"query": "milk"})]
     tool_message = model_messages[1][-1]
     assert tool_message["role"] == "tool"
     assert tool_message["tool_name"] == "product_search"
-    assert json.loads(tool_message["content"]) == {"products": [{"name": "Test milk"}]}
+    assert json.loads(tool_message["content"]) == {"products": [{
+        "name": "Test milk", "category": "Melk", "price": "20.00",
+    }]}
     assert events == [
         "runtime.enter",
         "model.chat",
@@ -1211,7 +1239,9 @@ async def test_oda_agent_can_use_read_only_product_search():
     ]
 
 
-async def _run_oda_product_search(model_queries, user_message="Finn melk hos Oda"):
+async def _run_oda_product_search(
+    model_queries, user_message="Finn melk hos Oda", *, first_result=None,
+):
     from src.agent_loop import AgentLoop
     from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
     from src.oda_tools import create_oda_tool_registry
@@ -1221,6 +1251,8 @@ async def _run_oda_product_search(model_queries, user_message="Finn melk hos Oda
     class FakeOdaClient:
         async def call_tool(self, name, arguments):
             calls.append((name, arguments))
+            if len(calls) == 1 and first_result is not None:
+                return first_result
             return {"items": []}
 
     definitions = []
@@ -1280,6 +1312,13 @@ async def _run_oda_product_search(model_queries, user_message="Finn melk hos Oda
             return {"message": {"role": "assistant", "content": "Fant melk hos Oda."}}
 
     chatbot = object.__new__(Chatbot)
+    if " og " in user_message:
+        items = ("melk", "egg")
+    elif "havremelk" in user_message:
+        items = ("havremelk",)
+    else:
+        items = ("melk",)
+    chatbot.oda_request_interpreter = _fake_oda_interpreter(*items)
     chatbot.oda_runtime_factory = FakeOdaRuntime
     chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
         model="test-model",
@@ -1321,12 +1360,1028 @@ async def test_oda_product_search_preserves_other_single_product_names():
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("retry", [False, True], ids=["first", "retry"])
+@pytest.mark.parametrize(
+    ("text", "item_text", "constraints", "query", "product"),
+    [
+        (
+            "Finn pizza hos Oda. Ikke legg noe i handlekurven.",
+            "pizza",
+            ["Ikke legg noe i handlekurven"],
+            "pizza",
+            "Test Pizza",
+        ),
+        (
+            "Finn pizza hos Oda. Ikke legg noe i handlekurven.",
+            "pizza",
+            ["Ikke legg noe i handlekurven."],
+            "pizza",
+            "Test Pizza",
+        ),
+        (
+            "Finn pizza. Ikke legg noe i handlekurven.",
+            "pizza. Ikke legg noe i handlekurven",
+            [],
+            "pizza",
+            "Test Pizza",
+        ),
+        (
+            "Finn yoghurt uten tilsatt sukker.",
+            "yoghurt",
+            ["uten tilsatt sukker"],
+            "yoghurt uten tilsatt sukker",
+            "Test Yoghurt uten tilsatt sukker",
+        ),
+        (
+            "Finn yoghurt uten tilsatt sukker. Ikke legg noe i handlekurven.",
+            "yoghurt",
+            ["uten tilsatt sukker", "Ikke legg noe i handlekurven"],
+            "yoghurt uten tilsatt sukker",
+            "Test Yoghurt uten tilsatt sukker",
+        ),
+        (
+            "Finn pizza. Legg den i handlekurven.",
+            "pizza",
+            ["Legg den i handlekurven"],
+            None,
+            None,
+        ),
+        (
+            "Finn pizza. Ikke legg noe i handlekurven, men bestill den.",
+            "pizza",
+            ["Ikke legg noe i handlekurven, men bestill den"],
+            None,
+            None,
+        ),
+        (
+            "Finn yoghurt uten tilsatt sukker og ikke legg noe i handlekurven.",
+            "yoghurt",
+            ["uten tilsatt sukker og ikke legg noe i handlekurven"],
+            None,
+            None,
+        ),
+        (
+            "Finn pizza. Ikke gjør endringer.",
+            "pizza",
+            ["Ikke gjør endringer"],
+            None,
+            None,
+        ),
+        (
+            "Finn pizza. Vis faktiske produkter med navn og pris.",
+            "pizza. Vis faktiske produkter med navn og pris",
+            [],
+            None,
+            None,
+        ),
+        (
+            "Legg den i handlekurven.",
+            "Legg den i handlekurven",
+            [],
+            None,
+            None,
+        ),
+        (
+            "Finn pizza.",
+            "pizza",
+            ["Ikke legg noe i handlekurven"],
+            None,
+            None,
+        ),
+    ],
+)
+async def test_oda_separates_global_instructions_from_product_constraints(
+    text, item_text, constraints, query, product, retry,
+):
+    from src.agent_loop import AgentLoop
+    from src.tools.registry import ToolDefinition, ToolRegistry
+
+    calls = []
+
+    async def product_search(queries):
+        calls.append(("product_search", queries))
+        return {"result": [{
+            "query": queries[0],
+            "products": [{"id": "test-item", "name": product, "price": "25.00"}],
+        }]}
+
+    async def manipulate_cart():
+        calls.append(("manipulate_cart", {}))
+        return {}
+
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="product_search",
+        description="Synthetic product search",
+        parameters={
+            "type": "object",
+            "properties": {"queries": {"type": "array", "items": {"type": "string"}}},
+            "required": ["queries"],
+        },
+        handler=product_search,
+    ))
+    registry.register(ToolDefinition(
+        name="manipulate_cart",
+        description="Synthetic write tool",
+        parameters={"type": "object", "properties": {}},
+        handler=manipulate_cart,
+        read_only=False,
+    ))
+
+    class FakeOdaRuntime:
+        def __init__(self, *, requested_products=None):
+            assert query is not None
+            assert requested_products == [query]
+
+        async def __aenter__(self):
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+    class FakeInterpreter:
+        def __init__(self):
+            self.inputs = []
+
+        async def interpret(self, original_text):
+            self.inputs.append(original_text)
+            if retry and len(self.inputs) == 1:
+                return {"original_text": original_text, "intent": "uncertain", "items": []}
+            return {
+                "original_text": original_text,
+                "intent": "product_search",
+                "items": [{"text": item_text, "constraints": constraints}],
+            }
+
+    class FakeModel:
+        def chat(self, *, model, messages, tools):
+            assert [tool["function"]["name"] for tool in tools] == ["product_search"]
+            return {"message": {"role": "assistant", "content": "Jeg søker."}}
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = FakeInterpreter()
+    chatbot.oda_runtime_factory = FakeOdaRuntime
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model", registry=oda_registry, chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat(text, agent_id="oda")
+
+    assert chatbot.oda_request_interpreter.inputs == [text] * (2 if retry else 1)
+    assert result.messages[0]["content"] == text
+    if query is None:
+        assert calls == []
+        assert "presisere" in result.content.casefold()
+        return
+    assert calls == [("product_search", [query])]
+    assert [execution.name for execution in result.tool_executions] == ["product_search"]
+    assert result.content == f"{query}: {product} — 25.00 (ID: test-item)"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("retry_result", ["confirmed", "uncertain", "invalid", "malformed"])
+@pytest.mark.parametrize(
+    ("text", "query"),
+    [
+        ("Finn pizza hos Oda", "pizza"),
+        ("pizza", "pizza"),
+        ("Ristorante pizza", "Ristorante pizza"),
+        ("havregryn", "havregryn"),
+        ("Grov kvernkaffe", "Grov kvernkaffe"),
+        ("pizza eller pasta", None),
+        ("pizza?", None),
+        ("oppskrift pizza", None),
+        ("vis ordre", None),
+        ("tøm handlekurven", None),
+        ("legg til pizza", None),
+        ("melk og egg", None),
+        ("kaffe, te", None),
+        ("hjelp", None),
+    ],
+)
+async def test_oda_uncertain_single_product_requests(text, query, retry_result):
+    from src.agent_loop import AgentLoop
+    from src.tools.registry import ToolDefinition, ToolRegistry
+
+    calls = []
+
+    async def product_search(queries):
+        calls.append(("product_search", queries))
+        return {"result": [{
+            "query": queries[0],
+            "products": [{
+                "id": "test-item",
+                "name": f"Test {queries[0]}",
+                "category": queries[0].split()[-1],
+                "price": "25.00",
+            }],
+        }]}
+
+    async def other_tool():
+        calls.append(("other", {}))
+        return {}
+
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="product_search",
+        description="Synthetic product search",
+        parameters={
+            "type": "object",
+            "properties": {"queries": {"type": "array", "items": {"type": "string"}}},
+            "required": ["queries"],
+        },
+        handler=product_search,
+    ))
+    for name in ("unique_for_you", "recipe_search", "manipulate_cart"):
+        registry.register(ToolDefinition(
+            name=name,
+            description="Synthetic tool",
+            parameters={"type": "object", "properties": {}},
+            handler=other_tool,
+            read_only=name != "manipulate_cart",
+        ))
+
+    class FakeOdaRuntime:
+        def __init__(self, *, requested_products=None):
+            assert query is not None and retry_result == "confirmed"
+            assert requested_products == [query]
+
+        async def __aenter__(self):
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+    class FakeModel:
+        def chat(self, *, model, messages, tools):
+            assert [tool["function"]["name"] for tool in tools] == ["product_search"]
+            return {"message": {"role": "assistant", "content": "Jeg søker."}}
+
+    class FakeInterpreter:
+        def __init__(self):
+            self.inputs = []
+
+        async def interpret(self, original_text):
+            self.inputs.append(original_text)
+            if len(self.inputs) == 1 or retry_result == "uncertain" or query is None:
+                return {"original_text": original_text, "intent": "uncertain", "items": []}
+            if retry_result == "malformed":
+                return chatbot_module._OdaRequest.model_validate_json("{").model_dump()
+            if retry_result == "invalid":
+                return {
+                    "original_text": "wrong original",
+                    "intent": "product_search",
+                    "items": [{"text": query, "constraints": []}],
+                }
+            return {
+                "original_text": original_text,
+                "intent": "product_search",
+                "items": [{"text": query, "constraints": []}],
+            }
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = FakeInterpreter()
+    chatbot.oda_runtime_factory = FakeOdaRuntime
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model", registry=oda_registry, chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat(text, agent_id="oda")
+
+    assert chatbot.oda_request_interpreter.inputs == [text, text]
+    if query is None or retry_result != "confirmed":
+        assert calls == []
+        assert "presisere" in result.content.casefold()
+        return
+    assert calls == [("product_search", [query])]
+    assert [execution.name for execution in result.tool_executions] == ["product_search"]
+    assert result.content == f"{query}: Test {query} — 25.00 (ID: test-item)"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("text", "item"),
+    [
+        ("Vis ordre", "ordre"),
+        ("Tøm handlekurven", "handlekurven"),
+        ("Legg til pizza", "pizza"),
+        ("Finn oppskrift med ris", "ris"),
+    ],
+)
+async def test_oda_uncertain_retry_does_not_turn_other_requests_into_product_search(text, item):
+    class FakeInterpreter:
+        def __init__(self):
+            self.inputs = []
+
+        async def interpret(self, original_text):
+            self.inputs.append(original_text)
+            if len(self.inputs) == 1:
+                return {"original_text": original_text, "intent": "uncertain", "items": []}
+            return {
+                "original_text": original_text,
+                "intent": "product_search",
+                "items": [{"text": item, "constraints": []}],
+            }
+
+    def forbidden_runtime(**_kwargs):
+        pytest.fail("A non-product request must not open the product-search runtime")
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = FakeInterpreter()
+    chatbot.oda_runtime_factory = forbidden_runtime
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat(text, agent_id="oda")
+
+    assert chatbot.oda_request_interpreter.inputs == [text, text]
+    assert "presisere" in result.content.casefold()
+    assert result.tool_executions == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("initial_uncertain", [True, False])
+@pytest.mark.parametrize(
+    ("text", "intent", "item", "expected_tool"),
+    [
+        ("Finn oppskrift med ris", "recipe_search", "ris", "recipe_search"),
+        ("Vis ordre", "other", None, "get_orders"),
+    ],
+)
+async def test_oda_request_interpretation_preserves_non_product_intents(
+    text, intent, item, expected_tool, initial_uncertain,
+):
+    from src.agent_loop import AgentLoop
+    from src.tools.registry import ToolDefinition, ToolRegistry
+
+    calls = []
+
+    async def read_only_tool():
+        calls.append(expected_tool)
+        return {"items": []}
+
+    async def forbidden_tool():
+        pytest.fail("A product search or write tool must not be used")
+
+    registry = ToolRegistry()
+    for name in ("recipe_search", "get_orders", "product_search", "manipulate_cart"):
+        registry.register(ToolDefinition(
+            name=name,
+            description="Synthetic tool",
+            parameters={"type": "object", "properties": {}},
+            handler=read_only_tool if name == expected_tool else forbidden_tool,
+            read_only=name != "manipulate_cart",
+        ))
+
+    class FakeOdaRuntime:
+        async def __aenter__(self):
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+    class FakeInterpreter:
+        def __init__(self):
+            self.inputs = []
+
+        async def interpret(self, original_text):
+            self.inputs.append(original_text)
+            if initial_uncertain and len(self.inputs) == 1:
+                return {"original_text": original_text, "intent": "uncertain", "items": []}
+            return {
+                "original_text": original_text,
+                "intent": intent,
+                "items": [{"text": item, "constraints": []}] if item else [],
+            }
+
+    class FakeModel:
+        def chat(self, *, model, messages, tools):
+            names = [tool["function"]["name"] for tool in tools]
+            assert expected_tool in names
+            assert "manipulate_cart" not in names
+            assert "product_search" not in names
+            if not any(message["role"] == "tool" for message in messages):
+                return {"message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"function": {"name": expected_tool, "arguments": {}}}],
+                }}
+            return {"message": {"role": "assistant", "content": "Fant resultater."}}
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = FakeInterpreter()
+    chatbot.oda_runtime_factory = FakeOdaRuntime
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model", registry=oda_registry, chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat(text, agent_id="oda")
+
+    assert chatbot.oda_request_interpreter.inputs == [text] * (2 if initial_uncertain else 1)
+    assert calls == [expected_tool]
+    assert [execution.name for execution in result.tool_executions] == [expected_tool]
+
+
+@pytest.mark.anyio
+async def test_oda_single_product_search_runs_when_model_skips_tool():
+    from src.agent_loop import AgentLoop
+    from src.tools.registry import ToolDefinition, ToolRegistry
+
+    calls = []
+
+    async def product_search(queries):
+        calls.append(("product_search", queries))
+        return {"result": [{
+            "query": "pizza",
+            "products": [{"id": "test-pizza", "name": "Test Pizza", "price": "59.00"}],
+        }]}
+
+    async def unique_for_you():
+        calls.append(("unique_for_you", {}))
+        return {"products": []}
+
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="product_search",
+        description="Synthetic product search",
+        parameters={
+            "type": "object",
+            "properties": {"queries": {"type": "array", "items": {"type": "string"}}},
+            "required": ["queries"],
+        },
+        handler=product_search,
+    ))
+    registry.register(ToolDefinition(
+        name="unique_for_you",
+        description="Synthetic recommendations",
+        parameters={"type": "object", "properties": {}},
+        handler=unique_for_you,
+    ))
+
+    class FakeOdaRuntime:
+        def __init__(self, *, requested_products=None):
+            assert requested_products == ["pizza"]
+
+        async def __aenter__(self):
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+    class FakeModel:
+        def chat(self, *, model, messages, tools):
+            assert [tool["function"]["name"] for tool in tools] == ["product_search"]
+            return {"message": {"role": "assistant", "content": "Jeg finner en pizza."}}
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = _fake_oda_interpreter("pizza")
+    chatbot.oda_runtime_factory = FakeOdaRuntime
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model", registry=oda_registry, chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat("Finn pizza", agent_id="oda")
+
+    assert calls == [("product_search", ["pizza"])]
+    assert [execution.name for execution in result.tool_executions] == ["product_search"]
+    assert result.content == "pizza: Test Pizza — 59.00 (ID: test-pizza)"
+
+
+@pytest.mark.anyio
 async def test_oda_product_search_does_not_replace_multi_product_queries():
     calls = await _run_oda_product_search(
         ["milk", "eggs"], "Finn melk og egg hos Oda"
     )
 
+    # The original queries remain unchanged; unmatched groups are searched separately.
+    assert [arguments["queries"] for name, arguments in calls] == [
+        ["milk", "eggs"],
+        ["melk"],
+        ["egg"],
+    ]
+    calls = await _run_oda_product_search(
+        ["melk", "egg"], "Finn melk og egg hos Oda"
+    )
+    assert [arguments["queries"] for name, arguments in calls] == [["melk", "egg"]]
+
+
+@pytest.mark.anyio
+async def test_oda_product_search_does_not_repeat_returned_product_groups():
+    first_result = {
+        "result": [
+            {"query": "melk", "products": [{"name": "Test Lettmelk", "price": "20.00"}]},
+            {"query": "egg", "products": [{"name": "Test Egg", "price": "45.00"}]},
+        ],
+    }
+
+    calls = await _run_oda_product_search(
+        ["milk", "eggs"],
+        "Finn melk og egg hos Oda",
+        first_result=first_result,
+    )
+
     assert [arguments["queries"] for name, arguments in calls] == [["milk", "eggs"]]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bare_list", [False, True], ids=["request", "bare-list"])
+@pytest.mark.parametrize(
+    ("milk_products", "organic", "already_searched", "search_milk"),
+    [
+        ([{"id": "milk", "name": "Test Lettmelk", "price": "20.00"}], False, False, False),
+        ([], False, False, True),
+        ([{"id": "milk", "name": "Test Lettmelk"}], False, False, True),
+        ([{"id": "milk", "name": "Test Lettmelk", "price": ""}], False, False, True),
+        ([{"id": "milk", "price": "20.00"}], False, False, True),
+        ([{"id": "egg", "name": "Test Egg", "price": "45.00"}], False, False, True),
+        ([{"id": True, "name": "Test Lettmelk", "price": "20.00"}], False, False, True),
+        ([{"id": "milk", "name": "Test Lettmelk", "price": "20.00"}], True, False, True),
+        ([{"id": "milk", "name": "Test Økologisk Lettmelk", "price": "20.00"}], True, False, False),
+        ([], False, True, False),
+    ],
+    ids=[
+        "complete", "empty", "no-price", "empty-price", "no-name",
+        "wrong-product", "invalid-id", "constraint", "constraint-met", "searched",
+    ],
+)
+async def test_oda_followup_searches_only_uncovered_product_groups(
+    milk_products, organic, already_searched, search_milk, bare_list,
+):
+    from src.agent_loop import AgentLoop
+    from src.tools.registry import ToolDefinition, ToolRegistry
+
+    milk_query = "melk økologisk" if organic else "melk"
+    products = {
+        milk_query: {
+            "id": "milk",
+            "name": "Test Økologisk Lettmelk" if organic else "Test Lettmelk",
+            "price": "20.00",
+        },
+        "egg": {"id": "egg", "name": "Test Egg", "price": "45.00"},
+        "brød": {"id": "bread", "name": "Test Grovbrød", "price": "35.00"},
+    }
+    initial_queries = (
+        [milk_query, "egg", "brød"]
+        if already_searched else ["milk", "eggs", "bread"]
+    )
+    initial_groups = [
+        {"query": milk_query, "products": milk_products},
+        {"query": "egg", "products": [products["egg"]]},
+        {"query": "brød", "products": [products["brød"]]},
+    ]
+    calls = []
+
+    async def product_search(queries):
+        calls.append(list(queries))
+        if len(calls) == 1:
+            return {"result": initial_groups}
+        return {"result": [
+            {"query": query, "products": [products[query]]}
+            for query in queries
+        ]}
+
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="product_search",
+        description="Synthetic product search",
+        parameters={
+            "type": "object",
+            "properties": {"queries": {"type": "array", "items": {"type": "string"}}},
+            "required": ["queries"],
+        },
+        handler=product_search,
+    ))
+
+    class FakeOdaRuntime:
+        async def __aenter__(self):
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+    class FakeInterpreter:
+        async def interpret(self, original_text):
+            return {
+                "original_text": original_text,
+                "intent": "product_search",
+                "items": [
+                    {"text": "melk", "constraints": ["økologisk"] if organic else []},
+                    {"text": "egg", "constraints": []},
+                    {"text": "brød", "constraints": []},
+                ],
+            }
+
+    class FakeModel:
+        def chat(self, *, model, messages, tools):
+            if not any(message["role"] == "tool" for message in messages):
+                return {"message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"function": {
+                        "name": "product_search",
+                        "arguments": {"queries": initial_queries},
+                    }}],
+                }}
+            return {"message": {"role": "assistant", "content": "Fant produkter."}}
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = FakeInterpreter()
+    chatbot.oda_runtime_factory = FakeOdaRuntime
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model", registry=oda_registry, chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+    text = f"{milk_query}, egg og brød"
+    if not bare_list:
+        text = f"Finn {text} hos Oda"
+
+    result = await chatbot.agent_chat(text, agent_id="oda")
+
+    assert calls == [initial_queries] + ([[milk_query]] if search_milk else [])
+    for query in ("egg", "brød"):
+        product = products[query]
+        assert (
+            f"{query}: {product['name']} — {product['price']} (ID: {product['id']})"
+            in result.content
+        )
+    if already_searched:
+        assert "Ingen verifiserte melkeprodukter funnet" in result.content
+    else:
+        product = products[milk_query]
+        assert (
+            f"{milk_query}: {product['name']} — {product['price']} (ID: {product['id']})"
+            in result.content
+        )
+
+
+@pytest.mark.anyio
+async def test_oda_multi_product_reuses_identical_model_searches():
+    from src.agent_loop import AgentLoop
+    from src.chatbot import Chatbot
+    from src.tools.registry import ToolDefinition, ToolRegistry
+
+    calls = []
+
+    async def product_search(queries):
+        calls.append(list(queries))
+        return {
+            "result": [
+                {"query": "kaffe", "products": [{"name": "Test Kaffe", "price": "40.00"}]},
+                {"query": "te", "products": [{"name": "Test Te", "price": "20.00"}]},
+            ],
+        }
+
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="product_search",
+        description="Synthetic product search",
+        parameters={
+            "type": "object",
+            "properties": {"queries": {"type": "array", "items": {"type": "string"}}},
+            "required": ["queries"],
+        },
+        handler=product_search,
+    ))
+
+    class FakeOdaRuntime:
+        async def __aenter__(self):
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+    class FakeModel:
+        def chat(self, *, model, messages, tools):
+            if not any(message["role"] == "tool" for message in messages):
+                call = {
+                    "function": {
+                        "name": "product_search",
+                        "arguments": {"queries": ["kaffe", "te"]},
+                    },
+                }
+                return {"message": {
+                    "role": "assistant", "content": "", "tool_calls": [call, call],
+                }}
+            return {"message": {
+                "role": "assistant",
+                "content": "kaffe: Test Kaffe — 40.00\nte: Test Te — 20.00",
+            }}
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = _fake_oda_interpreter("kaffe", "te")
+    chatbot.oda_runtime_factory = FakeOdaRuntime
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model",
+        registry=oda_registry,
+        chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat("Finn kaffe og te hos Oda", agent_id="oda")
+
+    assert calls == [["kaffe", "te"]]
+    assert [execution.arguments["queries"] for execution in result.tool_executions] == [
+        ["kaffe", "te"],
+        ["kaffe", "te"],
+    ]
+    assert result.content == "kaffe: Test Kaffe — 40.00\nte: Test Te — 20.00"
+
+    await chatbot.agent_chat("Finn kaffe og te hos Oda", agent_id="oda")
+    assert calls == [["kaffe", "te"], ["kaffe", "te"]]
+
+
+@pytest.mark.anyio
+async def test_oda_product_search_reuses_only_identical_arguments():
+    from src.chatbot import _OdaSearchRegistry
+    from src.tools.registry import ToolDefinition, ToolRegistry
+
+    calls = []
+
+    async def product_search(queries, page):
+        calls.append((list(queries), page))
+        return {"products": []}
+
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="product_search",
+        description="Synthetic product search",
+        parameters={
+            "type": "object",
+            "properties": {
+                "queries": {"type": "array", "items": {"type": "string"}},
+                "page": {"type": "integer"},
+            },
+            "required": ["queries", "page"],
+        },
+        handler=product_search,
+    ))
+    registry = _OdaSearchRegistry(registry)
+
+    await registry.execute("product_search", {"queries": ["kaffe"], "page": 1})
+    await registry.execute("product_search", {"queries": ["kaffe"], "page": 1})
+    await registry.execute("product_search", {"queries": ["kaffe"], "page": 2})
+
+    assert calls == [(["kaffe"], 1), (["kaffe"], 2)]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "model_response",
+    [
+        (
+            "Test Grovbrød — 1.00, Test Lettmelk — 2.00, "
+            "Test Egg 12 stk — 3.00 og Oppdiktet Brød — 99.00"
+        ),
+        (
+            "Test Grovbrød — 35.00, Test Lettmelk — 20.00, "
+            "Test Egg 12 stk — 45.00 og Oppdiktet Brød — 99.00"
+        ),
+        (
+            "brød: Test Grovbrød — 135.00\n"
+            "melk: Test Lettmelk — 20.00\n"
+            "egg: Test Egg 12 stk — 45.00"
+        ),
+    ],
+)
+async def test_oda_multi_product_answer_only_contains_verified_pairs(model_response):
+    result, _, _, search_calls, _ = await _run_oda_grouped_product_search(
+        model_response,
+    )
+
+    assert search_calls == [
+        {"queries": ["brød", "melk", "egg"], "page": 1, "size": 3}
+    ]
+    assert result.content.splitlines() == [
+        "brød: Test Grovbrød — 35.00",
+        "melk: Test Lettmelk — 20.00",
+        "egg: Test Egg 12 stk — 45.00",
+    ]
+
+
+@pytest.mark.anyio
+async def test_oda_multi_product_preserves_verified_structured_response():
+    response = (
+        "Brød: Test Grovbrød — 35.00\n"
+        "Melk: Test Lettmelk — 20.00\n"
+        "Egg: Test Egg 12 stk — 45.00"
+    )
+    result, _, _, search_calls, _ = await _run_oda_grouped_product_search(response)
+
+    assert result.content == response
+    assert len(search_calls) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("model_choice", [True, False], ids=["modellvalg", "fallback"])
+@pytest.mark.parametrize("relevant_available", [True, False], ids=["relevant-treff", "ingen-relevante"])
+@pytest.mark.parametrize("multi", [True, False], ids=["flere-varer", "enkeltvare"])
+@pytest.mark.parametrize(
+    ("item_text", "constraints", "irrelevant", "relevant"),
+    [
+        (
+            "sukker",
+            [],
+            {"id": "peach", "name": "Fersken i sukkerlake", "category": "Frukt", "price": "21.00"},
+            {"id": "sugar", "name": "Hvitt sukker", "category": "Sukker", "price": "22.00"},
+        ),
+        (
+            "kumelk",
+            [],
+            {"id": "cheese", "name": "Kremost med melk", "category": "Kremost", "price": "31.00"},
+            {"id": "milk", "name": "Lettmelk", "category": "Melk", "price": "32.00"},
+        ),
+        (
+            "frossen pizza",
+            [],
+            {"id": "dough", "name": "Fersk pizzadeig", "category": "Pizzadeig", "price": "41.00"},
+            {"id": "pizza", "name": "Frossen pizza", "category": "Frossen pizza", "price": "42.00"},
+        ),
+        (
+            "vanlig brød",
+            [],
+            {"id": "pita", "name": "Pitabrød", "category": "Brød", "price": "51.00"},
+            {"id": "bread", "name": "Grovbrød", "category": "Brød", "price": "52.00"},
+        ),
+        (
+            "sukker",
+            ["økologisk"],
+            {"id": "ordinary", "name": "Hvitt sukker", "category": "Sukker", "price": "21.00"},
+            {"id": "organic", "name": "Økologisk sukker", "category": "Sukker", "price": "22.00"},
+        ),
+        (
+            "havremelk",
+            [],
+            {"id": "soy", "name": "Soyadrikk med havre", "category": "Plantebaserte drikker", "price": "61.00"},
+            {"id": "oat", "name": "Havredrikk", "category": "Plantebaserte drikker", "price": "62.00"},
+        ),
+        (
+            "te",
+            ["uten tilsatt sukker"],
+            {"id": "sweet", "name": "Te med tilsatt sukker, uten koffein", "category": "Te", "price": "71.00"},
+            {"id": "unsweetened", "name": "Te uten tilsatt sukker", "category": "Te", "price": "72.00"},
+        ),
+        (
+            "kumelk",
+            [],
+            {"id": "oats", "name": "Havregryn", "category": "Frokostblanding", "price": "81.00"},
+            {"id": "milk", "name": "Lettmelk", "category": "Melk", "price": "82.00"},
+        ),
+        (
+            "havregryn",
+            [],
+            {"id": "oatdrink", "name": "Havredrikk", "category": "Plantebaserte drikker", "price": "91.00"},
+            {"id": "oats", "name": "Havregryn", "category": "Havregryn", "price": "92.00"},
+        ),
+    ],
+    ids=["sukker", "kumelk", "pizza", "brod", "krav", "havremelk", "uten-sukker", "melk-mot-gryn", "havregryn"],
+)
+async def test_oda_product_search_selects_relevant_products(
+    item_text, constraints, irrelevant, relevant, model_choice, relevant_available, multi,
+):
+    from src.agent_loop import AgentLoop
+    from src.chatbot import _is_verified_oda_response, _validate_oda_request
+    from src.tools.registry import ToolDefinition, ToolRegistry
+
+    query = " ".join([item_text] + constraints)
+    queries = [query] + (["egg"] if multi else [])
+    products = [irrelevant] + ([relevant] if relevant_available else [])
+    groups = [{"query": query, "products": products}]
+    if multi:
+        groups.append({
+            "query": "egg",
+            "products": [{"id": "egg", "name": "Egg", "category": "Egg", "price": "10.00"}],
+        })
+    search_calls = []
+
+    async def product_search(queries):
+        search_calls.append(queries)
+        return {"result": groups}
+
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="product_search",
+        description="Synthetic product search",
+        parameters={
+            "type": "object",
+            "properties": {"queries": {"type": "array", "items": {"type": "string"}}},
+            "required": ["queries"],
+        },
+        handler=product_search,
+    ))
+
+    class FakeOdaRuntime:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+    class FakeModel:
+        def chat(self, *, model, messages, tools):
+            if not any(message["role"] == "tool" for message in messages):
+                return {"message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"function": {
+                        "name": "product_search",
+                        "arguments": {"queries": queries},
+                    }}],
+                }}
+            content = (
+                f"{query}: {irrelevant['name']} — {irrelevant['price']}\n"
+                + ("egg: Egg — 10.00" if multi else "")
+                if model_choice else "Fant produkter."
+            )
+            return {"message": {"role": "assistant", "content": content}}
+
+    class FakeInterpreter:
+        async def interpret(self, original_text):
+            items = [{"text": item_text, "constraints": constraints}]
+            if multi:
+                items.append({"text": "egg", "constraints": []})
+            return {"original_text": original_text, "intent": "product_search", "items": items}
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = FakeInterpreter()
+    chatbot.oda_runtime_factory = FakeOdaRuntime
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model", registry=oda_registry, chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    user_input = f"Finn {query}" + (" og egg" if multi else "") + " hos Oda"
+    result = await chatbot.agent_chat(user_input, agent_id="oda")
+
+    assert search_calls == [queries]
+    assert result.tool_executions[0].result["result"][0]["products"] == products
+    assert irrelevant["name"] not in result.content
+    assert f"(ID: {irrelevant['id']})" not in result.content
+    if multi:
+        assert "egg: Egg — 10.00 (ID: egg)" in result.content
+    if relevant_available:
+        assert (
+            f"{query}: {relevant['name']} — {relevant['price']} "
+            f"(ID: {relevant['id']})"
+        ) in result.content
+        request = _validate_oda_request(
+            await chatbot.oda_request_interpreter.interpret(user_input), user_input,
+        )
+        assert _is_verified_oda_response(
+            result.content, queries, result.tool_executions, request.items,
+        )
+        forged = result.content.replace(
+            f"(ID: {relevant['id']})", f"(ID: {irrelevant['id']})",
+        )
+        assert not _is_verified_oda_response(
+            forged, queries, result.tool_executions, request.items,
+        )
+    else:
+        assert "Manglende varegrupper" in result.content
+        assert query in result.content
 
 
 @pytest.mark.anyio
@@ -1379,7 +2434,10 @@ def test_missing_product_groups_checks_available_names_case_insensitively():
         )
     ]
 
-    assert _missing_product_groups("Jeg velger TEST GROVBRØD.", executions) == ["melk"]
+    assert _missing_product_groups(
+        "Brød: Jeg velger TEST GROVBRØD.\nEgg: Ingen resultater.",
+        executions,
+    ) == ["melk"]
 
 
 async def _run_oda_grouped_product_search(model_response, repair_response=None):
@@ -1495,6 +2553,7 @@ async def _run_oda_grouped_product_search(model_response, repair_response=None):
             return {"message": {"role": "assistant", "content": content}}
 
     chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = _fake_oda_interpreter("brød", "melk", "egg")
     chatbot.oda_runtime_factory = FakeOdaRuntime
     chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
         model="test-model",
@@ -1517,6 +2576,174 @@ async def _run_oda_grouped_product_search(model_response, repair_response=None):
     )
 
     return result, tool_messages, oda_result, search_calls, model_calls
+
+
+@pytest.mark.anyio
+async def test_oda_agent_covers_product_groups_and_reports_missing_results():
+    import json
+    from copy import deepcopy
+
+    from src.agent_loop import AgentLoop
+    from src.chatbot import Chatbot
+    from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
+    from src.oda_tools import create_oda_tool_registry
+
+    user_message = (
+        "Finn brød, melk og egg hos Oda. "
+        "Vis produktnavn og pris for hver varegruppe."
+    )
+    product_results = [
+        {
+            "query": "brød",
+            "products": [{"name": "Test Grovbrød", "price": "35.00"}],
+        },
+        {
+            "query": "melk",
+            "products": [{"name": "Test Lettmelk", "price": "20.00"}],
+        },
+        {"query": "egg", "products": []},
+    ]
+    search_queries = []
+    model_calls = []
+
+    class FakeOdaClient:
+        async def call_tool(self, name, arguments):
+            assert name == "product_search"
+            queries = arguments["queries"]
+            search_queries.extend(queries)
+            return {
+                "result": [
+                    group
+                    for group in product_results
+                    if group["query"] in queries
+                ]
+            }
+
+    definitions = []
+    for name in sorted(ODA_READ_ONLY_TOOLS | ODA_WRITE_TOOLS):
+        if name == "product_search":
+            schema = {
+                "type": "object",
+                "properties": {
+                    "queries": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    }
+                },
+                "required": ["queries"],
+                "additionalProperties": False,
+            }
+        else:
+            schema = {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            }
+        definitions.append({
+            "name": name,
+            "description": f"Fake definition for {name}.",
+            "input_schema": schema,
+        })
+
+    registry = create_oda_tool_registry(
+        client=FakeOdaClient(),
+        tool_definitions=definitions,
+    )
+
+    class FakeOdaRuntime:
+        async def __aenter__(self):
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+    class FakeModel:
+        def __init__(self):
+            self.calls = 0
+
+        def chat(self, *, model, messages, tools):
+            self.calls += 1
+            model_calls.append(deepcopy(messages))
+            if self.calls == 1:
+                return {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "function": {
+                                "name": "product_search",
+                                "arguments": {"queries": ["brød"]},
+                            }
+                        }],
+                    }
+                }
+
+            if self.calls < 4:
+                return {
+                    "message": {
+                        "role": "assistant",
+                        "content": (
+                            "Brød: Test Lettmelk — 20.00\n"
+                            "Melk: Ingen resultater\n"
+                            "Egg: Ingen resultater"
+                        ),
+                    }
+                }
+
+            return {
+                "message": {
+                    "role": "assistant",
+                    "content": (
+                        "Brød: Test Grovbrød — 35.00\n"
+                        "Melk: Test Lettmelk — 20.00\n"
+                        "Egg: Ingen resultater."
+                    ),
+                }
+            }
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = _fake_oda_interpreter("brød", "melk", "egg")
+    chatbot.oda_runtime_factory = FakeOdaRuntime
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model",
+        registry=oda_registry,
+        chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat(user_message, agent_id="oda")
+
+    assert search_queries == ["brød", "melk", "egg"]
+    assert len(model_calls) == 4
+    model_search_groups = {
+        group["query"]
+        for message in model_calls[2]
+        if message.get("role") == "tool"
+        and message.get("tool_name") == "product_search"
+        for group in json.loads(message["content"]).get("result", [])
+    }
+    assert model_search_groups == {"brød", "melk", "egg"}
+    assert any(
+        message.get("role") == "system"
+        and "requested group has no results" in message["content"]
+        for message in model_calls[0]
+    )
+    assert "Brød: Test Grovbrød — 35.00" in result.content
+    assert "Melk: Test Lettmelk — 20.00" in result.content
+    assert "Egg: Ingen resultater." in result.content
+    assert "Brød: Test Lettmelk" not in result.content
+    assert "Melk: Test Grovbrød" not in result.content
+    assert any(
+        message.get("role") == "system"
+        and "For groups with no results, state that explicitly."
+        in message["content"]
+        for message in model_calls[3]
+    )
 
 
 @pytest.mark.anyio
@@ -1633,6 +2860,7 @@ async def test_oda_agent_handles_multiple_product_searches():
             return {"message": {"role": "assistant", "content": ", ".join(names)}}
 
     chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = _fake_oda_interpreter("melk", "egg", "brød")
     chatbot.oda_runtime_factory = FakeOdaRuntime
     chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
         model="test-model",
@@ -1732,6 +2960,7 @@ async def test_oda_agent_blocks_cart_write_without_approval():
             }
 
     chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = _fake_oda_interpreter(intent="other")
     chatbot.oda_runtime_factory = FakeOdaRuntime
     chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
         model="test-model",
@@ -3528,3 +4757,1101 @@ def test_job_agent_instruction_uses_find_advertisement_for_known_job():
     instruction = PROJECT_AGENT_INSTRUCTIONS["job-agent"]
 
     assert "job_find_advertisement" in instruction
+
+
+@pytest.mark.parametrize(
+    ("failure_stage", "expected_status", "detail_keyword"),
+    [
+        ("startup", 502, "connection"),
+        ("tool_call", 502, "tool"),
+    ],
+)
+def test_oda_mcp_connect_errors_return_stage_specific_json(
+    failure_stage,
+    expected_status,
+    detail_keyword,
+    monkeypatch,
+):
+    from fastapi.testclient import TestClient
+    from httpx2 import ConnectError
+
+    from src.agent_loop import AgentLoop
+    from src.api import app, get_chatbot
+    from src.chatbot import Chatbot
+    from src.tools.registry import ToolDefinition, ToolRegistry
+
+    secret_marker = "synthetic-private-token-marker"
+
+    async def fail_read_only_search(**_arguments):
+        raise ConnectError(secret_marker)
+
+    registry = ToolRegistry()
+    registry.register(
+        ToolDefinition(
+            name="product_search",
+            description="Synthetic read-only Oda search.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "queries": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                },
+                "required": ["queries"],
+            },
+            handler=fail_read_only_search,
+            read_only=True,
+        )
+    )
+
+    class FakeOdaRuntime:
+        async def __aenter__(self):
+            if failure_stage == "startup":
+                raise ConnectError(secret_marker)
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+    class FakeModel:
+        def chat(self, *, model, messages, tools):
+            return {
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "function": {
+                            "name": "product_search",
+                            "arguments": {"queries": ["synthetic milk"]},
+                        },
+                    }],
+                },
+            }
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = _fake_oda_interpreter("synthetic milk")
+    chatbot.oda_runtime_factory = lambda **_kwargs: FakeOdaRuntime()
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model",
+        registry=oda_registry,
+        chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+    monkeypatch.setitem(app.dependency_overrides, get_chatbot, lambda: chatbot)
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/agent/chat",
+            json={
+                "message": "Finn synthetic milk hos Oda",
+                "agent_id": "oda",
+            },
+        )
+
+    assert secret_marker not in response.text
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.status_code == expected_status
+    response_body = response.json()
+    assert isinstance(response_body, dict)
+    detail = response_body.get("detail")
+    assert isinstance(detail, str)
+    assert "oda" in detail.casefold()
+    assert detail_keyword in detail.casefold()
+
+
+@pytest.mark.parametrize(
+    ("failure_stage", "tool_path", "mixed"),
+    [
+        ("startup", "model", False),
+        ("startup", "model", True),
+        ("tool_call", "model", False),
+        ("tool_call", "model", True),
+        ("tool_call", "model_without_group", True),
+        ("tool_call", "fallback", False),
+        ("tool_call", "fallback", True),
+        ("tool_direct", "model", False),
+        ("tool_direct", "fallback", False),
+        ("cleanup", "model", False),
+        ("cleanup", "model", True),
+    ],
+)
+def test_oda_grouped_connect_errors_are_handled_without_hiding_other_errors(
+    failure_stage, tool_path, mixed, monkeypatch,
+):
+    import anyio
+    from fastapi.testclient import TestClient
+    from httpx2 import ConnectError
+
+    from src.agent_loop import AgentLoop
+    from src.api import app, get_chatbot
+    from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
+    from src.oda_tools import OdaToolRuntime
+
+    secret_marker = "synthetic-private-token-marker"
+    unexpected = RuntimeError("synthetic unexpected error")
+    events = []
+    calls = []
+
+    def failure():
+        errors = [ConnectError(secret_marker)]
+        if mixed:
+            errors.append(unexpected)
+        return ExceptionGroup("synthetic outer", [
+            ExceptionGroup("synthetic inner", errors)
+        ])
+
+    class FakeCallback:
+        async def start(self):
+            events.append("callback.start")
+
+        async def stop(self):
+            events.append("callback.stop")
+
+    class FakeMcpClient:
+        async def __aenter__(self):
+            if failure_stage == "startup":
+                raise failure()
+            events.append("client.enter")
+            self.task_group = None
+            if tool_path != "model_without_group":
+                self.task_group = anyio.create_task_group()
+                await self.task_group.__aenter__()
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            events.append("client.exit")
+            if self.task_group is None:
+                return False
+            if failure_stage == "cleanup":
+                try:
+                    raise failure()
+                except ExceptionGroup as exc:
+                    return await self.task_group.__aexit__(
+                        type(exc), exc, exc.__traceback__,
+                    )
+            return await self.task_group.__aexit__(exc_type, exc_value, traceback)
+
+        async def list_tool_definitions(self):
+            return [
+                {
+                    "name": name,
+                    "description": "Synthetic tool",
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {
+                            "queries": {"type": "array", "items": {"type": "string"}},
+                        },
+                    },
+                }
+                for name in sorted(ODA_READ_ONLY_TOOLS | ODA_WRITE_TOOLS)
+            ]
+
+        async def call_tool(self, name, arguments):
+            assert name == "product_search"
+            calls.append(name)
+            if failure_stage == "tool_call":
+                raise failure()
+            if failure_stage == "tool_direct":
+                raise ConnectError(secret_marker)
+            return {"result": [{
+                "query": "synthetic milk",
+                "products": [{"id": "test-item", "name": "synthetic milk", "price": 25}],
+            }]}
+
+    class FakeModel:
+        def chat(self, *, model, messages, tools):
+            if tool_path == "fallback" or any(
+                message["role"] == "tool" for message in messages
+            ):
+                return {"message": {"role": "assistant", "content": "Jeg søker."}}
+            return {"message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "function": {
+                        "name": "product_search",
+                        "arguments": {"queries": ["synthetic milk"]},
+                    },
+                }],
+            }}
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = _fake_oda_interpreter("synthetic milk")
+    chatbot.oda_runtime_factory = lambda **kwargs: OdaToolRuntime(
+        callback_server=FakeCallback(),
+        oauth_client=FakeMcpClient(),
+        **kwargs,
+    )
+    chatbot.oda_loop_factory = lambda registry: AgentLoop(
+        model="test-model", registry=registry, chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+    monkeypatch.setitem(app.dependency_overrides, get_chatbot, lambda: chatbot)
+
+    request = {"message": "Finn synthetic milk hos Oda", "agent_id": "oda"}
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post("/agent/chat", json=request)
+
+    assert response.status_code == (500 if mixed else 502)
+    assert secret_marker not in response.text
+    if not mixed:
+        assert response.headers["content-type"].startswith("application/json")
+        assert "oda" in response.json()["detail"].casefold()
+    assert events == (
+        ["callback.start", "callback.stop"]
+        if failure_stage == "startup"
+        else ["callback.start", "client.enter", "client.exit", "callback.stop"]
+    )
+    assert calls == ([] if failure_stage == "startup" else ["product_search"])
+
+    if mixed:
+        def contains_unexpected(exc):
+            if exc is unexpected:
+                return True
+            if isinstance(exc, BaseExceptionGroup):
+                return any(contains_unexpected(child) for child in exc.exceptions)
+            return exc.__cause__ is not None and contains_unexpected(exc.__cause__)
+
+        with TestClient(app) as client:
+            with pytest.raises(ExceptionGroup) as exc_info:
+                client.post("/agent/chat", json=request)
+        assert contains_unexpected(exc_info.value)
+
+
+def test_oda_forbidden_tool_call_returns_controlled_api_response(monkeypatch):
+    import anyio
+    from fastapi.testclient import TestClient
+
+    from src.agent_loop import AgentLoop
+    from src.api import app, get_chatbot
+    from src.chatbot import Chatbot
+    from src.tools.registry import ToolDefinition, ToolRegistry
+
+    cart_actions = []
+
+    async def manipulate_cart():
+        cart_actions.append("called")
+        return {}
+
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="manipulate_cart",
+        description="Synthetic cart action",
+        parameters={"type": "object", "properties": {}},
+        handler=manipulate_cart,
+        read_only=False,
+    ))
+
+    class FakeOdaRuntime:
+        async def __aenter__(self):
+            self.task_group = anyio.create_task_group()
+            await self.task_group.__aenter__()
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return await self.task_group.__aexit__(exc_type, exc_value, traceback)
+
+    class FakeModel:
+        def chat(self, *, model, messages, tools):
+            return {"message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "function": {
+                        "name": "manipulate_cart",
+                        "arguments": {},
+                    },
+                }],
+            }}
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = _fake_oda_interpreter("melk")
+    chatbot.oda_runtime_factory = lambda **_kwargs: FakeOdaRuntime()
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model",
+        registry=oda_registry,
+        chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    monkeypatch.setitem(app.dependency_overrides, get_chatbot, lambda: chatbot)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/agent/chat",
+            json={"message": "Finn melk hos Oda", "agent_id": "oda"},
+        )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Agent tool is not permitted."}
+    assert cart_actions == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "interpreted",
+    [
+        {"original_text": "wrong", "intent": "product_search", "items": []},
+        {"original_text": "Finn kaffe og te", "intent": "other", "items": [
+            {"text": "kaffe", "constraints": []},
+        ]},
+        {"original_text": "Finn kaffe og te", "intent": "product_search", "items": [
+            {"text": "pizza", "constraints": []},
+        ]},
+        {"original_text": "Finn kaffe og te", "intent": "product_search", "items": [
+            {"text": "Finn kaffe", "constraints": []},
+        ]},
+        {"original_text": "Finn kaffe og te", "intent": "product_search", "items": [
+            {"text": "kaffe", "constraints": ["økologisk"]},
+        ]},
+        {"original_text": "Finn kaffe og te", "intent": "uncertain", "items": []},
+    ],
+)
+async def test_oda_invalid_structured_request_asks_before_connecting(interpreted):
+    from src.chatbot import Chatbot
+
+    class FakeInterpreter:
+        async def interpret(self, original_text):
+            return interpreted
+
+    def forbidden_runtime(**_kwargs):
+        raise AssertionError("Invalid interpretation must not open the Oda runtime")
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = FakeInterpreter()
+    chatbot.oda_runtime_factory = forbidden_runtime
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat("Finn kaffe og te", agent_id="oda")
+
+    assert "presisere" in result.content.casefold()
+    assert result.tool_executions == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("text", "intent", "items"),
+    [
+        ("Epler og bananer", "product_search", ["epler", "bananer"]),
+        (
+            "Finn ris, bønner og paprika",
+            "product_search",
+            ["ris", "bønner", "paprika"],
+        ),
+        (
+            "Kaffe, te, sukker og havremelk",
+            "product_search",
+            ["kaffe", "te", "sukker", "havremelk"],
+        ),
+        (
+            "Kan du finne kaffe, te, sukker og havremelk hos Oda?",
+            "product_search",
+            ["kaffe", "te", "sukker", "havremelk"],
+        ),
+        (
+            "Brød, kumelk, egg og frossen pizza",
+            "product_search",
+            ["brød", "kumelk", "egg", "frossen pizza"],
+        ),
+        (
+            "Finn oppskrift med ris, bønner og paprika",
+            "recipe_search",
+            ["ris", "bønner", "paprika"],
+        ),
+    ],
+    ids=["epler", "ris", "kaffe", "naturlig-spørsmål", "pizza", "oppskrift"],
+)
+async def test_oda_structured_request_routes_interpreted_items(text, intent, items):
+    from src.agent_loop import AgentLoop
+    from src.chatbot import Chatbot
+    from src.tools.registry import ToolDefinition, ToolRegistry
+
+    events = []
+    structured_request = {
+        "original_text": text,
+        "intent": intent,
+        "items": [{"text": item, "constraints": []} for item in items],
+    }
+
+    class FakeInterpreter:
+        async def interpret(self, original_text):
+            events.append(("interpret", original_text))
+            return structured_request
+
+    async def product_search(queries):
+        events.append(("product_search", list(queries)))
+        return {
+            "result": [{"query": query, "products": []} for query in queries],
+        }
+
+    async def recipe_search(query):
+        events.append(("recipe_search", query))
+        return {"recipes": []}
+
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="product_search",
+        description="Synthetic product search",
+        parameters={
+            "type": "object",
+            "properties": {"queries": {"type": "array", "items": {"type": "string"}}},
+            "required": ["queries"],
+        },
+        handler=product_search,
+    ))
+    registry.register(ToolDefinition(
+        name="recipe_search",
+        description="Synthetic recipe search",
+        parameters={
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        },
+        handler=recipe_search,
+    ))
+
+    class FakeOdaRuntime:
+        async def __aenter__(self):
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+    class FakeModel:
+        def chat(self, *, model, messages, tools):
+            if intent == "recipe_search" and not any(
+                message["role"] == "tool" for message in messages
+            ):
+                return {"message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "function": {
+                            "name": "recipe_search",
+                            "arguments": {"query": "ris, bønner og paprika"},
+                        },
+                    }],
+                }}
+            return {"message": {"role": "assistant", "content": "Ingen treff."}}
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = FakeInterpreter()
+    chatbot.oda_runtime_factory = FakeOdaRuntime
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model",
+        registry=oda_registry,
+        chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    await chatbot.agent_chat(text, agent_id="oda")
+
+    assert events and events[0] == ("interpret", text)
+    assert structured_request["original_text"] == text
+    assert structured_request["intent"] == intent
+    assert structured_request["items"] == [
+        {"text": item, "constraints": []} for item in items
+    ]
+    tool_events = events[1:]
+    if intent == "product_search":
+        assert all(name == "product_search" for name, _ in tool_events)
+        assert [
+            query.casefold()
+            for _, queries in tool_events
+            for query in queries
+        ] == items
+    else:
+        assert tool_events == [("recipe_search", "ris, bønner og paprika")]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("shopping_list", [True, False])
+async def test_oda_shopping_list_uses_products_not_recipes(shopping_list):
+    from src.agent_loop import AgentLoop
+    from src.chatbot import Chatbot
+    from src.tools.registry import ToolDefinition, ToolRegistry
+
+    products = {
+        "brød": {"name": "Test Grovbrød", "price": "35.00"},
+        "kumelk": {"name": "Test Lettmelk", "price": "20.00"},
+        "egg": {"name": "Test Egg", "price": "45.00"},
+        "frossen pizza": {"name": "Test Pizza", "category": "Frossen pizza", "price": "55.00"},
+    }
+    calls = []
+
+    async def product_search(queries):
+        calls.append(("product_search", list(queries)))
+        return {
+            "result": [
+                {"query": query, "products": [products[query.casefold()]]}
+                for query in queries
+            ],
+        }
+
+    async def recipe_search(query):
+        calls.append(("recipe_search", query))
+        return {"recipes": []}
+
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="product_search",
+        description="Synthetic product search",
+        parameters={
+            "type": "object",
+            "properties": {"queries": {"type": "array", "items": {"type": "string"}}},
+            "required": ["queries"],
+        },
+        handler=product_search,
+    ))
+    registry.register(ToolDefinition(
+        name="recipe_search",
+        description="Synthetic recipe search",
+        parameters={
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        },
+        handler=recipe_search,
+    ))
+
+    class FakeOdaRuntime:
+        async def __aenter__(self):
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+    class FakeModel:
+        def chat(self, *, model, messages, tools):
+            if not any(message["role"] == "tool" for message in messages):
+                return {"message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "function": {
+                            "name": "recipe_search",
+                            "arguments": {"query": "pumpkin spice latte"},
+                        },
+                    }],
+                }}
+            return {"message": {"role": "assistant", "content": "Ingen oppskrifter."}}
+
+    chatbot = object.__new__(Chatbot)
+    if shopping_list:
+        chatbot.oda_request_interpreter = _fake_oda_interpreter(
+            "Brød", "kumelk", "egg", "frossen pizza",
+        )
+    else:
+        chatbot.oda_request_interpreter = _fake_oda_interpreter(
+            "pumpkin spice latte", intent="recipe_search",
+        )
+    chatbot.oda_runtime_factory = FakeOdaRuntime
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model",
+        registry=oda_registry,
+        chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    message = (
+        "Brød, kumelk, egg og frossen pizza"
+        if shopping_list
+        else "Finn oppskrift på pumpkin spice latte"
+    )
+    result = await chatbot.agent_chat(message, agent_id="oda")
+
+    if not shopping_list:
+        assert calls == [("recipe_search", "pumpkin spice latte")]
+        assert result.content == "Ingen oppskrifter."
+        return
+
+    assert calls == [
+        ("product_search", ["Brød"]),
+        ("product_search", ["kumelk"]),
+        ("product_search", ["egg"]),
+        ("product_search", ["frossen pizza"]),
+    ]
+    assert result.content.splitlines() == [
+        f"{query}: {products[query.casefold()]['name']} — "
+        f"{products[query.casefold()]['price']}"
+        for query in ["Brød", "kumelk", "egg", "frossen pizza"]
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "repair_response",
+    [
+        "Egg: Synthetic Egg 12 stk — 45.00\nMelk: Synthetic Lettmelk — 20.00",
+        (
+            "Brød: Oppdiktet Brød — 35.00\n"
+            "Melk: Synthetic Lettmelk — 20.00\nEgg: Synthetic Egg 12 stk — 45.00"
+        ),
+        (
+            "Brød: Synthetic Grovbrød — 135.00\n"
+            "Melk: Synthetic Lettmelk — 20.00\nEgg: Synthetic Egg 12 stk — 45.00"
+        ),
+        (
+            "Brød: Synthetic Lettmelk — 20.00\n"
+            "Melk: Synthetic Lettmelk — 20.00\nEgg: Synthetic Egg 12 stk — 45.00"
+        ),
+        "Brød: Oppdiktet produkt til 99 kroner\nMangler egg",
+    ],
+    ids=["incomplete", "invented-product", "wrong-price", "wrong-group", "unstructured"],
+)
+async def test_oda_multi_product_incomplete_repair_does_not_silently_omit_group(
+    repair_response,
+):
+    import json
+    from copy import deepcopy
+
+    from src.agent_loop import AgentLoop
+    from src.chatbot import Chatbot
+    from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
+    from src.oda_tools import create_oda_tool_registry
+
+    user_message = (
+        "Finn brød, melk og egg hos Oda.\n"
+        "Vis minst ett faktisk produkt med navn og pris\n"
+        "for hver varegruppe. Ikke legg noe i handlekurven."
+    )
+    product_groups = [
+        {
+            "query": "brød",
+            "products": [{"name": "Synthetic Grovbrød", "price": "35.00"}],
+        },
+        {
+            "query": "melk",
+            "products": [{"name": "Synthetic Lettmelk", "price": "20.00"}],
+        },
+        {
+            "query": "egg",
+            "products": [{"name": "Synthetic Egg 12 stk", "price": "45.00"}],
+        },
+    ]
+    search_calls = []
+    model_calls = []
+
+    class FakeOdaClient:
+        async def call_tool(self, name, arguments):
+            assert name == "product_search"
+            queries = list(arguments["queries"])
+            search_calls.append(queries)
+            return {
+                "result": [
+                    group
+                    for group in product_groups
+                    if group["query"] in queries
+                ],
+            }
+
+    tool_definitions = []
+    for tool_name in sorted(ODA_READ_ONLY_TOOLS | ODA_WRITE_TOOLS):
+        if tool_name == "product_search":
+            schema = {
+                "type": "object",
+                "properties": {
+                    "queries": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                },
+                "required": ["queries"],
+            }
+        else:
+            schema = {"type": "object", "properties": {}}
+        tool_definitions.append({
+            "name": tool_name,
+            "description": f"Synthetic definition for {tool_name}.",
+            "input_schema": schema,
+        })
+
+    registry = create_oda_tool_registry(
+        client=FakeOdaClient(),
+        tool_definitions=tool_definitions,
+    )
+
+    class FakeOdaRuntime:
+        async def __aenter__(self):
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+    class FakeModel:
+        responses = [
+            "Vent litt",
+            "Egg: Synthetic Egg 12 stk — 45.00",
+            repair_response,
+        ]
+
+        def chat(self, *, model, messages, tools):
+            model_calls.append(deepcopy(messages))
+            return {
+                "message": {
+                    "role": "assistant",
+                    "content": self.responses[len(model_calls) - 1],
+                },
+            }
+
+    model = FakeModel()
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = _fake_oda_interpreter("brød", "melk", "egg")
+    chatbot.oda_runtime_factory = FakeOdaRuntime
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model",
+        registry=oda_registry,
+        chat_model=model,
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat(user_message, agent_id="oda")
+
+    def product_groups_seen(messages):
+        return {
+            group["query"]
+            for message in messages
+            if message.get("role") == "tool"
+            and message.get("tool_name") == "product_search"
+            for group in json.loads(message["content"]).get("result", [])
+        }
+
+    expected_groups = {"brød", "melk", "egg"}
+    assert search_calls == [["brød"], ["melk"], ["egg"]]
+    assert product_groups_seen(model_calls[1]) == expected_groups
+    assert product_groups_seen(model_calls[2]) == expected_groups
+
+    final_answer = result.content
+    normalized_answer = final_answer.casefold()
+    valid_product_lines = {
+        f"{group['query']}: {product['name']} — {product['price']}".casefold()
+        for group in product_groups
+        for product in group["products"]
+    }
+    valid_missing_lines = {
+        f"{group['query']}: {message}".casefold()
+        for group in product_groups
+        for message in (
+            "Ingen resultater.",
+            "Ingen treff.",
+            "Ingen verifiserte produktresultater.",
+            "Ingen verifiserte melkeprodukter funnet.",
+        )
+    }
+    answer_lines = {line.strip() for line in normalized_answer.splitlines() if line.strip()}
+    missing_groups = set()
+    for line in answer_lines:
+        if line.startswith("manglende varegrupper:"):
+            missing_groups.update(
+                item.strip().rstrip(".")
+                for item in line.split(":", 1)[1].split(",")
+            )
+        else:
+            assert line in valid_product_lines | valid_missing_lines, final_answer
+            if line in valid_missing_lines:
+                missing_groups.add(line.split(":", 1)[0])
+
+    assert missing_groups <= expected_groups
+    complete_answer = valid_product_lines <= answer_lines
+    missing_group_report = "brød" in missing_groups
+    assert complete_answer or missing_group_report, final_answer
+
+
+@pytest.mark.anyio
+async def test_oda_multi_product_search_supports_multiword_groups():
+    from src.agent_loop import AgentLoop
+    from src.chatbot import Chatbot
+    from src.tools.registry import ToolDefinition, ToolRegistry
+
+    user_message = (
+        "Finn brød, vanlig kumelk og egg hos Oda.\n"
+        "Vis minst ett faktisk produkt med navn og pris\n"
+        "for hver varegruppe. Ikke legg noe i handlekurven."
+    )
+    product_groups = {
+        "brød": [{"name": "Test Grovbrød", "price": "35.00"}],
+        "vanlig kumelk": [
+            {"name": "Test Havredrikk", "price": "29.00"},
+            {"name": "Test Lettmelk", "price": "20.00"},
+        ],
+        "egg": [{"name": "Test Egg", "price": "45.00"}],
+    }
+    search_calls = []
+
+    async def product_search(queries):
+        search_calls.extend(queries)
+        return {
+            "result": [
+                {"query": query, "products": product_groups[query]}
+                for query in queries
+            ],
+        }
+
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="product_search",
+        description="Synthetic read-only product search",
+        parameters={
+            "type": "object",
+            "properties": {"queries": {"type": "array", "items": {"type": "string"}}},
+            "required": ["queries"],
+        },
+        handler=product_search,
+    ))
+
+    class FakeOdaRuntime:
+        async def __aenter__(self):
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+    class FakeModel:
+        def __init__(self):
+            self.calls = 0
+
+        def chat(self, *, model, messages, tools):
+            self.calls += 1
+            if self.calls == 1:
+                return {"message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "function": {
+                            "name": "product_search",
+                            "arguments": {"queries": ["egg"]},
+                        },
+                    }],
+                }}
+            return {"message": {
+                "role": "assistant",
+                "content": "Egg: Test Egg — 45.00",
+            }}
+
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = _fake_oda_interpreter(
+        "brød", "vanlig kumelk", "egg",
+    )
+    chatbot.oda_runtime_factory = FakeOdaRuntime
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model",
+        registry=oda_registry,
+        chat_model=FakeModel(),
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat(user_message, agent_id="oda")
+
+    assert search_calls == ["egg", "brød", "vanlig kumelk"]
+    assert "brød: Test Grovbrød — 35.00" in result.content
+    assert "vanlig kumelk: Test Lettmelk — 20.00" in result.content
+    assert "egg: Test Egg — 45.00" in result.content
+    assert "Test Havredrikk" not in result.content
+
+
+@pytest.mark.anyio
+async def test_oda_multi_product_prefers_dairy_milk_over_plant_drinks():
+    from copy import deepcopy
+
+    from src.agent_loop import AgentLoop
+    from src.chatbot import Chatbot
+    from src.oda_mcp import ODA_READ_ONLY_TOOLS, ODA_WRITE_TOOLS
+    from src.oda_tools import create_oda_tool_registry
+
+    user_message = (
+        "Finn brød, melk og egg hos Oda. "
+        "Vis produktnavn og pris for hver varegruppe."
+    )
+    product_groups = [
+        {
+            "query": "brød",
+            "products": [{
+                "name": "Korn Bakeri Grov formkneipp",
+                "category": "Brød",
+                "price": "36.90",
+            }],
+        },
+        {
+            "query": "melk",
+            "products": [
+                {
+                    "name": "OATLY Havredrikk Barista Edition",
+                    "category": "Plantebaserte drikker",
+                    "price": "29.90",
+                },
+                {
+                    "name": "TINE Lettmelk",
+                    "category": "Melk",
+                    "price": "22.90",
+                },
+            ],
+        },
+        {
+            "query": "egg",
+            "products": [{
+                "name": "Prior Store egg",
+                "category": "Egg",
+                "price": "42.90",
+            }],
+        },
+    ]
+    search_calls = []
+    model_calls = []
+
+    class FakeOdaClient:
+        async def call_tool(self, name, arguments):
+            assert name == "product_search"
+            queries = list(arguments["queries"])
+            search_calls.append(queries)
+            return {
+                "result": [
+                    group
+                    for group in product_groups
+                    if group["query"] in queries
+                ],
+            }
+
+    tool_definitions = []
+    for tool_name in sorted(ODA_READ_ONLY_TOOLS | ODA_WRITE_TOOLS):
+        if tool_name == "product_search":
+            schema = {
+                "type": "object",
+                "properties": {
+                    "queries": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                },
+                "required": ["queries"],
+            }
+        else:
+            schema = {"type": "object", "properties": {}}
+        tool_definitions.append({
+            "name": tool_name,
+            "description": f"Synthetic definition for {tool_name}.",
+            "input_schema": schema,
+        })
+
+    registry = create_oda_tool_registry(
+        client=FakeOdaClient(),
+        tool_definitions=tool_definitions,
+    )
+
+    class FakeOdaRuntime:
+        async def __aenter__(self):
+            self.registry = registry
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+    class FakeModel:
+        responses = [
+            "Vent litt",
+            "Egg: Prior Store egg — 42.90",
+            (
+                "Brød: Korn Bakeri Grov formkneipp — 36.90\n"
+                "Melk: OATLY Havredrikk Barista Edition — 29.90\n"
+                "Egg: Prior Store egg — 42.90"
+            ),
+        ]
+
+        def chat(self, *, model, messages, tools):
+            model_calls.append(deepcopy(messages))
+            return {
+                "message": {
+                    "role": "assistant",
+                    "content": self.responses[len(model_calls) - 1],
+                },
+            }
+
+    model = FakeModel()
+    chatbot = object.__new__(Chatbot)
+    chatbot.oda_request_interpreter = _fake_oda_interpreter("brød", "melk", "egg")
+    chatbot.oda_runtime_factory = FakeOdaRuntime
+    chatbot.oda_loop_factory = lambda oda_registry: AgentLoop(
+        model="test-model",
+        registry=oda_registry,
+        chat_model=model,
+    )
+    chatbot._begin_chat_turn = lambda user_input, *, agent_id=None: [
+        {"role": "user", "content": user_input}
+    ]
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = lambda content: None
+
+    result = await chatbot.agent_chat(user_message, agent_id="oda")
+
+    final_answer = result.content
+    normalized_answer = final_answer.casefold()
+    assert search_calls == [["brød"], ["melk"], ["egg"]]
+    assert "brød: korn bakeri grov formkneipp — 36.90" in normalized_answer
+    assert "melk: tine lettmelk — 22.90" in normalized_answer
+    assert "egg: prior store egg — 42.90" in normalized_answer
+
+    milk_line = next(
+        line for line in final_answer.splitlines()
+        if line.casefold().startswith("melk:")
+    )
+    assert "oatly" not in milk_line.casefold()
+
+    if "oatly" in normalized_answer:
+        assert any(
+            "oatly" in line.casefold()
+            and (
+                "plantebasert" in line.casefold()
+                or "plant-based" in line.casefold()
+            )
+            for line in final_answer.splitlines()
+        )
+
+    valid_pairs = {
+        (
+            product["name"].casefold(),
+            product["price"].casefold(),
+        )
+        for group in product_groups
+        for product in group["products"]
+    }
+    for line in final_answer.splitlines():
+        if ":" in line and "—" in line:
+            name_and_price = line.split(":", 1)[1].split("—", 1)
+            assert (
+                name_and_price[0].strip().casefold(),
+                name_and_price[1].strip().casefold(),
+            ) in valid_pairs
