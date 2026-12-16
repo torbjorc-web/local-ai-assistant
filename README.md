@@ -192,9 +192,19 @@ Login is blocked for 15 minutes after five failed attempts within 15 minutes.
 The limit is global within each server process; one client can therefore block
 other users, and separate processes do not share the limit. A restart resets it.
 
-This is an initial session mechanism, not complete access control: existing
-endpoints do not require a session, and the job approval API remains blocked.
-Never expose the credentials in frontend code.
+This is an initial session mechanism, not complete access control: most
+endpoints do not require a session. Job approval endpoints additionally require
+the authenticated session and `JOB_APPROVAL_API_KEY`.
+
+The approval API has no built-in user interface. A trusted client must call
+`POST /job-approvals/{proposal_id}/confirmation` only after the user explicitly
+chooses to confirm that proposal, then use the short-lived token returned by
+that endpoint for `POST /job-approvals/{proposal_id}/approve`. The server
+validates the session, proposal, expiration, and single-use token, but cannot
+independently prove that a human gesture occurred. Approval endpoints are not
+available as model tools. Keep the API key out of frontend bundles and model
+context; route requests through a trusted client that enforces the user-action
+boundary. Confirmation-token issuance does not write to the jobs database.
 
 ### OCR on Windows
 

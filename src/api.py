@@ -11,11 +11,13 @@ from fastapi import (
     Header,
     HTTPException,
     Query,
+    Request,
     UploadFile,
     status,
 )
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, StrictBool
 
 from src.agent_loop import (
     AgentLoopError,
@@ -23,7 +25,10 @@ from src.agent_loop import (
     AgentPermissionError,
     AgentToolError,
 )
-from src.auth import router as auth_router
+from src.auth import (
+    get_authenticated_session,
+    router as auth_router,
+)
 from src.config import (
     DOCUMENTS_PATH,
     MAX_UPLOAD_SIZE,
@@ -31,7 +36,15 @@ from src.config import (
     SUPPORTED_DOCUMENT_EXTENSIONS,
 )
 from src.chatbot import Chatbot
-from src.job_agent import create_job_agent_runtime
+from src.job_agent import (
+    create_job_agent_runtime,
+    get_job_database_path,
+)
+from src.job_approval import (
+    CONFIRMATION_TOKEN_TTL_SECONDS,
+    InvalidJobApprovalConfirmation,
+    JobApprovalQueue,
+)
 from src.schemas import (
     AgentChatRequest,
     AgentChatResponse,
@@ -64,6 +77,15 @@ from src.services import (
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = PROJECT_ROOT / "web"
+JOB_APPROVAL_ACTION = "approve_job_proposal"
+
+
+class JobApprovalConfirmationRequest(BaseModel):
+    confirmed: StrictBool
+
+
+class JobApprovalRequest(BaseModel):
+    confirmation_token: str | None = None
 
 
 app = FastAPI(
@@ -111,6 +133,47 @@ ChatbotDependency = Annotated[
 ]
 
 
+def _require_job_approval_authentication(
+    request: Request,
+    api_key: str | None,
+) -> str:
+    _, session_hash = get_authenticated_session(request)
+    expected_key = os.getenv("JOB_APPROVAL_API_KEY")
+
+    if (
+        not expected_key
+        or not api_key
+        or not secrets.compare_digest(
+            api_key.encode("utf-8"),
+            expected_key.encode("utf-8"),
+        )
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required.",
+        )
+
+    return session_hash
+
+
+def _get_job_approval_queue() -> JobApprovalQueue:
+    queue = getattr(app.state, "job_approval_queue", None)
+    if queue is not None:
+        return queue
+
+    try:
+        db_path = get_job_database_path()
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Job approval queue is unavailable.",
+        ) from error
+
+    queue = JobApprovalQueue(db_path=db_path)
+    app.state.job_approval_queue = queue
+    return queue
+
+
 @app.get("/job-agent/readiness")
 async def job_agent_readiness(
     chatbot: ChatbotDependency,
@@ -130,30 +193,101 @@ async def job_agent_readiness(
 )
 async def approve_job_proposal(
     proposal_id: str,
+    request: Request,
+    approval: JobApprovalRequest | None = None,
     x_job_approval_key: str | None = Header(
         default=None,
         alias="X-Job-Approval-Key",
     ),
 ):
-    expected_key = os.getenv("JOB_APPROVAL_API_KEY")
-
-    if (
-        not expected_key
-        or not x_job_approval_key
-        or not secrets.compare_digest(
-            x_job_approval_key.encode("utf-8"),
-            expected_key.encode("utf-8"),
-        )
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required.",
-        )
-
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="Explicit approval required.",
+    session_hash = _require_job_approval_authentication(
+        request,
+        x_job_approval_key,
     )
+    if approval is None or not approval.confirmation_token:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Explicit approval required.",
+        )
+
+    queue = _get_job_approval_queue()
+    try:
+        return queue.approve_with_confirmation(
+            proposal_id=proposal_id,
+            confirmation_token=approval.confirmation_token,
+            session_hash=session_hash,
+            action=JOB_APPROVAL_ACTION,
+        )
+    except InvalidJobApprovalConfirmation as error:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid or expired confirmation.",
+        ) from error
+    except ValueError as error:
+        if str(error) == "proposal not found":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Approval proposal not found.",
+            ) from error
+        if str(error) in {
+            "proposal already approved",
+            "job already exists",
+        }:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Approval proposal is no longer available.",
+            ) from error
+        raise
+
+
+@app.post(
+    "/job-approvals/{proposal_id}/confirmation",
+    tags=["JobAgent"],
+)
+async def confirm_job_proposal(
+    proposal_id: str,
+    request: Request,
+    confirmation: JobApprovalConfirmationRequest,
+    x_job_approval_key: str | None = Header(
+        default=None,
+        alias="X-Job-Approval-Key",
+    ),
+):
+    session_hash = _require_job_approval_authentication(
+        request,
+        x_job_approval_key,
+    )
+    if confirmation.confirmed is not True:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Explicit confirmation is required.",
+        )
+
+    queue = _get_job_approval_queue()
+    try:
+        token = queue.issue_confirmation_token(
+            proposal_id=proposal_id,
+            session_hash=session_hash,
+            action=JOB_APPROVAL_ACTION,
+        )
+    except ValueError as error:
+        if str(error) == "proposal not found":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Approval proposal not found.",
+            ) from error
+        if str(error) == "proposal already approved":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Approval proposal is no longer available.",
+            ) from error
+        raise
+
+    return {
+        "proposal_id": proposal_id,
+        "confirmation_token": token,
+        "expires_in": CONFIRMATION_TOKEN_TTL_SECONDS,
+    }
 
 
 @app.get(

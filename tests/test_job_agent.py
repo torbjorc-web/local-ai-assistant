@@ -3193,6 +3193,23 @@ def test_job_agent_registry_is_isolated_from_project_tools(
     assert "project_run_tests" not in registry.names()
 
 
+def test_job_agent_registry_does_not_expose_approval_endpoints_as_tools(
+    tmp_path,
+):
+    from src.tools import create_job_agent_tool_registry
+
+    registry = create_job_agent_tool_registry(
+        db_path=tmp_path / "jobs.db",
+    )
+
+    assert not any(
+        "approval" in name.lower()
+        or "confirmation" in name.lower()
+        or "approve" in name.lower()
+        for name in registry.names()
+    )
+
+
 def test_job_agent_registry_exposes_read_only_candidate_profile_tool(
     tmp_path,
     monkeypatch,
@@ -15685,6 +15702,124 @@ def test_search_jobs_keeps_google_fallback_and_general_results():
     )
 
     assert {result["url"] for result in results} == {finn_url, general_url}
+
+
+def test_failed_approval_does_not_create_missing_jobs_database(tmp_path):
+    from src.job_approval import (
+        InvalidJobApprovalConfirmation,
+        JobApprovalQueue,
+    )
+
+    db_path = tmp_path / "jobs.db"
+    queue = JobApprovalQueue(
+        db_path=db_path,
+        queue_path=tmp_path / "approvals.db",
+    )
+    proposal = queue.propose({
+        "position": "Systemforvalter",
+        "company_name": "Test AS",
+        "job_url": "https://example.test/job",
+    })
+
+    with pytest.raises(InvalidJobApprovalConfirmation):
+        queue.approve_with_confirmation(
+            proposal_id=proposal["proposal_id"],
+            confirmation_token="invalid-token",
+            session_hash="test-session",
+            action="approve_job_proposal",
+        )
+
+    assert queue.get_proposal(proposal["proposal_id"])["status"] == "pending"
+    assert not db_path.exists()
+
+
+def test_job_approval_rejects_wal_mode_for_cross_database_atomicity(tmp_path):
+    import hashlib
+    import sqlite3
+
+    from src.job_approval import (
+        InvalidJobApprovalConfirmation,
+        JobApprovalQueue,
+    )
+
+    db_path = tmp_path / "jobs.db"
+    queue_path = tmp_path / "approvals.db"
+    with sqlite3.connect(db_path) as connection:
+        journal_mode = connection.execute(
+            "PRAGMA journal_mode=WAL"
+        ).fetchone()[0]
+        connection.execute("""
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Location TEXT,
+                JobURL TEXT UNIQUE
+            )
+        """)
+    assert journal_mode.lower() == "wal"
+
+    queue = JobApprovalQueue(
+        db_path=db_path,
+        queue_path=queue_path,
+    )
+    proposal = queue.propose({
+        "position": "Systemforvalter",
+        "company_name": "Test AS",
+        "job_url": "https://example.test/wal-job",
+    })
+    session_hash = "test-session"
+    confirmation_token = queue.issue_confirmation_token(
+        proposal_id=proposal["proposal_id"],
+        session_hash=session_hash,
+        action="approve_job_proposal",
+    )
+
+    try:
+        queue.approve_with_confirmation(
+            proposal_id=proposal["proposal_id"],
+            confirmation_token=confirmation_token,
+            session_hash=session_hash,
+            action="approve_job_proposal",
+        )
+    except InvalidJobApprovalConfirmation:
+        approval_rejected = True
+    else:
+        approval_rejected = False
+
+    token_hash = hashlib.sha256(
+        confirmation_token.encode("utf-8")
+    ).hexdigest()
+    with sqlite3.connect(db_path) as connection:
+        actual_journal_mode = connection.execute(
+            "PRAGMA journal_mode"
+        ).fetchone()[0]
+        job_count = connection.execute(
+            "SELECT COUNT(*) FROM jobs"
+        ).fetchone()[0]
+    with sqlite3.connect(queue_path) as connection:
+        proposal_status = connection.execute(
+            "SELECT status FROM proposals WHERE proposal_id = ?",
+            (proposal["proposal_id"],),
+        ).fetchone()[0]
+        token_count = connection.execute(
+            "SELECT COUNT(*) FROM confirmations WHERE token_hash = ?",
+            (token_hash,),
+        ).fetchone()[0]
+
+    assert {
+        "journal_mode": actual_journal_mode.lower(),
+        "approval_rejected": approval_rejected,
+        "job_count": job_count,
+        "proposal_status": proposal_status,
+        "token_count": token_count,
+    } == {
+        "journal_mode": "wal",
+        "approval_rejected": True,
+        "job_count": 0,
+        "proposal_status": "pending",
+        "token_count": 1,
+    }
 
 
 def test_job_candidate_requires_explicit_approval(tmp_path):

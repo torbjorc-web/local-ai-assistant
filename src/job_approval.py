@@ -1,15 +1,25 @@
 """Persistent proposal queue for job registrations.
 
-This is an internal storage component, NOT an authorization boundary.
-Only a separately authenticated and explicitly approved application action
-should call ``approve``. No agent tools or API routes are exposed here.
+This is an internal storage component, not an authorization boundary.
+Callers must authenticate users and require explicit approval before writes.
 """
 
 from __future__ import annotations
 
+import hashlib
+import secrets
 import sqlite3
+import time
 from pathlib import Path
 from uuid import uuid4
+
+
+CONFIRMATION_TOKEN_TTL_SECONDS = 300
+_SAFE_JOURNAL_MODES = frozenset({"delete", "truncate", "persist"})
+
+
+class InvalidJobApprovalConfirmation(ValueError):
+    pass
 
 
 class JobApprovalQueue:
@@ -46,6 +56,15 @@ class JobApprovalQueue:
             }
             if "location" not in columns:
                 con.execute("ALTER TABLE proposals ADD COLUMN location TEXT")
+            con.execute("""
+                CREATE TABLE IF NOT EXISTS confirmations (
+                    token_hash TEXT PRIMARY KEY,
+                    proposal_id TEXT NOT NULL,
+                    session_hash TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    expires_at REAL NOT NULL
+                )
+            """)
 
     def propose(self, candidate: dict) -> dict:
         position = candidate["position"]
@@ -99,8 +118,154 @@ class JobApprovalQueue:
             ).fetchone()
         return dict(row) if row else None
 
+    def issue_confirmation_token(
+        self,
+        *,
+        proposal_id: str,
+        session_hash: str,
+        action: str,
+    ) -> str:
+        token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(
+            token.encode("utf-8")
+        ).hexdigest()
+        expires_at = time.time() + CONFIRMATION_TOKEN_TTL_SECONDS
+
+        with sqlite3.connect(self.queue_path, timeout=15) as con:
+            con.execute("BEGIN IMMEDIATE")
+            proposal = con.execute(
+                """
+                SELECT status
+                FROM proposals
+                WHERE proposal_id = ?
+                """,
+                (proposal_id,),
+            ).fetchone()
+            if proposal is None:
+                raise ValueError("proposal not found")
+            if proposal[0] != "pending":
+                raise ValueError("proposal already approved")
+
+            con.execute(
+                """
+                INSERT INTO confirmations (
+                    token_hash,
+                    proposal_id,
+                    session_hash,
+                    action,
+                    expires_at
+                )
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    token_hash,
+                    proposal_id,
+                    session_hash,
+                    action,
+                    expires_at,
+                ),
+            )
+
+        return token
+
+    def approve_with_confirmation(
+        self,
+        *,
+        proposal_id: str,
+        confirmation_token: str,
+        session_hash: str,
+        action: str,
+    ) -> dict:
+        token_hash = hashlib.sha256(
+            confirmation_token.encode("utf-8")
+        ).hexdigest()
+
+        db_uri = f"{self.db_path.resolve().as_uri()}?mode=rw"
+        try:
+            connection = sqlite3.connect(
+                db_uri,
+                uri=True,
+                timeout=15,
+            )
+        except sqlite3.OperationalError as error:
+            if not self.db_path.exists():
+                raise InvalidJobApprovalConfirmation(
+                    "Job database is unavailable."
+                ) from error
+            raise
+
+        with connection as con:
+            con.row_factory = sqlite3.Row
+            con.execute(
+                "ATTACH DATABASE ? AS approval_queue",
+                (str(self.queue_path),),
+            )
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                journal_modes = []
+                for schema in ("main", "approval_queue"):
+                    row = con.execute(
+                        f"PRAGMA {schema}.journal_mode"
+                    ).fetchone()
+                    journal_modes.append(
+                        row[0].lower()
+                        if row is not None and isinstance(row[0], str)
+                        else None
+                    )
+                if any(
+                    mode not in _SAFE_JOURNAL_MODES
+                    for mode in journal_modes
+                ):
+                    raise InvalidJobApprovalConfirmation(
+                        "Unsafe SQLite journal mode."
+                    )
+
+                confirmation = con.execute(
+                    """
+                    SELECT proposal_id, session_hash, action, expires_at
+                    FROM approval_queue.confirmations
+                    WHERE token_hash = ?
+                    """,
+                    (token_hash,),
+                ).fetchone()
+                if (
+                    confirmation is None
+                    or confirmation["proposal_id"] != proposal_id
+                    or not secrets.compare_digest(
+                        confirmation["session_hash"],
+                        session_hash,
+                    )
+                    or confirmation["action"] != action
+                    or confirmation["expires_at"] <= time.time()
+                ):
+                    raise InvalidJobApprovalConfirmation(
+                        "Invalid or expired confirmation."
+                    )
+
+                result = self._approve_in_transaction(
+                    con,
+                    proposal_id,
+                )
+                deleted = con.execute(
+                    """
+                    DELETE FROM approval_queue.confirmations
+                    WHERE token_hash = ?
+                    """,
+                    (token_hash,),
+                )
+                if deleted.rowcount != 1:
+                    raise InvalidJobApprovalConfirmation(
+                        "Invalid or expired confirmation."
+                    )
+                con.commit()
+            except Exception:
+                con.rollback()
+                raise
+
+        return result
+
     def approve(self, *, proposal_id: str) -> dict:
-        """Consume a proposal once. Caller MUST verify user authorization first."""
+        """Approve for trusted internal callers; HTTP callers must use confirmation."""
         # Use one SQLite connection with ATTACH for a single transaction across
         # the job table and proposal queue (ordinary rollback journal mode).
         with sqlite3.connect(self.db_path, timeout=15) as con:
@@ -108,33 +273,64 @@ class JobApprovalQueue:
             con.execute("ATTACH DATABASE ? AS approval_queue", (str(self.queue_path),))
             con.execute("BEGIN IMMEDIATE")
             try:
-                row = con.execute(
-                    "SELECT * FROM approval_queue.proposals WHERE proposal_id = ?",
-                    (proposal_id,),
-                ).fetchone()
-                if row is None:
-                    raise ValueError("proposal not found")
-                if row["status"] != "pending":
-                    raise ValueError("proposal already approved")
-                existing = con.execute(
-                    "SELECT JobID FROM main.jobs WHERE JobURL = ? LIMIT 1",
-                    (row["job_url"],),
-                ).fetchone()
-                if existing is not None:
-                    raise ValueError("job already exists")
-                cursor = con.execute(
-                    "INSERT INTO main.jobs (Position, CompanyName, Location, JobURL) "
-                    "VALUES (?, ?, ?, ?)",
-                    (row["position"], row["company_name"], row["location"], row["job_url"]),
-                )
-                job_id = cursor.lastrowid
-                con.execute(
-                    "UPDATE approval_queue.proposals SET status = 'approved', job_id = ? "
-                    "WHERE proposal_id = ? AND status = 'pending'",
-                    (job_id, proposal_id),
+                result = self._approve_in_transaction(
+                    con,
+                    proposal_id,
                 )
                 con.commit()
             except Exception:
                 con.rollback()
                 raise
-        return {"proposal_id": proposal_id, "job_id": job_id, "status": "approved"}
+        return result
+
+    @staticmethod
+    def _approve_in_transaction(
+        connection: sqlite3.Connection,
+        proposal_id: str,
+    ) -> dict:
+        row = connection.execute(
+            """
+            SELECT *
+            FROM approval_queue.proposals
+            WHERE proposal_id = ?
+            """,
+            (proposal_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("proposal not found")
+        if row["status"] != "pending":
+            raise ValueError("proposal already approved")
+
+        existing = connection.execute(
+            "SELECT JobID FROM main.jobs WHERE JobURL = ? LIMIT 1",
+            (row["job_url"],),
+        ).fetchone()
+        if existing is not None:
+            raise ValueError("job already exists")
+
+        cursor = connection.execute(
+            """
+            INSERT INTO main.jobs (Position, CompanyName, Location, JobURL)
+            VALUES (?, ?, ?, ?)
+            """,
+            (
+                row["position"],
+                row["company_name"],
+                row["location"],
+                row["job_url"],
+            ),
+        )
+        job_id = cursor.lastrowid
+        connection.execute(
+            """
+            UPDATE approval_queue.proposals
+            SET status = 'approved', job_id = ?
+            WHERE proposal_id = ? AND status = 'pending'
+            """,
+            (job_id, proposal_id),
+        )
+        return {
+            "proposal_id": proposal_id,
+            "job_id": job_id,
+            "status": "approved",
+        }
