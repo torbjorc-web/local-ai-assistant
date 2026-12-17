@@ -5,9 +5,10 @@ import os
 import re
 import tomllib
 from dataclasses import dataclass
+from datetime import date
 from json import JSONDecodeError
 from pathlib import Path
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlencode, urljoin, urlparse
 
 from ollama import RequestError, ResponseError
 
@@ -613,6 +614,12 @@ def calculate_deadline_priority(
 ) -> int | None:
     deadline = job.get("deadline")
 
+    if isinstance(deadline, str):
+        try:
+            deadline = date.fromisoformat(deadline.strip())
+        except ValueError:
+            return None
+
     if deadline is None:
         return None
 
@@ -759,6 +766,54 @@ def build_job_search_queries(
         for location in locations
         for role in roles
     ]
+
+
+DIRECT_FINN_MAX_CANDIDATES_PER_QUERY = 10
+MAX_DIRECT_FINN_REQUESTS = 24
+
+
+def build_direct_finn_result_page_requests(
+    profile: dict,
+) -> list[dict]:
+    roles = profile.get("preferred_roles", [])
+    locations = profile.get("preferred_locations", [])
+
+    # Location-free role queries first, then role+location
+    # variants in role priority order, until the budget is used.
+    queries = list(roles)
+    queries.extend(
+        f"{role} {location}"
+        for role in roles
+        for location in locations
+    )
+
+    requests = []
+    seen_queries = set()
+
+    for query in queries:
+        key = query.casefold()
+
+        if key in seen_queries:
+            continue
+
+        seen_queries.add(key)
+        requests.append(
+            {
+                "query": query,
+                "page_url": (
+                    "https://www.finn.no/job/search?"
+                    + urlencode({"q": query})
+                ),
+                "max_candidates": (
+                    DIRECT_FINN_MAX_CANDIDATES_PER_QUERY
+                ),
+            }
+        )
+
+        if len(requests) >= MAX_DIRECT_FINN_REQUESTS:
+            break
+
+    return requests
 
 
 def find_job_advertisement(
@@ -1160,6 +1215,9 @@ def discover_job_candidates(
         result_page_requests is not None
         and search_jobs_func is search_jobs
     ):
+        result_page_requests.extend(
+            build_direct_finn_result_page_requests(profile)
+        )
         search_kwargs["result_page_requests"] = (
             result_page_requests
         )
@@ -1335,6 +1393,7 @@ async def evaluate_job_candidate(
     page_reader,
     db_path,
     candidate_profile: dict | None = None,
+    today=None,
 ) -> dict:
     from src.services.job_evaluation import evaluate_job_ad
 
@@ -1356,6 +1415,7 @@ async def evaluate_job_candidate(
         job_ad,
         db_path=db_path,
         candidate_profile=candidate_profile,
+        today=today,
     )
     result["verified"] = True
     return result
@@ -1366,6 +1426,7 @@ async def evaluate_arbeidsplassen_candidate(
     arbeidsplassen_provider,
     db_path,
     candidate_profile: dict | None = None,
+    today=None,
 ) -> dict:
     from src.services.job_evaluation import evaluate_job_ad
     from src.services.job_advertisement import (
@@ -1455,6 +1516,7 @@ async def evaluate_arbeidsplassen_candidate(
         job_ad,
         db_path=db_path,
         candidate_profile=candidate_profile,
+        today=today,
     )
     result["verified"] = True
     return result
@@ -1631,10 +1693,16 @@ def format_daily_job_recommendations(
 
         candidate = recommendation["candidate"]
 
+        title = (
+            candidate.get("title")
+            or candidate.get("position")
+            or "Ukjent stilling"
+        )
+
         lines = [
             recommendation["action"],
-            candidate["title"],
-            recommendation["reason"],
+            title,
+            recommendation.get("reason") or "",
         ]
 
         candidate_url = candidate.get("url")
@@ -1756,7 +1824,16 @@ async def run_daily_job_workflow(
         if candidate.get("url")
     }
 
+    read_page_urls = set()
+
     for request in result_page_requests:
+        page_key = request["page_url"].casefold()
+
+        if page_key in read_page_urls:
+            continue
+
+        read_page_urls.add(page_key)
+
         try:
             discovered_candidates = (
                 await read_finn_result_page_candidates_func(
@@ -1870,6 +1947,14 @@ async def run_daily_job_workflow(
 
     for candidate in new_candidates:
         if candidate.get("source") == "arbeidsplassen":
+            arbeidsplassen_kwargs = {}
+
+            if (
+                evaluate_arbeidsplassen_candidate_func
+                is evaluate_arbeidsplassen_candidate
+            ):
+                arbeidsplassen_kwargs["today"] = today
+
             evaluation = (
                 await evaluate_arbeidsplassen_candidate_func(
                     candidate,
@@ -1878,14 +1963,21 @@ async def run_daily_job_workflow(
                     ),
                     db_path=db_path,
                     candidate_profile=candidate_profile,
+                    **arbeidsplassen_kwargs,
                 )
             )
         else:
+            web_kwargs = {}
+
+            if evaluate_candidate_func is evaluate_job_candidate:
+                web_kwargs["today"] = today
+
             evaluation = await evaluate_candidate_func(
                 candidate,
                 page_reader=page_reader,
                 db_path=db_path,
                 candidate_profile=candidate_profile,
+                **web_kwargs,
             )
 
         evaluated_candidates.append(

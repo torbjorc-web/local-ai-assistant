@@ -1,4 +1,6 @@
 ﻿def match_requirement(requirement: dict, candidate_profile: dict) -> dict:
+    from src.services.candidate_profile import split_compound_skill
+
     skill = requirement["skill"]
     required = requirement.get("required", False)
     minimum_years = requirement.get("minimum_years")
@@ -10,19 +12,23 @@
     elif skill_evidence and skill_evidence.get("status") == "documented":
         status = "matched"
     else:
-        parts = [
-            part.strip()
-            for part in skill.lower().replace("/", " og ").split(" og ")
-            if part.strip()
-        ]
+        parts = split_compound_skill(skill)
+        profile_skills = {
+            name.casefold(): evidence
+            for name, evidence in candidate_profile.get(
+                "skills", {}
+            ).items()
+        }
         documented_parts = [
             part
             for part in parts
-            if candidate_profile.get("skills", {}).get(part, {}).get("status")
+            if profile_skills.get(part.casefold(), {}).get("status")
             == "documented"
         ]
 
-        if len(parts) > 1 and documented_parts:
+        if len(parts) > 1 and len(documented_parts) == len(parts):
+            status = "matched"
+        elif len(parts) > 1 and documented_parts:
             status = "partial"
         else:
             status = "unknown"

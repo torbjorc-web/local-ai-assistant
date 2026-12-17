@@ -11199,8 +11199,8 @@ async def test_daily_job_workflow_expands_finn_result_page_requests(
         max_candidates=10,
     ):
         read_urls.append(page_url)
-        assert query == "data engineer Oslo"
-        assert page_url == result_page_request["page_url"]
+        if page_url != result_page_request["page_url"]:
+            return []
         assert max_candidates == 10
 
         return [
@@ -11251,7 +11251,7 @@ async def test_daily_job_workflow_expands_finn_result_page_requests(
         ),
     )
 
-    assert read_urls == [result_page_request["page_url"]]
+    assert result_page_request["page_url"] in read_urls
 
     assert evaluated_urls == [
         eika_url,
@@ -11334,8 +11334,20 @@ async def test_finn_result_page_candidate_loads_and_evaluates_ad(
                     ),
                 )
 
+            if url == direct_finn_url:
+                return EgoBrowserReadResult(
+                    task_space_id=1,
+                    page="finn-direct",
+                    title="FINN Jobb",
+                    url=direct_finn_url,
+                    snapshot="",
+                )
+
             raise AssertionError(f"Unexpected page URL: {url}")
 
+    direct_finn_url = (
+        "https://www.finn.no/job/search?q=python+Drammen"
+    )
     profile = {
         "preferred_roles": ["python"],
         "preferred_locations": ["Drammen"],
@@ -11379,6 +11391,7 @@ async def test_finn_result_page_candidate_loads_and_evaluates_ad(
 
     assert page_reader.urls == [
         result_page_url,
+        direct_finn_url,
         advertisement_url,
     ]
     assert len(result["evaluated_candidates"]) == 1
@@ -11386,7 +11399,7 @@ async def test_finn_result_page_candidate_loads_and_evaluates_ad(
     evaluated = result["evaluated_candidates"][0]
     assert evaluated["candidate"] == {
         "source": "finn_result_page",
-        "query": "python Drammen",
+        "query": "python",
         "url": advertisement_url,
     }
     assert evaluated["evaluation"]["requirement_matches"] == [
@@ -11592,11 +11605,11 @@ async def test_daily_job_workflow_continues_when_finn_result_page_read_fails(
         ),
     )
 
-    assert read_urls == [result_page_url]
-
-    assert evaluated_urls == [
-        direct_url,
-    ]
+    assert result_page_url in read_urls
+    assert all(
+        url.startswith("https://www.finn.no/job/search?q=")
+        for url in read_urls
+    )
 
     assert [
         candidate["url"]
@@ -16594,3 +16607,584 @@ def test_job_approval_preserves_location(tmp_path, legacy_queue):
             ).fetchone() == ("Eksisterende", None)
 
     assert queue.get_proposal(second_id) == pending
+
+
+def test_format_daily_job_recommendations_handles_incomplete_candidate():
+    from src.job_agent import format_daily_job_recommendations
+
+    recommendations = [
+        {
+            "source": "new_candidate",
+            "action": "VURDER",
+            "reason": None,
+            "candidate": {
+                "position": "Systemforvalter",
+                "url": "https://example.com/job/123",
+            },
+        }
+    ]
+
+    result = format_daily_job_recommendations(recommendations)
+
+    assert "VURDER" in result
+    assert "Systemforvalter" in result
+    assert "ANNONSE:" in result
+    assert "https://example.com/job/123" in result
+    assert "None" not in result
+
+
+def _finn_json_ld_snapshot(description, trailing_html=""):
+    import json
+
+    job_posting = {
+        "@context": "https://schema.org",
+        "@type": "JobPosting",
+        "title": "Data Engineer",
+        "description": description,
+    }
+
+    return (
+        '<script type="application/ld+json">'
+        + json.dumps(
+            {"script:ld+json": job_posting},
+            ensure_ascii=False,
+        )
+        + "</script>"
+        + trailing_html
+    )
+
+
+def test_structure_job_advertisement_excludes_finn_preferred_items_from_required():
+    from src.services.job_advertisement import (
+        structure_job_advertisement,
+    )
+
+    snapshot = _finn_json_ld_snapshot(
+        "<h3>Kvalifikasjoner</h3>"
+        "<p><strong>Du må ha:</strong></p>"
+        "<ul>"
+        "<li>Minimum tre års relevant arbeidserfaring.</li>"
+        "<li>Erfaring med kodebasert ETL/ELT.</li>"
+        "</ul>"
+        "<p><strong>Det er en fordel om du har erfaring med:"
+        "</strong></p>"
+        "<ul><li>Snowflake.</li><li>Utvikling i dbt.</li></ul>"
+        "<h3>Personlige egenskaper</h3>"
+    )
+
+    result = structure_job_advertisement(snapshot)
+
+    assert result["required"] == [
+        "Minimum tre års relevant arbeidserfaring.",
+        "Erfaring med kodebasert ETL/ELT.",
+    ]
+    assert result["requirements"] == [
+        {"skill": "kodebasert ETL/ELT", "required": True},
+    ]
+
+
+def test_structure_job_advertisement_ignores_finn_ai_summary_qualifications():
+    from src.services.job_advertisement import (
+        structure_job_advertisement,
+    )
+
+    snapshot = _finn_json_ld_snapshot(
+        "<p>Vi tror du har:</p>"
+        "<ul><li>Erfaring med utvikling i C#/.NET.</li></ul>",
+        trailing_html=(
+            '<div><h3 class="t4">Kvalifikasjoner</h3>'
+            '<ul class="list-disc">'
+            "<li>Erfaring med utvikling i C#/.NET</li>"
+            "<li>Erfaring med Azure og skyarkitektur</li>"
+            "</ul></div>"
+            '<w-badge class="ai-badge">AI-generert</w-badge>'
+        ),
+    )
+
+    result = structure_job_advertisement(snapshot)
+
+    assert result["required"] == []
+    assert result["requirements"] == []
+
+
+@pytest.mark.parametrize(
+    ("deadline", "expected"),
+    [
+        ("2026-12-20", 5),
+        ("2027-01-04", 0),
+        ("4.1.2027", None),
+        ("", None),
+    ],
+)
+def test_calculate_deadline_priority_accepts_iso_string_deadline(
+    deadline,
+    expected,
+):
+    from datetime import date
+
+    from src.job_agent import calculate_deadline_priority
+
+    assert calculate_deadline_priority(
+        {"deadline": deadline},
+        today=date(2026, 12, 17),
+    ) == expected
+
+
+@pytest.mark.anyio
+async def test_evaluate_job_candidate_forwards_today_to_deadline_priority(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import evaluate_job_candidate
+    from src.services.ego_browser import EgoBrowserReadResult
+
+    class FakePageReader:
+        async def read_page(self, url: str, **kwargs):
+            return EgoBrowserReadResult(
+                task_space_id=1,
+                page="job-page",
+                title="BI-konsulent",
+                url=url,
+                snapshot=(
+                    "Stilling: BI-konsulent\n"
+                    "Arbeidsgiver: Eksempel AS\n"
+                    "Sted: Drammen\n"
+                    "Søknadsfrist: 2026-12-20\n"
+                ),
+            )
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            "CREATE TABLE jobs (JobID INTEGER PRIMARY KEY, "
+            "Position TEXT NOT NULL, CompanyName TEXT NOT NULL, "
+            "JobURL TEXT)"
+        )
+
+    result = await evaluate_job_candidate(
+        {"url": "https://example.com/jobs/bi-123"},
+        page_reader=FakePageReader(),
+        db_path=db_path,
+        today=date(2026, 12, 17),
+    )
+
+    assert result["deadline_priority"] == 5
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_forwards_today_to_default_evaluators(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+    from src.services.ego_browser import EgoBrowserReadResult
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+
+    class FakePageReader:
+        async def read_page(self, url: str, **kwargs):
+            return EgoBrowserReadResult(
+                task_space_id=1,
+                page="job-page",
+                title="BI-konsulent",
+                url=url,
+                snapshot=(
+                    "Stilling: BI-konsulent\n"
+                    "Arbeidsgiver: Eksempel AS\n"
+                    "Sted: Drammen\n"
+                    "Søknadsfrist: 2026-12-20\n"
+                ),
+            )
+
+    class FakeProvider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Systemforvalter",
+                "company": "Eksempel AS",
+                "url": candidate["url"],
+                "deadline": "2026-12-20",
+                "description": "Stilling: Systemforvalter",
+            }
+
+    def fake_discover(profile, **kwargs):
+        return [
+            {
+                "source": "arbeidsplassen",
+                "url": "https://example.test/api/v1/feedentry/1",
+            },
+            {
+                "source": "web",
+                "url": "https://www.finn.no/job/ad/123",
+            },
+        ]
+
+    result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
+        today=date(2026, 12, 17),
+        db_path=db_path,
+        search_service=object(),
+        page_reader=FakePageReader(),
+        arbeidsplassen_provider=FakeProvider(),
+        discover_candidates_func=fake_discover,
+        persist_candidate_func=None,
+        verify_action_queue_job_func=None,
+    )
+
+    assert [
+        item["evaluation"].get("deadline_priority")
+        for item in result["evaluated_candidates"]
+    ] == [5, 5]
+
+
+class _EmptySearchService:
+    def search(self, query):
+        return []
+
+
+def test_discover_job_candidates_requests_direct_finn_search_pages():
+    from urllib.parse import parse_qs, urlparse
+
+    from src.job_agent import discover_job_candidates
+
+    profile = {
+        "preferred_roles": ["dataanalyse", "Power BI"],
+        "preferred_locations": ["Oslo", "Drammen"],
+        "excluded_locations": ["Østfold"],
+    }
+    requests = []
+
+    discover_job_candidates(
+        profile,
+        search_service=_EmptySearchService(),
+        result_page_requests=requests,
+    )
+
+    direct = [
+        request
+        for request in requests
+        if urlparse(request["page_url"]).path == "/job/search"
+        and urlparse(request["page_url"]).hostname == "www.finn.no"
+    ]
+
+    assert [request["query"] for request in direct] == [
+        "dataanalyse",
+        "Power BI",
+        "dataanalyse Oslo",
+        "dataanalyse Drammen",
+        "Power BI Oslo",
+        "Power BI Drammen",
+    ]
+    assert [
+        parse_qs(urlparse(request["page_url"]).query)["q"]
+        for request in direct
+    ] == [[request["query"]] for request in direct]
+    assert {request["max_candidates"] for request in direct} == {10}
+    assert not any("Østfold" in request["query"] for request in direct)
+
+
+def test_discover_job_candidates_keeps_existing_behavior_with_custom_search():
+    from src.job_agent import discover_job_candidates
+
+    requests = []
+
+    result = discover_job_candidates(
+        {
+            "preferred_roles": ["dataanalyse"],
+            "preferred_locations": ["Oslo"],
+        },
+        search_service=_EmptySearchService(),
+        search_jobs_func=lambda profile, **kwargs: [
+            {"url": "https://www.finn.no/job/ad/1", "title": "A"}
+        ],
+        result_page_requests=requests,
+    )
+
+    assert requests == []
+    assert [c["url"] for c in result] == [
+        "https://www.finn.no/job/ad/1"
+    ]
+
+
+@pytest.mark.anyio
+async def test_daily_job_workflow_discovers_finn_ads_directly(
+    tmp_path,
+):
+    import sqlite3
+    from datetime import date
+    from urllib.parse import parse_qs, urlparse
+
+    from src.job_agent import run_daily_job_workflow
+    from src.services.ego_browser import EgoBrowserReadResult
+
+    db_path = tmp_path / "jobs.db"
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+        connection.execute(
+            "INSERT INTO jobs (Position, CompanyName, JobURL) "
+            "VALUES ('Kjent', 'Eksempel AS', "
+            "'https://www.finn.no/job/ad/222')"
+        )
+
+    class FakePageReader:
+        def __init__(self):
+            self.queries = []
+
+        async def read_page(self, url, **kwargs):
+            query = parse_qs(urlparse(url).query)["q"][0]
+            self.queries.append(query)
+
+            if "Drammen" in query:
+                raise RuntimeError("FINN unavailable")
+
+            if query == "dataanalyse":
+                snapshot = (
+                    '<a href="https://www.finn.no/job/ad/111">A</a>'
+                    '<a href="https://www.finn.no/job/ad/222">B</a>'
+                    '<a href="https://www.finn.no/job/ad/111">C</a>'
+                    '<a href="https://example.com/job/ad/333">D</a>'
+                )
+            else:
+                snapshot = "<html>Ingen treff</html>"
+
+            return EgoBrowserReadResult(
+                task_space_id=1,
+                page="p",
+                title="FINN",
+                url=url,
+                snapshot=snapshot,
+            )
+
+    reader = FakePageReader()
+
+    async def fake_evaluate(candidate, **kwargs):
+        return {"verified": False}
+
+    result = await run_daily_job_workflow(
+        load_previous_jobs_func=lambda db_path: [],
+        today=date(2026, 12, 17),
+        db_path=db_path,
+        search_service=_EmptySearchService(),
+        page_reader=reader,
+        evaluate_candidate_func=fake_evaluate,
+        persist_candidate_func=None,
+        verify_action_queue_job_func=None,
+    )
+
+    assert [c["url"] for c in result["new_candidates"]] == [
+        "https://www.finn.no/job/ad/111"
+    ]
+    assert "dataanalyse" in reader.queries
+    assert any("Drammen" in query for query in reader.queries)
+    assert not any("Østfold" in query for query in reader.queries)
+
+
+def _direct_finn_requests(profile):
+    from src.job_agent import build_direct_finn_result_page_requests
+
+    return build_direct_finn_result_page_requests(profile)
+
+
+def test_direct_finn_requests_respect_budget_and_keep_priorities():
+    from src.job_agent import MAX_DIRECT_FINN_REQUESTS
+
+    roles = [f"rolle{i}" for i in range(14)]
+    requests = _direct_finn_requests(
+        {
+            "preferred_roles": roles,
+            "preferred_locations": ["Drammen", "Asker", "Oslo"],
+            "excluded_locations": ["Østfold"],
+        }
+    )
+    queries = [request["query"] for request in requests]
+
+    assert len(requests) <= MAX_DIRECT_FINN_REQUESTS < 42
+    assert queries[:14] == roles
+    assert "rolle0 Drammen" in queries
+    assert "rolle0 Asker" in queries
+    assert "rolle0 Oslo" in queries
+    assert not any("Østfold" in query for query in queries)
+
+
+def test_direct_finn_requests_have_no_duplicate_pages():
+    requests = _direct_finn_requests(
+        {
+            "preferred_roles": ["Azure", "azure", "Power BI"],
+            "preferred_locations": ["Oslo", "oslo"],
+        }
+    )
+    urls = [request["page_url"].lower() for request in requests]
+
+    assert len(urls) == len(set(urls))
+    assert [request["query"] for request in requests][:2] == [
+        "Azure",
+        "Power BI",
+    ]
+
+
+def test_direct_finn_requests_cover_reference_role_queries():
+    from src.job_agent import default_job_search_profile
+
+    queries = [
+        request["query"]
+        for request in _direct_finn_requests(
+            default_job_search_profile()
+        )
+    ]
+
+    # NAV (482965642) and Cappelen Damm (482964410) were found
+    # by these location-free role queries.
+    assert "data engineer" in queries
+    assert "Azure" in queries
+
+
+def _finn_description_snapshot(description_html):
+    import json
+
+    return (
+        '<script type="application/ld+json">'
+        + json.dumps(
+            {
+                "script:ld+json": {
+                    "@type": "JobPosting",
+                    "title": "Utvikler",
+                    "description": description_html,
+                    "hiringOrganization": {"name": "Eksempel AS"},
+                }
+            }
+        )
+        + "</script>"
+    )
+
+
+def test_structure_job_advertisement_extracts_must_have_skills_without_preferences():
+    from src.services.job_advertisement import (
+        structure_job_advertisement,
+    )
+
+    snapshot = _finn_description_snapshot(
+        "<h3>Kvalifikasjoner</h3><p><strong>Du må ha:</strong></p><ul>"
+        "<li>Erfaring med kodebasert ETL/ELT, gjerne dbt og Git.</li>"
+        "<li>God erfaring med datamodellering, for eksempel "
+        "dimensjonsmodellering, historikk og lagdelte modeller.</li>"
+        "<li>Gode ferdigheter i SQL.</li></ul>"
+    )
+
+    result = structure_job_advertisement(snapshot)
+
+    assert [r["skill"] for r in result["requirements"]] == [
+        "kodebasert ETL/ELT",
+        "datamodellering",
+        "SQL",
+    ]
+
+
+def test_match_requirement_matches_composite_skill_when_all_parts_documented():
+    from src.services.candidate_profile import build_candidate_profile
+    from src.services.job_matching import match_requirement
+
+    requirement = {"skill": "ETL/ELT", "required": True}
+    profile = build_candidate_profile(
+        "Teknisk: etl, elt og SQL", [requirement["skill"]]
+    )
+
+    assert match_requirement(requirement, profile)["status"] == "matched"
+
+
+def test_match_requirement_composite_with_missing_part_stays_partial():
+    from src.services.candidate_profile import build_candidate_profile
+    from src.services.job_matching import match_requirement
+
+    requirement = {"skill": "ETL/ELT", "required": True}
+    profile = build_candidate_profile(
+        "Teknisk: ETL og SQL", [requirement["skill"]]
+    )
+
+    assert match_requirement(requirement, profile)["status"] == "partial"
+
+
+@pytest.mark.parametrize(
+    ("skill", "expected"),
+    [
+        ("ETL/ELT", ["ETL", "ELT"]),
+        ("C#/.NET", ["C#", ".NET"]),
+        ("ASP.NET/C#", ["ASP.NET", "C#"]),
+        ("CI/CD", ["CI/CD"]),
+        ("testing og CI/CD", ["testing", "CI/CD"]),
+        ("Power BI", ["Power BI"]),
+        ("Azure Functions", ["Azure Functions"]),
+        ("SQL og Python", ["SQL", "Python"]),
+        ("SQL and Python", ["SQL", "Python"]),
+        (
+            "SQL, datamodeller og dataflyt",
+            ["SQL", "datamodeller", "dataflyt"],
+        ),
+    ],
+)
+def test_split_compound_skill_edge_cases(skill, expected):
+    from src.services.candidate_profile import split_compound_skill
+
+    assert split_compound_skill(skill) == expected
+
+
+@pytest.mark.parametrize(
+    ("skill", "cv_text", "expected"),
+    [
+        ("CI/CD", "Teknisk: CI, Git", "unknown"),
+        ("CI/CD", "Teknisk: CI/CD, Git", "matched"),
+        ("SQL and Python", "Teknisk: SQL, Python", "matched"),
+        ("SQL and Python", "Teknisk: SQL", "partial"),
+        ("C#/.NET", "Teknisk: C#", "partial"),
+        ("ASP.NET/C#", "Teknisk: ASP.NET", "partial"),
+        ("Azure Functions", "Teknisk: Azure", "unknown"),
+        ("Power BI", "Teknisk: Power BI", "matched"),
+    ],
+)
+def test_match_requirement_compound_edge_cases(skill, cv_text, expected):
+    from src.services.candidate_profile import build_candidate_profile
+    from src.services.job_matching import match_requirement
+
+    profile = build_candidate_profile(cv_text, [skill])
+
+    assert (
+        match_requirement({"skill": skill, "required": True}, profile)[
+            "status"
+        ]
+        == expected
+    )

@@ -74,6 +74,39 @@ def _append_english_experience_requirement(
         )
 
 
+def _append_html_qualification(result: dict, item: str) -> None:
+    result["required"].append(item)
+
+    with_experience = re.fullmatch(
+        r"(?:God\s+|Solid\s+|Praktisk\s+)?erfaring\s+med\s+(.+)"
+        r"|Gode\s+ferdigheter\s+i\s+(.+)",
+        item,
+        flags=re.IGNORECASE,
+    )
+    if with_experience:
+        skill = with_experience.group(1) or with_experience.group(2)
+        # Drop optional extras and examples such as ", gjerne dbt".
+        skill = re.split(
+            r",\s*(?:gjerne|for\s+eksempel|som)\b",
+            skill,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0]
+        result["requirements"].append(
+            {
+                "skill": skill.strip().rstrip("."),
+                "required": True,
+            }
+        )
+    elif item.upper() == "SQL":
+        result["requirements"].append(
+            {
+                "skill": "SQL",
+                "required": True,
+            }
+        )
+
+
 def structure_job_advertisement(text: str) -> dict:
     result = {
         "position": None,
@@ -110,7 +143,8 @@ def structure_job_advertisement(text: str) -> dict:
                 if qualifications_match:
                     qualifications = qualifications_match.group(1)
                     preferred_match = re.search(
-                        r"I\s+tillegg\s+.{0,100}ønskelig",
+                        r"I\s+tillegg\s+.{0,100}ønskelig"
+                        r"|Det\s+er\s+(?:en\s+fordel|et\s+pluss)",
                         qualifications,
                         flags=re.IGNORECASE | re.DOTALL,
                     )
@@ -130,27 +164,7 @@ def structure_job_advertisement(text: str) -> dict:
                         item = html.unescape(item)
                         item = " ".join(item.split())
                         if item:
-                            result["required"].append(item)
-
-                            with_experience = re.fullmatch(
-                                r"Erfaring med (.+)",
-                                item,
-                                flags=re.IGNORECASE,
-                            )
-                            if with_experience:
-                                result["requirements"].append(
-                                    {
-                                        "skill": with_experience.group(1).strip(),
-                                        "required": True,
-                                    }
-                                )
-                            elif item.upper() == "SQL":
-                                result["requirements"].append(
-                                    {
-                                        "skill": "SQL",
-                                        "required": True,
-                                    }
-                                )
+                            _append_html_qualification(result, item)
 
         if result["company"] is None:
             organization = job_posting.get("hiringOrganization")
