@@ -3050,6 +3050,8 @@ def test_evaluate_job_ad_reports_insufficient_known_weight(
     assert result["recommendation_diagnostic"] == {
         "status": "withheld",
         "reason": "insufficient_known_weight",
+        "unknown_inputs": ["commute", "deadline_priority"],
+        "poor_inputs": [],
         "known_weight": 50,
         "minimum_known_weight": 60,
     }
@@ -5856,7 +5858,7 @@ def test_discover_job_candidates_includes_arbeidsplassen_candidates():
     ]
 
 
-def test_discover_job_candidates_keeps_eika_data_engineer_ahv():
+def test_discover_job_candidates_keeps_synthetic_data_engineer():
     from src.job_agent import discover_job_candidates
 
     profile = {
@@ -5870,12 +5872,12 @@ def test_discover_job_candidates_keeps_eika_data_engineer_ahv():
         ],
     }
 
-    eika_candidate = {
+    synthetic_candidate = {
         "query": "data engineer Oslo",
-        "title": "Data Engineer AHV",
-        "url": "https://www.finn.no/job/ad/482642508",
+        "title": "Synthetic Data Engineer",
+        "url": "https://www.finn.no/job/ad/9000000001",
         "content": (
-            "Eika Gruppen søker Data Engineer AHV "
+            "Synthetic Employer A søker Synthetic Data Engineer "
             "i Oslo."
         ),
     }
@@ -5887,7 +5889,7 @@ def test_discover_job_candidates_keeps_eika_data_engineer_ahv():
         db_path=None,
         diagnostics=None,
     ):
-        return [eika_candidate]
+        return [synthetic_candidate]
 
     candidates = discover_job_candidates(
         profile,
@@ -5896,7 +5898,7 @@ def test_discover_job_candidates_keeps_eika_data_engineer_ahv():
     )
 
     assert candidates == [
-        eika_candidate,
+        synthetic_candidate,
     ]
 
 
@@ -6590,11 +6592,11 @@ def test_search_jobs_preserves_finn_and_general_results(failed_source):
     )
 
 
-def test_search_jobs_keeps_eika_data_engineer_ahv():
+def test_search_jobs_keeps_synthetic_data_engineer():
     from src.job_agent import search_jobs
     from src.web_search import WebSearchResult
 
-    eika_url = "https://www.finn.no/job/ad/482642508"
+    first_url = "https://www.finn.no/job/ad/9000000001"
 
     class FakeWebSearchService:
         def __init__(self):
@@ -6610,11 +6612,11 @@ def test_search_jobs_keeps_eika_data_engineer_ahv():
             if query == "data engineer Oslo":
                 return [
                     WebSearchResult(
-                        title="Data Engineer AHV",
-                        url=eika_url,
+                        title="Synthetic Data Engineer",
+                        url=first_url,
                         content=(
-                            "Eika Gruppen søker Data Engineer "
-                            "AHV i Oslo."
+                            "Synthetic Employer A søker Data Engineer "
+                            "i Oslo."
                         ),
                     )
                 ]
@@ -6640,11 +6642,11 @@ def test_search_jobs_keeps_eika_data_engineer_ahv():
     assert results == [
         {
             "query": "data engineer Oslo",
-            "title": "Data Engineer AHV",
-            "url": eika_url,
+            "title": "Synthetic Data Engineer",
+            "url": first_url,
             "content": (
-                "Eika Gruppen søker Data Engineer "
-                "AHV i Oslo."
+                "Synthetic Employer A søker Data Engineer "
+                "i Oslo."
             ),
         }
     ]
@@ -6695,12 +6697,12 @@ def test_search_jobs_expands_finn_result_page_when_no_direct_ads():
         "search?q=data+engineer"
     )
 
-    eika_url = (
-        "https://www.finn.no/job/ad/482642508"
+    first_url = (
+        "https://www.finn.no/job/ad/9000000001"
     )
 
     standard_url = (
-        "https://www.finn.no/job/ad/482672996"
+        "https://www.finn.no/job/ad/9000000002"
     )
 
     class FakeWebSearchService:
@@ -6746,7 +6748,7 @@ def test_search_jobs_expands_finn_result_page_when_no_direct_ads():
             {
                 "source": "finn_result_page",
                 "query": query,
-                "url": eika_url,
+                "url": first_url,
             },
             {
                 "source": "finn_result_page",
@@ -6784,7 +6786,7 @@ def test_search_jobs_expands_finn_result_page_when_no_direct_ads():
         item["url"]
         for item in result
     ] == [
-        eika_url,
+        first_url,
         standard_url,
     ]
 
@@ -6849,7 +6851,7 @@ def test_search_jobs_skips_finn_result_page_when_direct_ad_exists():
         "search?q=data+engineer"
     )
     direct_url = (
-        "https://www.finn.no/job/ad/480303320"
+        "https://www.finn.no/job/ad/9000000003"
     )
 
     class FakeWebSearchService:
@@ -6923,8 +6925,8 @@ def test_search_jobs_filters_database_duplicates_from_finn_result_page(
 
     db_path = tmp_path / "jobs.db"
 
-    eika_url = "https://www.finn.no/job/ad/482642508"
-    standard_url = "https://www.finn.no/job/ad/482672996"
+    first_url = "https://www.finn.no/job/ad/9000000001"
+    standard_url = "https://www.finn.no/job/ad/9000000002"
 
     with sqlite3.connect(db_path) as connection:
         connection.execute(
@@ -6949,9 +6951,9 @@ def test_search_jobs_filters_database_duplicates_from_finn_result_page(
             """,
             (
                 99,
-                "Data Engineer AHV",
-                "Eika Gruppen",
-                eika_url,
+                "Synthetic Data Engineer",
+                "Synthetic Employer A",
+                first_url,
             ),
         )
 
@@ -6982,7 +6984,7 @@ def test_search_jobs_filters_database_duplicates_from_finn_result_page(
             {
                 "source": "finn_result_page",
                 "query": query,
-                "url": eika_url,
+                "url": first_url,
             },
             {
                 "source": "finn_result_page",
@@ -7016,7 +7018,7 @@ def test_search_jobs_continues_when_finn_result_page_discovery_fails():
     from src.web_search import WebSearchResult
 
     direct_url = (
-        "https://www.finn.no/job/ad/480303320"
+        "https://www.finn.no/job/ad/9000000003"
     )
 
     class FakeWebSearchService:
@@ -8791,11 +8793,11 @@ async def test_read_finn_result_page_candidates_uses_page_reader():
                 title="Data Engineer | FINN Jobb",
                 url=result_page_url,
                 snapshot="""
-                    <a href="/job/ad/482642508">
-                        Data Engineer AHV
+                    <a href="/job/ad/9000000001">
+                        Synthetic Data Engineer
                     </a>
-                    <a href="/job/ad/482672996">
-                        Standard Online
+                    <a href="/job/ad/9000000002">
+                        Synthetic Employer B
                     </a>
                 """,
             )
@@ -8817,12 +8819,12 @@ async def test_read_finn_result_page_candidates_uses_page_reader():
         {
             "source": "finn_result_page",
             "query": "data engineer Oslo",
-            "url": "https://www.finn.no/job/ad/482642508",
+            "url": "https://www.finn.no/job/ad/9000000001",
         },
         {
             "source": "finn_result_page",
             "query": "data engineer Oslo",
-            "url": "https://www.finn.no/job/ad/482672996",
+            "url": "https://www.finn.no/job/ad/9000000002",
         },
     ]
 
@@ -8831,9 +8833,9 @@ def test_discover_finn_result_page_candidates_returns_limited_candidates():
     from src.job_agent import discover_finn_result_page_candidates
 
     snapshot = """
-    <a href="/job/ad/482642508">Data Engineer AHV</a>
-    <a href="/job/ad/482672996">Standard Online</a>
-    <a href="/job/ad/480303320">Data Engineer</a>
+    <a href="/job/ad/9000000001">Synthetic Data Engineer</a>
+    <a href="/job/ad/9000000002">Synthetic Employer B</a>
+    <a href="/job/ad/9000000003">Data Engineer</a>
     """
 
     result = discover_finn_result_page_candidates(
@@ -8850,12 +8852,12 @@ def test_discover_finn_result_page_candidates_returns_limited_candidates():
         {
             "source": "finn_result_page",
             "query": "data engineer Oslo",
-            "url": "https://www.finn.no/job/ad/482642508",
+            "url": "https://www.finn.no/job/ad/9000000001",
         },
         {
             "source": "finn_result_page",
             "query": "data engineer Oslo",
-            "url": "https://www.finn.no/job/ad/482672996",
+            "url": "https://www.finn.no/job/ad/9000000002",
         },
     ]
 
@@ -8893,7 +8895,7 @@ def test_discover_finn_result_page_candidates_rejects_invalid_limit(
         discover_finn_result_page_candidates(
             query="data engineer Oslo",
             page_url="https://www.finn.no/job/search?q=data+engineer",
-            snapshot='<a href="/job/ad/482642508">Eika</a>',
+            snapshot='<a href="/job/ad/9000000001">Synthetic Employer A</a>',
             max_candidates=max_candidates,
         )
 
@@ -8910,7 +8912,7 @@ def test_is_finn_job_search_url_accepts_only_real_finn_search_pages():
     ) is True
 
     assert is_finn_job_search_url(
-        "https://www.finn.no/job/ad/482642508"
+        "https://www.finn.no/job/ad/9000000001"
     ) is False
 
     assert is_finn_job_search_url(
@@ -8926,14 +8928,14 @@ def test_is_finn_job_search_url_accepts_only_real_finn_search_pages():
     ) is False
 
 
-def test_extract_finn_job_ad_urls_finds_eika_and_standard_online():
+def test_extract_finn_job_ad_urls_finds_synthetic_ads():
     from src.job_agent import extract_finn_job_ad_urls
 
     snapshot = """
-    <a href="/job/ad/482642508">
-        Data Engineer AHV
+    <a href="/job/ad/9000000001">
+        Synthetic Data Engineer
     </a>
-    <a href="https://www.finn.no/job/ad/482672996">
+    <a href="https://www.finn.no/job/ad/9000000002">
         Data Engineer
     </a>
     <a href="/job/search?q=data+engineer">
@@ -8948,8 +8950,8 @@ def test_extract_finn_job_ad_urls_finds_eika_and_standard_online():
         ),
         snapshot=snapshot,
     ) == [
-        "https://www.finn.no/job/ad/482642508",
-        "https://www.finn.no/job/ad/482672996",
+        "https://www.finn.no/job/ad/9000000001",
+        "https://www.finn.no/job/ad/9000000002",
     ]
 
 
@@ -8957,14 +8959,14 @@ def test_extract_finn_job_ad_urls_deduplicates_and_normalizes():
     from src.job_agent import extract_finn_job_ad_urls
 
     snapshot = """
-    <a href="/job/ad/482642508?utm_source=test">
-        Eika
+    <a href="/job/ad/9000000001?utm_source=test">
+        Synthetic Employer A
     </a>
-    <a href="https://www.finn.no/job/ad/482642508">
-        Eika duplicate
+    <a href="https://www.finn.no/job/ad/9000000001">
+        Synthetic Employer A duplicate
     </a>
-    <a href="/job/ad/482672996?foo=bar">
-        Standard Online
+    <a href="/job/ad/9000000002?foo=bar">
+        Synthetic Employer B
     </a>
     """
 
@@ -8972,8 +8974,8 @@ def test_extract_finn_job_ad_urls_deduplicates_and_normalizes():
         page_url="https://www.finn.no/job/search?q=data+engineer",
         snapshot=snapshot,
     ) == [
-        "https://www.finn.no/job/ad/482642508",
-        "https://www.finn.no/job/ad/482672996",
+        "https://www.finn.no/job/ad/9000000001",
+        "https://www.finn.no/job/ad/9000000002",
     ]
 
 
@@ -9011,16 +9013,16 @@ def test_extract_finn_job_ad_urls_preserves_result_order():
     from src.job_agent import extract_finn_job_ad_urls
 
     snapshot = """
-    <a href="/job/ad/482672996">Standard Online</a>
-    <a href="/job/ad/482642508">Eika</a>
+    <a href="/job/ad/9000000002">Synthetic Employer B</a>
+    <a href="/job/ad/9000000001">Synthetic Employer A</a>
     """
 
     assert extract_finn_job_ad_urls(
         page_url="https://www.finn.no/job/search",
         snapshot=snapshot,
     ) == [
-        "https://www.finn.no/job/ad/482672996",
-        "https://www.finn.no/job/ad/482642508",
+        "https://www.finn.no/job/ad/9000000002",
+        "https://www.finn.no/job/ad/9000000001",
     ]
 
 
@@ -10539,9 +10541,9 @@ def test_high_priority_job_enters_action_queue_eight_days_before_deadline(
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                97,
-                "Digital Solution Specialist",
-                "VIPO AS",
+                1000001,
+                'Synthetic Application Administrator',
+                'Synthetic Employer A',
                 "2026-12-22",
                 0,
                 "Vurderes",
@@ -10555,7 +10557,7 @@ def test_high_priority_job_enters_action_queue_eight_days_before_deadline(
         today=date(2026, 12, 14),
     )
 
-    assert [job["JobID"] for job in jobs] == [97]
+    assert [job["JobID"] for job in jobs] == [1000001]
 
 
 def test_get_job_action_queue_excludes_applied_jobs(
@@ -11165,8 +11167,8 @@ async def test_daily_job_workflow_expands_finn_result_page_requests(
             """
         )
 
-    eika_url = "https://www.finn.no/job/ad/482642508"
-    standard_url = "https://www.finn.no/job/ad/482672996"
+    first_url = "https://www.finn.no/job/ad/9000000001"
+    standard_url = "https://www.finn.no/job/ad/9000000002"
 
     result_page_request = {
         "query": "data engineer Oslo",
@@ -11207,7 +11209,7 @@ async def test_daily_job_workflow_expands_finn_result_page_requests(
             {
                 "source": "finn_result_page",
                 "query": query,
-                "url": eika_url,
+                "url": first_url,
             },
             {
                 "source": "finn_result_page",
@@ -11254,7 +11256,7 @@ async def test_daily_job_workflow_expands_finn_result_page_requests(
     assert result_page_request["page_url"] in read_urls
 
     assert evaluated_urls == [
-        eika_url,
+        first_url,
         standard_url,
     ]
 
@@ -11262,7 +11264,7 @@ async def test_daily_job_workflow_expands_finn_result_page_requests(
         candidate["url"]
         for candidate in result["new_candidates"]
     ] == [
-        eika_url,
+        first_url,
         standard_url,
     ]
 
@@ -11541,7 +11543,7 @@ async def test_daily_job_workflow_continues_when_finn_result_page_read_fails(
             """
         )
 
-    direct_url = "https://www.finn.no/job/ad/480303320"
+    direct_url = "https://www.finn.no/job/ad/9000000003"
     result_page_url = (
         "https://www.finn.no/job/"
         "search?q=data+engineer"
@@ -12089,8 +12091,12 @@ async def test_daily_job_workflow_returns_action_queue_and_new_candidates(
         "republication_matches": [],
         "duplicate_count": 0,
         "created_count": 0,
+        "registration_proposals": [],
+        "further_evaluation": [],
+        "discovery_errors": [],
     }
 
+    assert result["created_count"] == 0
 
 def test_daily_job_workflow_uses_action_queue_verifier_by_default():
     import inspect
@@ -15301,7 +15307,10 @@ async def test_daily_job_workflow_v1_acceptance(
             "job_ad": job_ad,
         }
 
+    from src.job_agent import add_job_candidate as _opt_in_persist
+
     workflow_kwargs = {
+        "persist_candidate_func": _opt_in_persist,
         "today": today,
         "db_path": db_path,
         "search_service": FakeSearchService(),
@@ -15442,7 +15451,7 @@ async def test_daily_job_workflow_rebuilds_action_queue_after_persist(
     import sqlite3
     from datetime import date
 
-    from src.job_agent import run_daily_job_workflow
+    from src.job_agent import add_job_candidate, run_daily_job_workflow
 
     db_path = tmp_path / "jobs.db"
 
@@ -15514,6 +15523,7 @@ async def test_daily_job_workflow_rebuilds_action_queue_after_persist(
         search_jobs_func=fake_search_jobs,
         evaluate_candidate_func=fake_evaluate_job_candidate,
         verify_action_queue_job_func=None,
+        persist_candidate_func=add_job_candidate,
     )
 
     assert result["created_count"] == 1
@@ -15629,7 +15639,10 @@ async def test_daily_job_workflow_is_idempotent_for_same_candidate(
 
         return result
 
+    from src.job_agent import add_job_candidate as _opt_in_persist
+
     workflow_kwargs = {
+        "persist_candidate_func": _opt_in_persist,
         "today": date(2026, 12, 8),
         "db_path": db_path,
         "search_service": FakeSearchService(),
@@ -16074,7 +16087,7 @@ async def test_daily_job_workflow_persists_relevant_candidate_to_database(
     import sqlite3
     from datetime import date
 
-    from src.job_agent import run_daily_job_workflow
+    from src.job_agent import add_job_candidate, run_daily_job_workflow
 
     db_path = tmp_path / "jobs.db"
 
@@ -16146,6 +16159,7 @@ async def test_daily_job_workflow_persists_relevant_candidate_to_database(
         search_jobs_func=fake_search_jobs,
         evaluate_candidate_func=fake_evaluate_job_candidate,
         verify_action_queue_job_func=None,
+        persist_candidate_func=add_job_candidate,
     )
 
     with sqlite3.connect(db_path) as connection:
@@ -17068,8 +17082,6 @@ def test_direct_finn_requests_cover_reference_role_queries():
         )
     ]
 
-    # NAV (482965642) and Cappelen Damm (482964410) were found
-    # by these location-free role queries.
     assert "data engineer" in queries
     assert "Azure" in queries
 
@@ -17188,3 +17200,1451 @@ def test_match_requirement_compound_edge_cases(skill, cv_text, expected):
         ]
         == expected
     )
+
+
+def _comparison_db(tmp_path, rows):
+    import sqlite3
+
+    db_path = tmp_path / "jobs.db"
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE Jobs (
+                JobID INTEGER PRIMARY KEY AUTOINCREMENT,
+                Position TEXT NOT NULL,
+                CompanyName TEXT NOT NULL,
+                Location TEXT,
+                Deadline DATE,
+                JobURL TEXT,
+                Applied INTEGER DEFAULT 0,
+                Status TEXT DEFAULT 'Vurderes',
+                DateApplied DATE,
+                Notes TEXT,
+                Priority TEXT
+            )
+            """
+        )
+        connection.executemany(
+            "INSERT INTO Jobs (JobID, Position, CompanyName, JobURL, "
+            "Applied, Status) VALUES (?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+    return db_path
+
+
+_COMPARISON_ROWS = [
+    (1000001, 'Synthetic Application Administrator', 'Synthetic Employer A',
+     'https://example.invalid/job/1', 1, "Søkt"),
+    (1000002, 'Synthetic IT Adviser', 'Synthetic Employer B',
+     'https://example.invalid/job/2', 0, "Vurderes"),
+    (1000003, 'Synthetic Data Analyst', 'Synthetic Employer C',
+     'https://example.invalid/job/3', 0, "Utløpt"),
+    (1000004, 'Synthetic Systems Administrator', 'Synthetic Employer D',
+     'https://example.invalid/job/4', 1, "Søkt"),
+]
+
+
+def test_comparison_fixtures_use_synthetic_jobs():
+    from urllib.parse import urlparse
+
+    for job_id, position, company, url, _, _ in _COMPARISON_ROWS:
+        assert job_id >= 1_000_000
+        assert position.startswith("Synthetic ")
+        assert company.startswith("Synthetic ")
+        assert urlparse(url).hostname == "example.invalid"
+
+
+def _compare(tmp_path, job_ad):
+    from src.services.job_comparison import compare_job_ad_with_database
+
+    return compare_job_ad_with_database(
+        _comparison_db(tmp_path, _COMPARISON_ROWS), job_ad
+    )
+
+
+def test_compare_new_advertisement_is_proposed_for_registration(tmp_path):
+    result = _compare(
+        tmp_path,
+        {
+            "url": "https://example.invalid/job/new",
+            "company": "Synthetic Employer New",
+            "position": "Synthetic Integration Developer",
+        },
+    )
+
+    assert result["status"] == "new"
+    assert result["job_id"] is None
+    assert result["registration_proposal"]["requires_approval"] is True
+
+
+def test_compare_applied_job_is_not_recommended_again(tmp_path):
+    result = _compare(
+        tmp_path,
+        {
+            "url": 'https://example.invalid/job/1',
+            "company": 'Synthetic Employer A',
+            "position": 'Synthetic Application Administrator',
+        },
+    )
+
+    assert result["status"] == "already_applied"
+    assert result["job_id"] == 1000001
+    assert result["match_type"] == "url"
+    assert str(_COMPARISON_ROWS[0][0]) in result["explanation"]
+
+
+def test_compare_existing_unapplied_job_keeps_job_id(tmp_path):
+    result = _compare(
+        tmp_path,
+        {
+            "url": 'https://example.invalid/job/2',
+            "company": 'Synthetic Employer B',
+            "position": 'Synthetic IT Adviser',
+        },
+    )
+
+    assert result["status"] == "existing"
+    assert result["job_id"] == 1000002
+
+
+def test_compare_expired_job_is_reported_as_expired(tmp_path):
+    result = _compare(
+        tmp_path,
+        {
+            "url": 'https://example.invalid/job/3',
+            "company": 'Synthetic Employer C',
+            "position": 'Synthetic Data Analyst',
+        },
+    )
+
+    assert result["status"] == "expired"
+    assert result["job_id"] == 1000003
+
+
+def test_compare_same_company_and_title_under_new_url_needs_confirmation(
+    tmp_path,
+):
+    result = _compare(
+        tmp_path,
+        {
+            "url": "https://www.finn.no/job/ad/999",
+            "company": 'Synthetic Employer D',
+            "position": 'Synthetic Systems Administrator',
+        },
+    )
+
+    assert result["status"] == "already_applied"
+    assert result["job_id"] == 1000004
+    assert result["match_type"] == "company_position"
+    assert result["requires_confirmation"] is True
+
+
+def test_compare_possible_repost_requires_confirmation(tmp_path):
+    result = _compare(
+        tmp_path,
+        {
+            "url": "https://www.finn.no/job/ad/999",
+            "company": 'Synthetic Employer D',
+            "position": 'Synthetic Systems Administrators',
+        },
+    )
+
+    assert result["status"] == "possible_repost"
+    assert result["previous_job_id"] == 1000004
+    assert result["requires_confirmation"] is True
+    assert str(_COMPARISON_ROWS[3][0]) in result["explanation"]
+
+
+def test_compare_different_position_at_same_company_is_new(tmp_path):
+    result = _compare(
+        tmp_path,
+        {
+            "url": "https://www.finn.no/job/ad/5",
+            "company": 'Synthetic Employer A',
+            "position": "Integrasjonsutvikler",
+        },
+    )
+
+    assert result["status"] == "new"
+
+
+def test_compare_handles_missing_metadata(tmp_path):
+    from src.services.job_comparison import compare_job_ad_with_database
+
+    db_path = _comparison_db(tmp_path, _COMPARISON_ROWS)
+
+    result = compare_job_ad_with_database(
+        db_path, {"url": 'https://example.invalid/job/2'}
+    )
+
+    assert result["status"] == "existing"
+    assert result["job_id"] == 1000002
+
+    unknown = compare_job_ad_with_database(db_path, {"url": None})
+
+    assert unknown["status"] == "new"
+
+
+def test_compare_is_read_only(tmp_path):
+    import sqlite3
+
+    db_path = _comparison_db(tmp_path, _COMPARISON_ROWS)
+    before = db_path.read_bytes()
+
+    from src.services.job_comparison import compare_job_ad_with_database
+
+    compare_job_ad_with_database(
+        db_path,
+        {
+            "url": "https://www.finn.no/job/ad/new",
+            "company": "X",
+            "position": "Y",
+        },
+    )
+
+    assert db_path.read_bytes() == before
+
+    with pytest.raises(sqlite3.OperationalError):
+        compare_job_ad_with_database(
+            tmp_path / "missing.db", {"url": "https://x"}
+        )
+
+    assert not (tmp_path / "missing.db").exists()
+
+
+def test_evaluate_job_ad_tolerates_missing_company_and_position(tmp_path):
+    from src.services.job_evaluation import evaluate_job_ad
+
+    db_path = _comparison_db(tmp_path, _COMPARISON_ROWS)
+
+    result = evaluate_job_ad(
+        {"url": "https://www.finn.no/job/ad/new"}, db_path
+    )
+
+    assert result["duplicate"] is False
+
+
+# ---- Phase 2: Entur commute ----
+
+import datetime as _dt
+
+_ENTUR_TODAY = _dt.date(2026, 3, 4)  # onsdag; frist torsdag 2026-03-05 08:00
+
+
+class _FakeTransport:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def __call__(self, method, url, headers, params=None, json_body=None, timeout=10.0):
+        self.calls.append((method, url, headers, params, json_body))
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def _geo_ok():
+    return (200, {}, {"features": [{"geometry": {"coordinates": [10.75, 59.91]}}]})
+
+
+def _pattern(duration_min, walk_min=5, transit_legs=1, end="2026-03-05T07:50:00+01:00"):
+    legs = [{"mode": "foot", "duration": walk_min * 60}]
+    legs += [{"mode": "bus", "duration": 600} for _ in range(transit_legs)]
+    return {"duration": duration_min * 60, "expectedEndTime": end, "legs": legs}
+
+
+def _trip(*patterns):
+    return (200, {}, {"data": {"trip": {"tripPatterns": list(patterns)}}})
+
+
+def _provider(responses, **kwargs):
+    from src.services.commute import EnturCommuteProvider
+
+    transport = _FakeTransport(responses)
+    kwargs.setdefault("sleep", lambda seconds: None)
+    kwargs.setdefault("home_access_minutes", 0)
+    provider = EnturCommuteProvider(
+        "NSR:StopPlace:1234", "test-jobagent", transport=transport, **kwargs
+    )
+    return provider, transport
+
+
+def test_entur_selects_fastest_valid_journey_before_deadline():
+    provider, transport = _provider(
+        [
+            _geo_ok(),
+            _trip(
+                _pattern(50),
+                _pattern(40),
+                _pattern(30, end="2026-03-05T08:10:00+01:00"),
+            ),
+        ]
+    )
+
+    result = provider.lookup("Oslo", today=_ENTUR_TODAY)
+
+    assert result.status == "ok"
+    assert result.commute_minutes == 40
+    assert result.walk_minutes == 5
+    assert result.transfers == 0
+    assert transport.calls[0][2]["ET-Client-Name"] == "test-jobagent"
+    assert transport.calls[1][4]["variables"]["dateTime"].startswith(
+        "2026-03-05T08:00:00"
+    )
+
+
+def test_entur_deadline_skips_weekend():
+    from src.services.commute import next_arrival_deadline
+
+    friday = _dt.date(2026, 3, 6)
+
+    assert next_arrival_deadline(friday).date() == _dt.date(2026, 3, 9)
+
+
+@pytest.mark.parametrize("destination", [None, "", "   "])
+def test_entur_missing_destination_makes_no_request(destination):
+    provider, transport = _provider([])
+
+    result = provider.lookup(destination, today=_ENTUR_TODAY)
+
+    assert result.status == "no_destination"
+    assert result.commute_minutes is None
+    assert transport.calls == []
+
+
+def test_entur_failed_geocoding():
+    provider, _ = _provider([(200, {}, {"features": []})])
+
+    result = provider.lookup("Ukjentstedet", today=_ENTUR_TODAY)
+
+    assert result.status == "geocoding_failed"
+    assert result.commute_minutes is None
+
+
+def test_entur_no_journeys():
+    provider, _ = _provider([_geo_ok(), _trip()])
+
+    result = provider.lookup("Oslo", today=_ENTUR_TODAY)
+
+    assert result.status == "no_journey"
+    assert result.commute_minutes is None
+
+
+def test_entur_excessive_walking_is_rejected():
+    provider, _ = _provider([_geo_ok(), _trip(_pattern(30, walk_min=16))])
+
+    result = provider.lookup("Oslo", today=_ENTUR_TODAY)
+
+    assert result.status == "excessive_walking"
+    assert result.commute_minutes is None
+
+
+def test_entur_excessive_transfers_is_rejected_but_two_allowed():
+    provider, _ = _provider([_geo_ok(), _trip(_pattern(30, transit_legs=4))])
+    assert provider.lookup("Oslo", today=_ENTUR_TODAY).status == "excessive_transfers"
+
+    provider, _ = _provider([_geo_ok(), _trip(_pattern(30, transit_legs=3))])
+    result = provider.lookup("Oslo", today=_ENTUR_TODAY)
+    assert result.status == "ok"
+    assert result.transfers == 2
+
+
+def test_entur_timeout_retries_then_gives_unknown():
+    from src.services.commute import TransportTimeout
+
+    provider, transport = _provider(
+        [TransportTimeout(), TransportTimeout(), TransportTimeout()]
+    )
+
+    result = provider.lookup("Oslo", today=_ENTUR_TODAY)
+
+    assert result.status == "timeout"
+    assert result.commute_minutes is None
+    assert len(transport.calls) == 3
+
+
+def test_entur_timeout_then_success():
+    from src.services.commute import TransportTimeout
+
+    provider, _ = _provider(
+        [TransportTimeout(), _geo_ok(), _trip(_pattern(35))]
+    )
+
+    assert provider.lookup("Oslo", today=_ENTUR_TODAY).commute_minutes == 35
+
+
+def test_entur_quota_rate_limit_is_not_retried():
+    provider, transport = _provider([(429, {"Retry-After": "5"}, None)])
+
+    result = provider.lookup("Oslo", today=_ENTUR_TODAY)
+
+    assert result.status == "rate_limited"
+    assert len(transport.calls) == 1
+
+
+def test_entur_spike_arrest_retries_honoring_retry_after():
+    delays = []
+    provider, _ = _provider(
+        [
+            (429, {"Spike-Allowed": "2", "Retry-After": "3"}, None),
+            _geo_ok(),
+            _trip(_pattern(35)),
+        ],
+        sleep=delays.append,
+    )
+
+    result = provider.lookup("Oslo", today=_ENTUR_TODAY)
+
+    assert result.status == "ok"
+    assert delays == [3.0]
+
+
+def test_entur_cache_hit_avoids_requests_and_persists(tmp_path):
+    cache = tmp_path / "commute_cache.json"
+    provider, transport = _provider(
+        [_geo_ok(), _trip(_pattern(35))], cache_path=cache
+    )
+    provider.lookup("Oslo", today=_ENTUR_TODAY)
+    provider.lookup("oslo", today=_ENTUR_TODAY)
+    assert len(transport.calls) == 2
+
+    second, transport2 = _provider([], cache_path=cache)
+    assert second.lookup("Oslo", today=_ENTUR_TODAY).commute_minutes == 35
+    assert transport2.calls == []
+    assert "1234" not in cache.read_text(encoding="utf-8")
+
+
+def test_entur_transient_failures_are_not_cached():
+    provider, transport = _provider(
+        [(429, {}, None), _geo_ok(), _trip(_pattern(35))]
+    )
+
+    assert provider.lookup("Oslo", today=_ENTUR_TODAY).status == "rate_limited"
+    assert provider.lookup("Oslo", today=_ENTUR_TODAY).status == "ok"
+
+
+def test_entur_does_not_log_origin(caplog):
+    import logging
+
+    provider, _ = _provider([_geo_ok(), _trip(_pattern(35))])
+
+    with caplog.at_level(logging.DEBUG):
+        result = provider.lookup("Oslo", today=_ENTUR_TODAY)
+
+    assert "1234" not in caplog.text
+    assert "1234" not in str(result.to_dict())
+
+
+def test_entur_rejects_invalid_configuration():
+    from src.services.commute import EnturCommuteProvider, commute_provider_from_env
+
+    with pytest.raises(ValueError):
+        EnturCommuteProvider("Storgata 1", "test-jobagent")
+    with pytest.raises(ValueError):
+        EnturCommuteProvider("NSR:StopPlace:1", "Bad Name")
+    assert commute_provider_from_env({}) is None
+    assert commute_provider_from_env({"JOB_AGENT_HOME_STOP_ID": "NSR:StopPlace:1"}) is None
+
+
+class _StubCommuteProvider:
+    def __init__(self, result):
+        self.result = result
+        self.calls = []
+
+    def lookup(self, destination, today=None):
+        self.calls.append((destination, today))
+        return self.result
+
+
+def _commute_job_ad():
+    return {
+        "url": "https://www.finn.no/job/ad/777",
+        "location": "Oslo",
+        "hybrid": "2 dager hjemmekontor",
+    }
+
+
+def test_evaluate_job_ad_uses_verified_commute_within_limit(tmp_path):
+    from src.services.commute import CommuteResult
+    from src.services.job_evaluation import evaluate_job_ad
+
+    provider = _StubCommuteProvider(CommuteResult("ok", "verified journey", 40, 5, 1))
+
+    result = evaluate_job_ad(
+        _commute_job_ad(), _empty_jobs_db(tmp_path),
+        today=_ENTUR_TODAY, commute_provider=provider,
+    )
+
+    assert result["commute"] == 10
+    assert result["commute_info"]["hybrid"] == "2 dager hjemmekontor"
+    assert provider.calls == [("Oslo", _ENTUR_TODAY)]
+
+
+def test_evaluate_job_ad_keeps_commute_unknown_without_journey(tmp_path):
+    from src.services.commute import unknown_result
+    from src.services.job_evaluation import evaluate_job_ad
+
+    provider = _StubCommuteProvider(unknown_result("no_journey", "none"))
+
+    result = evaluate_job_ad(
+        _commute_job_ad(), _empty_jobs_db(tmp_path), commute_provider=provider
+    )
+
+    assert result["commute"] is None
+    assert result["commute_info"]["status"] == "no_journey"
+
+
+def test_evaluate_job_ad_poor_commute_scores_zero(tmp_path):
+    from src.services.commute import CommuteResult
+    from src.services.job_evaluation import evaluate_job_ad
+
+    provider = _StubCommuteProvider(CommuteResult("ok", "verified journey", 90, 5, 1))
+
+    result = evaluate_job_ad(
+        _commute_job_ad(), _empty_jobs_db(tmp_path), commute_provider=provider
+    )
+
+    assert result["commute"] == 0
+
+
+def test_evaluate_job_ad_without_provider_is_unchanged(tmp_path):
+    from src.services.job_evaluation import evaluate_job_ad
+
+    result = evaluate_job_ad(_commute_job_ad(), _empty_jobs_db(tmp_path))
+
+    assert "commute_info" not in result
+    assert result["commute"] is None
+
+
+def test_diagnostic_separates_unknown_and_poor_inputs(tmp_path):
+    from src.services.job_evaluation import evaluate_job_ad
+
+    result = evaluate_job_ad(
+        {"url": "https://www.finn.no/job/ad/778", "commute_minutes": 90},
+        _empty_jobs_db(tmp_path),
+        candidate_profile={"skills": {}},
+    )
+
+    diagnostic = result["recommendation_diagnostic"]
+    assert diagnostic["reason"] == "insufficient_known_weight"
+    assert "commute" in diagnostic["poor_inputs"]
+    assert "deadline_priority" in diagnostic["unknown_inputs"]
+    assert "commute" not in diagnostic["unknown_inputs"]
+
+
+def _geo_many(*points):
+    return (
+        200,
+        {},
+        {"features": [{"geometry": {"coordinates": [lon, lat]}} for lon, lat in points]},
+    )
+
+
+def test_entur_cache_is_isolated_per_origin_stop(tmp_path):
+    from src.services.commute import EnturCommuteProvider
+
+    cache = tmp_path / "cache.json"
+    first, _ = _provider([_geo_ok(), _trip(_pattern(35))], cache_path=cache)
+    first.lookup("Oslo", today=_ENTUR_TODAY)
+
+    transport = _FakeTransport([_geo_ok(), _trip(_pattern(50))])
+    other = EnturCommuteProvider(
+        "NSR:StopPlace:9999", "test-jobagent", transport=transport,
+        cache_path=cache, home_access_minutes=0,
+    )
+
+    assert other.lookup("Oslo", today=_ENTUR_TODAY).commute_minutes == 50
+    assert len(transport.calls) == 2
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"max_walk_minutes": 10}, {"max_transfers": 1}, {"home_access_minutes": 3}],
+)
+def test_entur_cache_is_isolated_per_configuration(tmp_path, overrides):
+    cache = tmp_path / "cache.json"
+    first, _ = _provider([_geo_ok(), _trip(_pattern(35))], cache_path=cache)
+    first.lookup("Oslo", today=_ENTUR_TODAY)
+
+    second, transport = _provider(
+        [_geo_ok(), _trip(_pattern(35))], cache_path=cache, **overrides
+    )
+    second.lookup("Oslo", today=_ENTUR_TODAY)
+
+    assert len(transport.calls) == 2
+
+
+def test_entur_cache_is_isolated_per_travel_date():
+    provider, transport = _provider(
+        [_geo_ok(), _trip(_pattern(35)), _geo_ok(), _trip(_pattern(35))]
+    )
+
+    provider.lookup("Oslo", today=_ENTUR_TODAY)
+    provider.lookup("Oslo", today=_ENTUR_TODAY + _dt.timedelta(days=1))
+
+    assert len(transport.calls) == 4
+
+
+def test_entur_cache_is_isolated_per_arrival_time(tmp_path):
+    from src.services import commute
+
+    provider, transport = _provider(
+        [_geo_ok(), _trip(_pattern(35)), _geo_ok(), _trip(_pattern(35))]
+    )
+    provider.lookup("Oslo", today=_ENTUR_TODAY)
+
+    original = commute.next_arrival_deadline
+    commute.next_arrival_deadline = lambda today: original(today, arrival_hour=9)
+    try:
+        provider.lookup("Oslo", today=_ENTUR_TODAY)
+    finally:
+        commute.next_arrival_deadline = original
+
+    assert len(transport.calls) == 4
+
+
+def test_entur_distant_geocoding_candidates_are_ambiguous():
+    provider, transport = _provider(
+        [_geo_many((10.75, 59.91), (5.32, 60.39)), ]
+    )
+
+    result = provider.lookup("Bjørkelangen", today=_ENTUR_TODAY)
+
+    assert result.status == "ambiguous_destination"
+    assert result.commute_minutes is None
+    assert len(transport.calls) == 1
+
+
+def test_entur_nearby_geocoding_candidates_are_accepted():
+    provider, _ = _provider(
+        [_geo_many((10.75, 59.91), (10.76, 59.915)), _trip(_pattern(35))]
+    )
+
+    assert provider.lookup("Oslo", today=_ENTUR_TODAY).commute_minutes == 35
+
+
+@pytest.mark.parametrize(
+    "destination", ["Oslo/Drammen", "Oslo og Asker", "Drammen eller Oslo"]
+)
+def test_entur_compound_destination_is_ambiguous_without_requests(destination):
+    provider, transport = _provider([])
+
+    result = provider.lookup(destination, today=_ENTUR_TODAY)
+
+    assert result.status == "ambiguous_destination"
+    assert result.commute_minutes is None
+    assert transport.calls == []
+
+
+def test_entur_without_home_access_is_not_door_to_door():
+    provider, _ = _provider(
+        [_geo_ok(), _trip(_pattern(35))], home_access_minutes=None
+    )
+
+    result = provider.lookup("Oslo", today=_ENTUR_TODAY)
+
+    assert result.status == "door_to_door_unknown"
+    assert result.commute_minutes is None
+    assert result.stop_to_destination_minutes == 35
+
+
+def test_entur_door_to_door_adds_home_access_and_walking():
+    provider, _ = _provider(
+        [_geo_ok(), _trip(_pattern(35, walk_min=5))], home_access_minutes=8
+    )
+
+    result = provider.lookup("Oslo", today=_ENTUR_TODAY)
+
+    assert result.status == "ok"
+    assert result.commute_minutes == 43
+    assert result.stop_to_destination_minutes == 35
+    assert result.walk_minutes == 13
+
+
+def test_entur_home_access_counts_toward_walking_limit():
+    provider, _ = _provider(
+        [_geo_ok(), _trip(_pattern(35, walk_min=10))], home_access_minutes=8
+    )
+
+    assert provider.lookup("Oslo", today=_ENTUR_TODAY).status == "excessive_walking"
+
+
+def _multi(farmen_responses, nedre_responses, **kwargs):
+    from src.services.commute import EnturCommuteProvider, MultiOriginCommuteProvider
+
+    transports = [_FakeTransport(farmen_responses), _FakeTransport(nedre_responses)]
+    providers = [
+        EnturCommuteProvider(
+            "NSR:StopPlace:17201", "test-jobagent", transport=transports[0],
+            home_access_minutes=5, sleep=lambda s: None, label="Farmen", **kwargs,
+        ),
+        EnturCommuteProvider(
+            "NSR:StopPlace:17248", "test-jobagent", transport=transports[1],
+            home_access_minutes=10, sleep=lambda s: None, label="Farmen nedre", **kwargs,
+        ),
+    ]
+    return MultiOriginCommuteProvider(providers), transports
+
+
+def test_multi_origin_selects_fastest_total_including_home_access():
+    provider, transports = _multi(
+        [_geo_ok(), _trip(_pattern(40, walk_min=3))],
+        [_geo_ok(), _trip(_pattern(33, walk_min=3))],
+    )
+
+    result = provider.lookup("Oslo", today=_ENTUR_TODAY)
+
+    assert result.status == "ok"
+    assert result.commute_minutes == 43  # Farmen 40+5 = 45, nedre 33+10 = 43
+    assert result.origin_label == "Farmen nedre"
+    assert result.walk_minutes == 13
+    assert len(transports[0].calls) == 2 and len(transports[1].calls) == 2
+
+
+def test_multi_origin_falls_back_when_one_origin_has_no_journey():
+    provider, _ = _multi(
+        [_geo_ok(), _trip()],
+        [_geo_ok(), _trip(_pattern(30, walk_min=3))],
+    )
+
+    result = provider.lookup("Oslo", today=_ENTUR_TODAY)
+
+    assert result.commute_minutes == 40
+    assert result.origin_label == "Farmen nedre"
+    assert "Farmen: no_journey" in result.reason
+
+
+def test_multi_origin_reports_walking_exclusion_for_one_origin():
+    provider, _ = _multi(
+        [_geo_ok(), _trip(_pattern(40, walk_min=3))],
+        [_geo_ok(), _trip(_pattern(20, walk_min=8))],
+    )
+
+    result = provider.lookup("Oslo", today=_ENTUR_TODAY)
+
+    assert result.commute_minutes == 45
+    assert result.origin_label == "Farmen"
+    assert "Farmen nedre: excessive_walking" in result.reason
+
+
+def test_multi_origin_all_excluded_by_walking_reports_excessive_walking():
+    provider, _ = _multi(
+        [_geo_ok(), _trip(_pattern(40, walk_min=11))],
+        [_geo_ok(), _trip(_pattern(20, walk_min=8))],
+    )
+
+    result = provider.lookup("Oslo", today=_ENTUR_TODAY)
+
+    assert result.status == "excessive_walking"
+    assert result.commute_minutes is None
+
+
+def test_multi_origin_all_unavailable_keeps_commute_none():
+    from src.services.commute import TransportTimeout
+
+    provider, _ = _multi(
+        [TransportTimeout()] * 3,
+        [(200, {}, {"features": []})],
+    )
+
+    result = provider.lookup("Oslo", today=_ENTUR_TODAY)
+
+    assert result.commute_minutes is None
+    assert result.status in {"timeout", "geocoding_failed"}
+
+
+def test_multi_origin_over_threshold_still_scores_zero(tmp_path):
+    provider, _ = _multi(
+        [_geo_ok(), _trip(_pattern(70, walk_min=3))],
+        [_geo_ok(), _trip(_pattern(65, walk_min=3))],
+    )
+
+    from src.services.job_evaluation import evaluate_job_ad
+
+    evaluation = evaluate_job_ad(
+        _commute_job_ad(), _empty_jobs_db(tmp_path), commute_provider=provider
+    )
+
+    assert evaluation["commute_info"]["commute_minutes"] == 75
+    assert evaluation["commute"] == 0
+
+
+def test_multi_origin_results_do_not_expose_stop_ids(tmp_path):
+    cache = tmp_path / "cache.json"
+    provider, _ = _multi(
+        [_geo_ok(), _trip(_pattern(40, walk_min=3))],
+        [_geo_ok(), _trip(_pattern(33, walk_min=3))],
+        cache_path=cache,
+    )
+
+    result = provider.lookup("Oslo", today=_ENTUR_TODAY)
+
+    assert "17201" not in str(result.to_dict())
+    assert "17248" not in str(result.to_dict())
+    assert "1720" not in cache.read_text(encoding="utf-8")
+
+
+def test_commute_provider_from_env_builds_two_origins():
+    from src.services.commute import MultiOriginCommuteProvider, commute_provider_from_env
+
+    provider = commute_provider_from_env(
+        {
+            "ENTUR_CLIENT_NAME": "test-jobagent",
+            "JOB_AGENT_COMMUTE_ORIGINS": (
+                "Farmen=NSR:StopPlace:17201@5,Farmen nedre=NSR:StopPlace:17248@10"
+            ),
+        }
+    )
+
+    assert isinstance(provider, MultiOriginCommuteProvider)
+    assert [p._label for p in provider._providers] == ["Farmen", "Farmen nedre"]
+    assert [p._home_access for p in provider._providers] == [5, 10]
+
+
+@pytest.mark.parametrize(
+    "origins",
+    ["Farmen=NSR:StopPlace:17201", "Farmen=Storgata 1@5", "Farmen=NSR:StopPlace:1@x"],
+)
+def test_commute_provider_from_env_rejects_malformed_origins(origins):
+    from src.services.commute import commute_provider_from_env
+
+    with pytest.raises(ValueError):
+        commute_provider_from_env(
+            {"ENTUR_CLIENT_NAME": "test-jobagent", "JOB_AGENT_COMMUTE_ORIGINS": origins}
+        )
+
+
+def _place_ok(stop_id="NSR:StopPlace:59872"):
+    return (
+        200,
+        {},
+        {
+            "features": [
+                {
+                    "properties": {"id": stop_id},
+                    "geometry": {"coordinates": [10.753051, 59.910357]},
+                }
+            ]
+        },
+    )
+
+
+def test_destination_stop_id_is_verified_and_skips_geocoding():
+    provider, transport = _provider([_place_ok(), _trip(_pattern(35))])
+
+    result = provider.lookup("NSR:StopPlace:59872", today=_ENTUR_TODAY)
+
+    assert result.status == "ok"
+    assert result.commute_minutes == 35
+    assert [call[1] for call in transport.calls][0].endswith("/geocoder/v3/place")
+    assert transport.calls[0][3] == {"ids": "NSR:StopPlace:59872"}
+    assert all("autocomplete" not in call[1] for call in transport.calls)
+    assert transport.calls[1][4]["variables"]["lat"] == 59.910357
+    assert transport.calls[1][4]["variables"]["dateTime"].startswith(
+        "2026-03-05T08:00:00"
+    )
+
+
+@pytest.mark.parametrize(
+    "destination",
+    ["NSR:StopPlace:", "NSR:StopPlace:abc", "NSR:Quay:123", "NSR:Foo:1", "nsr:x"],
+)
+def test_invalid_destination_stop_id_is_rejected_without_requests(destination):
+    provider, transport = _provider([])
+
+    result = provider.lookup(destination, today=_ENTUR_TODAY)
+
+    assert result.status == "invalid_destination_stop"
+    assert result.commute_minutes is None
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        (200, {}, {"features": []}),
+        _place_ok("NSR:StopPlace:1"),
+        (200, {}, {"features": [{"properties": {"id": "NSR:StopPlace:59872"}}]}),
+    ],
+)
+def test_nonexistent_destination_stop_is_rejected_without_journey_request(response):
+    provider, transport = _provider([response])
+
+    result = provider.lookup("NSR:StopPlace:59872", today=_ENTUR_TODAY)
+
+    assert result.status == "destination_stop_not_found"
+    assert result.commute_minutes is None
+    assert len(transport.calls) == 1
+
+
+def test_destination_place_api_failure_keeps_commute_unknown():
+    provider, transport = _provider([(500, {}, None), (500, {}, None), (500, {}, None)])
+
+    result = provider.lookup("NSR:StopPlace:59872", today=_ENTUR_TODAY)
+
+    assert result.status == "error"
+    assert result.commute_minutes is None
+    assert all("journey-planner" not in call[1] for call in transport.calls)
+
+
+def test_destination_stop_cache_is_isolated_per_origin(tmp_path):
+    cache = tmp_path / "cache.json"
+    first, _ = _provider([_place_ok(), _trip(_pattern(35))], cache_path=cache)
+    first.lookup("NSR:StopPlace:59872", today=_ENTUR_TODAY)
+
+    again, transport = _provider([], cache_path=cache)
+    assert again.lookup("NSR:StopPlace:59872", today=_ENTUR_TODAY).commute_minutes == 35
+    assert transport.calls == []
+    assert "1234" not in cache.read_text(encoding="utf-8")
+
+
+def test_free_text_destination_still_uses_geocoding_and_ambiguity_check():
+    provider, transport = _provider(
+        [_geo_many((10.75, 59.91), (5.32, 60.39))]
+    )
+
+    result = provider.lookup("Oslo S", today=_ENTUR_TODAY)
+
+    assert result.status == "ambiguous_destination"
+    assert "autocomplete" in transport.calls[0][1]
+
+
+def test_multi_origin_with_verified_destination_stop_selects_fastest():
+    provider, transports = _multi(
+        [_place_ok(), _trip(_pattern(40, walk_min=3))],
+        [_place_ok(), _trip(_pattern(33, walk_min=3))],
+    )
+
+    result = provider.lookup("NSR:StopPlace:59872", today=_ENTUR_TODAY)
+
+    assert result.commute_minutes == 43
+    assert result.origin_label == "Farmen nedre"
+    assert all(
+        "autocomplete" not in call[1]
+        for transport in transports
+        for call in transport.calls
+    )
+
+
+_COMMUTE_SNAPSHOT = (
+    "Stilling: BI-konsulent\n"
+    "Arbeidsgiver: Eksempel AS\n"
+    "Sted: Drammen\n"
+)
+
+
+def _commute_workflow_db(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "jobs.db"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "CREATE TABLE jobs (JobID INTEGER PRIMARY KEY, Position TEXT NOT NULL, "
+            "CompanyName TEXT NOT NULL, Deadline DATE, JobURL TEXT, "
+            "Applied INTEGER DEFAULT 0, Status TEXT DEFAULT 'Vurderes', "
+            "Notes TEXT, Priority TEXT)"
+        )
+    return path
+
+
+async def _run_commute_workflow(tmp_path, provider, snapshot=_COMMUTE_SNAPSHOT, db_path=None):
+    from src.job_agent import evaluate_job_candidate, run_daily_job_workflow
+    from src.services.ego_browser import EgoBrowserReadResult
+
+    class Reader:
+        async def read_page(self, url, **kwargs):
+            return EgoBrowserReadResult(
+                task_space_id=1, page="p", title="t", url=url, snapshot=snapshot
+            )
+
+    async def evaluate(candidate, page_reader, db_path, candidate_profile=None, **kwargs):
+        result = await evaluate_job_candidate(
+            candidate, page_reader, db_path, candidate_profile, **kwargs
+        )
+        result["recommendation"] = "VURDER"
+        result["job_score"] = 70
+        return result
+
+    db_path = db_path or _commute_workflow_db(tmp_path)
+
+    return await run_daily_job_workflow(
+        today=_ENTUR_TODAY,
+        db_path=db_path,
+        search_service=object(),
+        page_reader=Reader(),
+        discover_candidates_func=lambda *a, **k: [
+            {"title": "BI", "url": "https://www.finn.no/job/ad/1001"}
+        ],
+        evaluate_candidate_func=evaluate,
+        load_previous_jobs_func=lambda p: [],
+        persist_candidate_func=None,
+        verify_action_queue_job_func=None,
+        commute_provider=provider,
+    )
+
+
+def _report(result):
+    from src.job_agent import format_daily_job_recommendations
+
+    return format_daily_job_recommendations(result["recommendations"])
+
+
+@pytest.mark.anyio
+async def test_workflow_reports_verified_commute_without_origin_ids(tmp_path):
+    import hashlib
+    from src.services.commute import CommuteResult
+
+    provider = _StubCommuteProvider(
+        CommuteResult("ok", "verified journey", 62, 13, 0, 57, "Farmen", "07:26")
+    )
+    db_file = _commute_workflow_db(tmp_path)
+    before = hashlib.sha256(db_file.read_bytes()).hexdigest()
+
+    result = await _run_commute_workflow(tmp_path, provider, db_path=db_file)
+    report = _report(result)
+
+    assert provider.calls[0][0] == "Drammen"
+    assert "PENDLING: verifisert 62 min" in report
+    assert "gange 13 min" in report
+    assert "bytter 0" in report
+    assert "ankomst 07:26" in report
+    assert "fra Farmen" in report
+    assert "NSR:" not in report and "17201" not in report
+    assert result["created_count"] == 0
+    assert hashlib.sha256(db_file.read_bytes()).hexdigest() == before
+
+
+@pytest.mark.anyio
+async def test_workflow_without_provider_has_no_commute_line(tmp_path):
+    result = await _run_commute_workflow(tmp_path, None)
+
+    assert "PENDLING" not in _report(result)
+
+
+@pytest.mark.anyio
+async def test_workflow_ambiguous_destination_keeps_commute_unknown(tmp_path):
+    provider, transport = _provider([_geo_many((10.75, 59.91), (5.32, 60.39))])
+
+    result = await _run_commute_workflow(tmp_path, provider)
+    evaluation = result["evaluated_candidates"][0]["evaluation"]
+
+    assert evaluation["verified"] is True
+    assert evaluation["commute"] is None
+    assert evaluation["commute_info"]["commute_minutes"] is None
+    assert evaluation["commute_info"]["status"] == "ambiguous_destination"
+    assert "PENDLING: ukjent" in _report(result)
+    assert len(transport.calls) == 1
+
+
+@pytest.mark.anyio
+async def test_workflow_missing_location_makes_no_entur_request(tmp_path):
+    provider, transport = _provider([])
+
+    result = await _run_commute_workflow(
+        tmp_path, provider,
+        snapshot="Stilling: BI-konsulent\nArbeidsgiver: Eksempel AS\n",
+    )
+    evaluation = result["evaluated_candidates"][0]["evaluation"]
+
+    assert evaluation["commute_info"]["status"] == "no_destination"
+    assert evaluation["commute_info"]["commute_minutes"] is None
+    assert transport.calls == []
+
+
+@pytest.mark.anyio
+async def test_workflow_continues_when_commute_provider_raises(tmp_path):
+    class Exploding:
+        def lookup(self, destination, today=None):
+            raise RuntimeError("boom 17201")
+
+    result = await _run_commute_workflow(tmp_path, Exploding())
+    evaluation = result["evaluated_candidates"][0]["evaluation"]
+
+    assert evaluation["verified"] is True
+    assert evaluation["commute_info"]["status"] == "error"
+    assert evaluation["commute_info"]["commute_minutes"] is None
+    assert "17201" not in str(evaluation["commute_info"])
+    assert "technology_communication" in evaluation
+
+
+def _failure_sequences():
+    from src.services.commute import TransportTimeout
+
+    return [
+        ("rate_limited", [(429, {}, None)]),
+        ("error", [(500, {}, None)] * 3),
+        ("timeout", [TransportTimeout()] * 3),
+        ("error", [(200, {}, "not json object")]),
+        ("error", [_geo_ok(), (200, {}, {"unexpected": 1})]),
+        ("no_journey", [_geo_ok(), _trip()]),
+    ]
+
+
+@pytest.mark.parametrize("status,responses", _failure_sequences())
+def test_entur_failures_leave_commute_unknown_and_evaluation_intact(
+    tmp_path, status, responses
+):
+    from src.services.job_evaluation import evaluate_job_ad
+
+    provider, _ = _provider(responses)
+
+    result = evaluate_job_ad(
+        {"url": "https://www.finn.no/job/ad/9", "location": "Oslo"},
+        _empty_jobs_db(tmp_path),
+        today=_ENTUR_TODAY,
+        commute_provider=provider,
+    )
+
+    assert result["commute_info"]["status"] == status
+    assert result["commute_info"]["commute_minutes"] is None
+    assert result["commute"] is None
+    assert result["duplicate"] is False
+
+
+def test_evaluate_job_ad_prefers_verified_destination_stop_id(tmp_path):
+    from src.services.commute import CommuteResult
+    from src.services.job_evaluation import evaluate_job_ad
+
+    provider = _StubCommuteProvider(CommuteResult("ok", "v", 40, 5, 0))
+
+    evaluate_job_ad(
+        {
+            "url": "https://www.finn.no/job/ad/9",
+            "location": "Oslo",
+            "destination_stop_id": "NSR:StopPlace:59872",
+        },
+        _empty_jobs_db(tmp_path),
+        commute_provider=provider,
+    )
+
+    assert provider.calls[0][0] == "NSR:StopPlace:59872"
+
+
+@pytest.mark.parametrize(
+    "info,expected",
+    [
+        (
+            {"status": "ok", "commute_minutes": 70, "walk_minutes": 5, "transfers": 1},
+            "PENDLING: over grensen (70 min, maks 65 min)",
+        ),
+        (
+            {"status": "ok", "commute_minutes": 65, "walk_minutes": 5, "transfers": 1},
+            "PENDLING: verifisert 65 min",
+        ),
+        (
+            {"status": "excessive_walking", "reason": "walk", "commute_minutes": None},
+            "PENDLING: ukjent, for mye gange",
+        ),
+        (
+            {"status": "excessive_transfers", "reason": "tr", "commute_minutes": None},
+            "PENDLING: ukjent, for mange bytter",
+        ),
+        (
+            {"status": "timeout", "reason": "request timed out", "commute_minutes": None},
+            "PENDLING: ukjent (timeout: request timed out)",
+        ),
+    ],
+)
+def test_report_distinguishes_commute_outcomes(info, expected):
+    from src.job_agent import format_commute_report_lines
+
+    assert expected in format_commute_report_lines(info)[0]
+
+
+def test_report_shows_hybrid_as_information_only():
+    from src.job_agent import format_commute_report_lines
+
+    lines = format_commute_report_lines(
+        {"status": "ok", "commute_minutes": 40, "walk_minutes": 5,
+         "transfers": 0, "hybrid": "2 dager hjemmekontor"}
+    )
+
+    assert "Hybrid (kun informasjon): 2 dager hjemmekontor" in lines
+
+
+def test_report_handles_candidate_without_recommendation():
+    from src.job_agent import format_daily_job_recommendations
+
+    report = format_daily_job_recommendations(
+        [{"source": "new_candidate", "action": None, "reason": None,
+          "candidate": {"title": "T", "url": "https://x.no/1"}}]
+    )
+
+    assert "T" in report and "None" not in report
+
+
+def test_commute_provider_is_disabled_unless_explicitly_enabled():
+    from src.job_agent_startup_runner import create_commute_provider
+
+    config = {
+        "ENTUR_CLIENT_NAME": "test-jobagent",
+        "JOB_AGENT_COMMUTE_ORIGINS": "Farmen=NSR:StopPlace:17201@5",
+    }
+
+    assert create_commute_provider({}) is None
+    assert create_commute_provider(config) is None
+    assert create_commute_provider({**config, "JOB_AGENT_COMMUTE_ENABLED": "false"}) is None
+    assert create_commute_provider({**config, "JOB_AGENT_COMMUTE_ENABLED": "true"}) is not None
+    assert create_commute_provider({"JOB_AGENT_COMMUTE_ENABLED": "true"}) is None
+
+
+@pytest.mark.anyio
+async def test_startup_runner_passes_commute_provider_only_when_configured():
+    from src.job_agent_startup_runner import DailyJobStartupRunner
+
+    class Runtime:
+        db_path = "x.db"
+        search_service = object()
+        page_reader = object()
+
+        async def readiness(self):
+            return {"ready": True}
+
+    captured = []
+
+    async def workflow(**kwargs):
+        captured.append(kwargs)
+
+    await DailyJobStartupRunner(runtime=Runtime(), workflow_func=workflow).run()
+    marker = object()
+    await DailyJobStartupRunner(
+        runtime=Runtime(), workflow_func=workflow, commute_provider=marker
+    ).run()
+
+    assert "commute_provider" not in captured[0]
+    assert captured[1]["commute_provider"] is marker
+
+
+def _empty_jobs_db(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "jobs_commute.db"
+    connection = sqlite3.connect(path)
+    connection.execute(
+        "CREATE TABLE Jobs (JobID INTEGER PRIMARY KEY, CompanyName TEXT, "
+        "Position TEXT, JobURL TEXT, Status TEXT, DateApplied TEXT)"
+    )
+    connection.commit()
+    connection.close()
+    return str(path)
+
+
+def _readonly_workflow_db(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "jobs_readonly.db"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "CREATE TABLE jobs (JobID INTEGER PRIMARY KEY, Position TEXT NOT NULL, "
+            "CompanyName TEXT NOT NULL, Location TEXT, Deadline DATE, JobURL TEXT, "
+            "Applied INTEGER DEFAULT 0, Status TEXT DEFAULT 'Vurderes', "
+            "Notes TEXT, Priority TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO jobs (JobID, Position, CompanyName, JobURL) "
+            "VALUES (7, 'Eksisterende', 'Gammel AS', 'https://example.com/jobs/old')"
+        )
+    connection.close()
+    return path
+
+
+def _db_state(path):
+    import hashlib
+    import sqlite3
+
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    with sqlite3.connect(path) as connection:
+        ids = [r[0] for r in connection.execute("SELECT JobID FROM jobs ORDER BY JobID")]
+    connection.close()
+    return digest, ids
+
+
+async def _run_readonly_workflow(db_path, **extra):
+    from datetime import date
+
+    from src.job_agent import run_daily_job_workflow
+
+    candidate = {
+        "title": "Systemforvalter",
+        "url": "https://example.com/jobs/systemforvalter",
+        "query": "systemforvalter Drammen",
+    }
+
+    def fake_search_jobs(profile, *, search_service, db_path, diagnostics=None):
+        return [candidate]
+
+    async def fake_evaluate(candidate, *, page_reader, db_path, candidate_profile):
+        return {
+            "duplicate": False,
+            "continue_evaluation": True,
+            "job_score": 85,
+            "recommendation": "SØK",
+            "job_ad": {
+                "position": "Systemforvalter",
+                "company": "Example AS",
+                "location": "Drammen",
+                "deadline": "2026-12-10",
+                "url": candidate["url"],
+            },
+        }
+
+    return await run_daily_job_workflow(
+        today=date(2026, 12, 8),
+        db_path=db_path,
+        search_service=object(),
+        page_reader=object(),
+        search_jobs_func=fake_search_jobs,
+        evaluate_candidate_func=fake_evaluate,
+        verify_action_queue_job_func=None,
+        **extra,
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
+async def test_daily_workflow_default_does_not_write_database(tmp_path):
+    db_path = _readonly_workflow_db(tmp_path)
+    before = _db_state(db_path)
+
+    result = await _run_readonly_workflow(db_path)
+
+    assert _db_state(db_path) == before
+    assert before[1] == [7]
+    assert result["created_count"] == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
+async def test_daily_workflow_dry_run_does_not_write_database(tmp_path):
+    db_path = _readonly_workflow_db(tmp_path)
+    before = _db_state(db_path)
+
+    result = await _run_readonly_workflow(db_path, persist_candidate_func=None)
+
+    assert _db_state(db_path) == before
+    assert result["created_count"] == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
+async def test_daily_workflow_generates_registration_proposal_requiring_approval(
+    tmp_path,
+):
+    db_path = _readonly_workflow_db(tmp_path)
+
+    result = await _run_readonly_workflow(db_path)
+
+    assert result["registration_proposals"] == [
+        {
+            "action": "register_candidate",
+            "position": "Systemforvalter",
+            "company": "Example AS",
+            "url": "https://example.com/jobs/systemforvalter",
+            "requires_approval": True,
+        }
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
+async def test_daily_workflow_never_executes_proposal_without_opt_in(tmp_path):
+    import inspect
+
+    from src.job_agent import run_daily_job_workflow
+
+    assert (
+        inspect.signature(run_daily_job_workflow)
+        .parameters["persist_candidate_func"]
+        .default
+        is None
+    )
+
+    calls = []
+    db_path = _readonly_workflow_db(tmp_path)
+    await _run_readonly_workflow(db_path)
+    assert calls == []
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
+async def test_daily_workflow_explicit_opt_in_still_persists(tmp_path):
+    from src.job_agent import add_job_candidate
+
+    db_path = _readonly_workflow_db(tmp_path)
+
+    result = await _run_readonly_workflow(
+        db_path, persist_candidate_func=add_job_candidate
+    )
+
+    assert result["created_count"] == 1
+    assert _db_state(db_path)[1] == [7, 8]
+
+
+def test_format_report_lists_registration_proposals_with_unknowns():
+    from src.job_agent import format_daily_job_recommendations
+
+    proposals = [
+        {
+            "action": "register_candidate",
+            "position": "Systemforvalter",
+            "company": "Example AS",
+            "url": "https://example.com/jobs/1",
+            "requires_approval": True,
+        },
+        {
+            "action": "register_candidate",
+            "position": None,
+            "company": None,
+            "url": "https://example.com/jobs/2",
+            "requires_approval": True,
+        },
+    ]
+
+    result = format_daily_job_recommendations(
+        [], registration_proposals=proposals
+    )
+
+    assert "FORSLAG TIL REGISTRERING" in result
+    assert "Systemforvalter – Example AS" in result
+    assert "Ukjent stilling – Ukjent arbeidsgiver" in result
+    assert "https://example.com/jobs/1" in result
+    assert "https://example.com/jobs/2" in result
+    assert "register_candidate" in result
+    assert "Krever godkjenning: ja" in result
+    assert "None" not in result
+
+
+def test_format_report_without_proposals_is_unchanged():
+    from src.job_agent import format_daily_job_recommendations
+
+    assert (
+        format_daily_job_recommendations([], registration_proposals=[])
+        == "Ingen jobber å prioritere i dag."
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("verified_example_employer")
+async def test_workflow_spy_confirms_no_write_function_is_called(
+    tmp_path, monkeypatch
+):
+    import src.job_agent as job_agent
+
+    calls = []
+
+    def spy(*args, **kwargs):
+        calls.append((args, kwargs))
+
+    monkeypatch.setattr(job_agent, "add_job_candidate", spy)
+
+    db_path = _readonly_workflow_db(tmp_path)
+    before = _db_state(db_path)
+
+    normal = await _run_readonly_workflow(db_path)
+    dry = await _run_readonly_workflow(db_path, persist_candidate_func=None)
+
+    assert calls == []
+    assert _db_state(db_path) == before
+    assert len(normal["registration_proposals"]) == 1
+    assert len(dry["registration_proposals"]) == 1

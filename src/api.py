@@ -44,6 +44,8 @@ from src.job_approval import (
     CONFIRMATION_TOKEN_TTL_SECONDS,
     InvalidJobApprovalConfirmation,
     JobApprovalQueue,
+    JobApprovalStorageError,
+    create_job_approval_queue,
 )
 from src.schemas import (
     AgentChatRequest,
@@ -82,6 +84,7 @@ JOB_APPROVAL_ACTION = "approve_job_proposal"
 
 class JobApprovalConfirmationRequest(BaseModel):
     confirmed: StrictBool
+    confirm_possible_repost: StrictBool = False
 
 
 class JobApprovalRequest(BaseModel):
@@ -169,7 +172,15 @@ def _get_job_approval_queue() -> JobApprovalQueue:
             detail="Job approval queue is unavailable.",
         ) from error
 
-    queue = JobApprovalQueue(db_path=db_path)
+    try:
+        queue = create_job_approval_queue(db_path) or JobApprovalQueue(
+            db_path=db_path
+        )
+    except JobApprovalStorageError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Job approval queue is unavailable.",
+        ) from error
     app.state.job_approval_queue = queue
     return queue
 
@@ -224,7 +235,10 @@ async def approve_job_proposal(
             detail="Invalid or expired confirmation.",
         ) from error
     except ValueError as error:
-        if str(error) == "proposal not found":
+        if str(error) in {
+            "proposal not found",
+            "job not found",
+        }:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Approval proposal not found.",
@@ -232,6 +246,7 @@ async def approve_job_proposal(
         if str(error) in {
             "proposal already approved",
             "job already exists",
+            "job already applied",
         }:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -269,6 +284,7 @@ async def confirm_job_proposal(
             proposal_id=proposal_id,
             session_hash=session_hash,
             action=JOB_APPROVAL_ACTION,
+            repost_acknowledged=confirmation.confirm_possible_repost is True,
         )
     except ValueError as error:
         if str(error) == "proposal not found":
@@ -276,7 +292,15 @@ async def confirm_job_proposal(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Approval proposal not found.",
             ) from error
-        if str(error) == "proposal already approved":
+        if str(error) == "additional confirmation required":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Possible repost: additional confirmation required.",
+            ) from error
+        if str(error) in {
+            "proposal already approved",
+            "proposal data was modified",
+        }:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Approval proposal is no longer available.",

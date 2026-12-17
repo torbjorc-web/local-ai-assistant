@@ -38,6 +38,7 @@ services:
       LOKAL_BOOKING_DRAMMEN_PROJECT_ROOT: /projects/lokal-booking-drammen
       JOB_AGENT_DB_PATH: /job-agent/jobs.db
       JOB_AGENT_CV_PATH: /job-agent/candidate.docx
+      JOB_APPROVAL_DB_PATH: ${JOB_APPROVAL_DB_PATH:-/app/data/job_approvals.db}
       ARBEIDSPLASSEN_FEED_TOKEN: ${ARBEIDSPLASSEN_FEED_TOKEN}
       JOB_REPORT_EMAIL_ENABLED: ${JOB_REPORT_EMAIL_ENABLED:-false}
       JOB_REPORT_EMAIL_TO: ${JOB_REPORT_EMAIL_TO:-}

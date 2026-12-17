@@ -2,6 +2,15 @@ from __future__ import annotations
 
 import sqlite3
 from html.parser import HTMLParser
+from pathlib import Path
+
+
+def connect_read_only(db_path) -> sqlite3.Connection:
+    # mode=ro never creates or modifies the database file.
+    return sqlite3.connect(
+        f"{Path(db_path).resolve().as_uri()}?mode=ro",
+        uri=True,
+    )
 
 
 class _StoredJobUrlParser(HTMLParser):
@@ -36,7 +45,7 @@ def _job_url_matches(stored_url: str, job_url: str) -> bool:
 
 
 def find_job_by_url(db_path, job_url: str):
-    db = sqlite3.connect(db_path)
+    db = connect_read_only(db_path)
     db.row_factory = sqlite3.Row
 
     try:
@@ -75,7 +84,10 @@ def find_job_by_company_and_position(
     company_name: str,
     position: str,
 ):
-    db = sqlite3.connect(db_path)
+    if not company_name or not position:
+        return None
+
+    db = connect_read_only(db_path)
     db.row_factory = sqlite3.Row
 
     try:

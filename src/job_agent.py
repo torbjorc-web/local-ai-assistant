@@ -10,6 +10,7 @@ from json import JSONDecodeError
 from pathlib import Path
 from urllib.parse import urlencode, urljoin, urlparse
 
+import httpx
 from ollama import RequestError, ResponseError
 
 from src.services.ego_browser import (
@@ -18,6 +19,12 @@ from src.services.ego_browser import (
     EgoBrowserService,
 )
 from src.services.job_database import find_job_by_url
+from src.services.jobagent_timing import (
+    candidate_context,
+    measure,
+    timed,
+    timed_async,
+)
 from src.services.job_advertisement import (
     structure_job_advertisement,
 )
@@ -936,10 +943,12 @@ def search_jobs(
 
     for query, search_query, is_general in searches:
         try:
-            search_results = search_service.search(search_query)
+            with measure("searxng_search"):
+                search_results = search_service.search(search_query)
             if not search_results and not is_general:
                 search_query = f"!google site:finn.no/job {query}"
-                search_results = search_service.search(search_query)
+                with measure("searxng_search"):
+                    search_results = search_service.search(search_query)
         except (
             RuntimeError,
             OSError,
@@ -958,9 +967,10 @@ def search_jobs(
             retry_query = f"jobb stilling {query}"
 
             try:
-                search_results = search_service.search(
-                    retry_query
-                )
+                with measure("searxng_search"):
+                    search_results = search_service.search(
+                        retry_query
+                    )
             except (
                 RuntimeError,
                 OSError,
@@ -1144,6 +1154,7 @@ def get_preferred_advertisement_url(
     return url
 
 
+@timed("discovery")
 def discover_job_candidates(
     profile: dict,
     *,
@@ -1166,12 +1177,13 @@ def discover_job_candidates(
 
     if arbeidsplassen_provider is not None:
         try:
-            arbeidsplassen_candidates = (
-                arbeidsplassen_provider.fetch_feed(
-                    profile=profile,
-                    diagnostics=arbeidsplassen_provider_diagnostics,
+            with measure("arbeidsplassen_request"):
+                arbeidsplassen_candidates = (
+                    arbeidsplassen_provider.fetch_feed(
+                        profile=profile,
+                        diagnostics=arbeidsplassen_provider_diagnostics,
+                    )
                 )
-            )
         except (
             OSError,
             JSONDecodeError,
@@ -1182,6 +1194,8 @@ def discover_job_candidates(
                 "Arbeidsplassen feed query failed: %s",
                 error,
             )
+            if diagnostics is not None:
+                diagnostics["arbeidsplassen_error"] = type(error).__name__
 
     arbeidsplassen_before_database_filter = len(
         arbeidsplassen_candidates
@@ -1245,42 +1259,43 @@ def discover_job_candidates(
 
     url_duplicates = 0
 
-    for candidate in (
-        arbeidsplassen_candidates
-        + web_candidates
-    ):
-        url = candidate.get("url")
+    with measure("candidate_normalization"):
+        for candidate in (
+            arbeidsplassen_candidates
+            + web_candidates
+        ):
+            url = candidate.get("url")
 
-        if url:
-            parsed_url = urlparse(url)
-            is_nav_feed_url = (
-                candidate.get("source") == "arbeidsplassen"
-                and parsed_url.scheme == "https"
-                and parsed_url.hostname == "pam-stilling-feed.nav.no"
-                and parsed_url.path.startswith("/api/v1/feedentry/")
-            )
-            if not (
-                is_nav_feed_url
-                or is_job_source_url(url)
-                or is_allowed_discovery_url(
-                    url,
-                    verified_domains=verified_domains,
+            if url:
+                parsed_url = urlparse(url)
+                is_nav_feed_url = (
+                    candidate.get("source") == "arbeidsplassen"
+                    and parsed_url.scheme == "https"
+                    and parsed_url.hostname == "pam-stilling-feed.nav.no"
+                    and parsed_url.path.startswith("/api/v1/feedentry/")
                 )
-            ):
-                logging.getLogger(__name__).warning(
-                    "Rejected unverified discovery URL: %r",
-                    url,
-                )
+                if not (
+                    is_nav_feed_url
+                    or is_job_source_url(url)
+                    or is_allowed_discovery_url(
+                        url,
+                        verified_domains=verified_domains,
+                    )
+                ):
+                    logging.getLogger(__name__).warning(
+                        "Rejected unverified discovery URL: %r",
+                        url,
+                    )
+                    continue
+
+            if url and url in seen_urls:
+                url_duplicates += 1
                 continue
 
-        if url and url in seen_urls:
-            url_duplicates += 1
-            continue
+            if url:
+                seen_urls.add(url)
 
-        if url:
-            seen_urls.add(url)
-
-        candidates.append(candidate)
+            candidates.append(candidate)
 
     if diagnostics is not None:
         diagnostics["combined"] = {
@@ -1291,6 +1306,7 @@ def discover_job_candidates(
     return candidates
 
 
+@timed_async("advertisement_read")
 async def read_job_page(
     candidate: dict,
     page_reader,
@@ -1306,6 +1322,7 @@ async def read_job_page(
     }
 
 
+@timed("advertisement_parsing")
 def structure_job_page(
     page: dict,
 ) -> dict:
@@ -1394,6 +1411,7 @@ async def evaluate_job_candidate(
     db_path,
     candidate_profile: dict | None = None,
     today=None,
+    commute_provider=None,
 ) -> dict:
     from src.services.job_evaluation import evaluate_job_ad
 
@@ -1416,6 +1434,7 @@ async def evaluate_job_candidate(
         db_path=db_path,
         candidate_profile=candidate_profile,
         today=today,
+        commute_provider=commute_provider,
     )
     result["verified"] = True
     return result
@@ -1427,15 +1446,17 @@ async def evaluate_arbeidsplassen_candidate(
     db_path,
     candidate_profile: dict | None = None,
     today=None,
+    commute_provider=None,
 ) -> dict:
     from src.services.job_evaluation import evaluate_job_ad
     from src.services.job_advertisement import (
         structure_job_advertisement,
     )
 
-    job_ad = arbeidsplassen_provider.fetch_job_ad(
-        candidate
-    )
+    with measure("advertisement_read"):
+        job_ad = arbeidsplassen_provider.fetch_job_ad(
+            candidate
+        )
 
     if not isinstance(job_ad, dict):
         return {
@@ -1449,9 +1470,10 @@ async def evaluate_arbeidsplassen_candidate(
     structured_job_ad = {}
 
     if isinstance(description, str) and description.strip():
-        structured_job_ad = structure_job_advertisement(
-            description,
-        )
+        with measure("advertisement_parsing"):
+            structured_job_ad = structure_job_advertisement(
+                description,
+            )
 
         for field in (
             "position",
@@ -1517,6 +1539,7 @@ async def evaluate_arbeidsplassen_candidate(
         db_path=db_path,
         candidate_profile=candidate_profile,
         today=today,
+        commute_provider=commute_provider,
     )
     result["verified"] = True
     return result
@@ -1642,13 +1665,135 @@ async def run_daily_job_search(
     return results
 
 
+def format_commute_report_lines(commute_info: dict | None) -> list[str]:
+    if not commute_info:
+        return []
+
+    status = commute_info.get("status")
+    minutes = commute_info.get("commute_minutes")
+    limit = get_job_profile()["max_commute_minutes"]
+    lines = []
+
+    if status == "ok" and minutes is not None:
+        details = [
+            f'gange {commute_info.get("walk_minutes")} min',
+            f'bytter {commute_info.get("transfers")}',
+        ]
+
+        if commute_info.get("arrival_time"):
+            details.append(f'ankomst {commute_info["arrival_time"]}')
+
+        if commute_info.get("origin_label"):
+            details.append(f'fra {commute_info["origin_label"]}')
+
+        label = (
+            f"PENDLING: over grensen ({minutes} min, maks {limit} min)"
+            if minutes > limit
+            else f"PENDLING: verifisert {minutes} min"
+        )
+        lines.append(f'{label} ({", ".join(details)})')
+    else:
+        headings = {
+            "excessive_walking": "ukjent, for mye gange",
+            "excessive_transfers": "ukjent, for mange bytter",
+        }
+        heading = headings.get(status, "ukjent")
+        lines.append(
+            f"PENDLING: {heading} ({status}: "
+            f'{commute_info.get("reason")})'
+        )
+
+    if commute_info.get("hybrid"):
+        lines.append(f'Hybrid (kun informasjon): {commute_info["hybrid"]}')
+
+    return lines
+
+
+@timed("registration_proposal_formatting")
+def format_registration_proposals(proposals: list[dict]) -> str:
+    blocks = []
+
+    for proposal in proposals:
+        title = proposal.get("position") or "Ukjent stilling"
+        company = proposal.get("company") or "Ukjent arbeidsgiver"
+        lines = [
+            "FORSLAG TIL REGISTRERING",
+            f"{title} – {company}",
+            f'Handling: {proposal.get("action") or "ukjent"}',
+            "Krever godkjenning: ja",
+        ]
+
+        if proposal.get("proposal_id"):
+            lines.append(f'Forslag-ID: {proposal["proposal_id"]}')
+        if proposal.get("requires_additional_confirmation"):
+            lines.append(
+                "Mulig gjenutlysning: krever ekstra bekreftelse"
+            )
+
+        if proposal.get("url"):
+            lines.extend(["ANNONSE:", proposal["url"]])
+
+        blocks.append("\n".join(lines))
+
+    return "\n\n".join(blocks)
+
+
+def format_further_evaluation(items: list[dict]) -> str:
+    blocks = ["KREVER VIDERE VURDERING (ikke en anbefaling om å søke)"]
+
+    for item in items:
+        evaluation = item.get("evaluation") or {}
+        advertisement = evaluation.get("advertisement") or {}
+        interest = evaluation.get("professional_interest") or {}
+        candidate = item.get("candidate") or {}
+
+        title = (
+            advertisement.get("position")
+            or candidate.get("title")
+            or candidate.get("position")
+            or "Ukjent stilling"
+        )
+        company = advertisement.get("company") or "Ukjent arbeidsgiver"
+        url = advertisement.get("url") or candidate.get("url")
+
+        lines = [
+            f"{title} – {company}",
+            f'Sted: {advertisement.get("location") or "ukjent"}',
+            f'Frist: {advertisement.get("deadline") or "ukjent"}',
+            "Relevante dokumenterte ferdigheter: "
+            + (", ".join(interest.get("evidence") or []) or "ukjent"),
+            "Mangler for endelig vurdering: "
+            + (
+                ", ".join(interest.get("missing_information") or [])
+                or "ukjent"
+            ),
+        ]
+
+        if url:
+            lines.extend(["ANNONSE:", url])
+
+        blocks.append("\n".join(lines))
+
+    return "\n\n".join(blocks)
+
+
+@timed("report_formatting")
 def format_daily_job_recommendations(
     recommendations: list[dict],
     republication_matches: list[dict] | None = None,
+    registration_proposals: list[dict] | None = None,
+    further_evaluation: list[dict] | None = None,
 ) -> str:
     republication_matches = republication_matches or []
+    registration_proposals = registration_proposals or []
+    further_evaluation = further_evaluation or []
 
-    if not recommendations and not republication_matches:
+    if (
+        not recommendations
+        and not republication_matches
+        and not registration_proposals
+        and not further_evaluation
+    ):
         return "Ingen jobber å prioritere i dag."
 
     formatted = []
@@ -1700,10 +1845,18 @@ def format_daily_job_recommendations(
         )
 
         lines = [
-            recommendation["action"],
+            recommendation.get("action") or "INGEN ANBEFALING",
             title,
             recommendation.get("reason") or "",
         ]
+
+        lines.extend(
+            format_commute_report_lines(
+                (recommendation.get("evaluation") or {}).get(
+                    "commute_info"
+                )
+            )
+        )
 
         candidate_url = candidate.get("url")
 
@@ -1747,6 +1900,16 @@ def format_daily_job_recommendations(
             "\n".join(lines)
         )
 
+    if registration_proposals:
+        formatted.append(
+            format_registration_proposals(registration_proposals)
+        )
+
+    if further_evaluation:
+        formatted.append(
+            format_further_evaluation(further_evaluation)
+        )
+
     return "\n\n".join(formatted)
 
 
@@ -1757,18 +1920,35 @@ async def read_finn_result_page_candidates(
     page_reader,
     max_candidates: int = 10,
 ) -> list[dict]:
-    page = await page_reader.read_page(
-        page_url
-    )
+    with measure("finn_result_page_read"):
+        page = await page_reader.read_page(
+            page_url
+        )
 
-    return discover_finn_result_page_candidates(
-        query=query,
-        page_url=page.url,
-        snapshot=page.snapshot,
-        max_candidates=max_candidates,
-    )
+    with measure("finn_result_page_parsing"):
+        return discover_finn_result_page_candidates(
+            query=query,
+            page_url=page.url,
+            snapshot=page.snapshot,
+            max_candidates=max_candidates,
+        )
 
 
+def build_registration_proposal(candidate: dict, evaluation: dict) -> dict:
+    job_ad = evaluation.get("job_ad") or {}
+
+    return {
+        "action": "register_candidate",
+        "position": job_ad.get("position")
+        or candidate.get("position")
+        or candidate.get("title"),
+        "company": job_ad.get("company") or candidate.get("company"),
+        "url": job_ad.get("url") or candidate.get("url"),
+        "requires_approval": True,
+    }
+
+
+@timed_async("workflow")
 async def run_daily_job_workflow(
     *,
     today,
@@ -1783,7 +1963,7 @@ async def run_daily_job_workflow(
     evaluate_arbeidsplassen_candidate_func=(
         evaluate_arbeidsplassen_candidate
     ),
-    persist_candidate_func=add_job_candidate,
+    persist_candidate_func=None,
     load_previous_jobs_func=None,
     enable_republication_search: bool = False,
     verify_action_queue_job_func=verify_action_queue_job,
@@ -1791,8 +1971,15 @@ async def run_daily_job_workflow(
     read_finn_result_page_candidates_func=(
         read_finn_result_page_candidates
     ),
+    commute_provider=None,
 ) -> dict:
     from datetime import date
+
+    commute_kwargs = (
+        {"commute_provider": commute_provider}
+        if commute_provider is not None
+        else {}
+    )
 
     discovery_diagnostics = {}
     result_page_requests = []
@@ -1825,6 +2012,12 @@ async def run_daily_job_workflow(
     }
 
     read_page_urls = set()
+    discovery_errors = []
+
+    if discovery_diagnostics.get("arbeidsplassen_error"):
+        discovery_errors.append(
+            f'arbeidsplassen: {discovery_diagnostics["arbeidsplassen_error"]}'
+        )
 
     for request in result_page_requests:
         page_key = request["page_url"].casefold()
@@ -1835,20 +2028,22 @@ async def run_daily_job_workflow(
         read_page_urls.add(page_key)
 
         try:
-            discovered_candidates = (
-                await read_finn_result_page_candidates_func(
-                    query=request["query"],
-                    page_url=request["page_url"],
-                    page_reader=page_reader,
-                    max_candidates=request["max_candidates"],
+            with measure("finn_result_page"):
+                discovered_candidates = (
+                    await read_finn_result_page_candidates_func(
+                        query=request["query"],
+                        page_url=request["page_url"],
+                        page_reader=page_reader,
+                        max_candidates=request["max_candidates"],
+                    )
                 )
-            )
         except (
             RuntimeError,
             OSError,
             JSONDecodeError,
             RequestError,
             ResponseError,
+            httpx.HTTPError,
         ) as error:
             logging.getLogger(__name__).warning(
                 "FINN result-page read failed "
@@ -1856,46 +2051,49 @@ async def run_daily_job_workflow(
                 request["page_url"],
                 error,
             )
+            discovery_errors.append(f"finn: {type(error).__name__}")
             continue
 
-        for candidate in discovered_candidates:
-            candidate_url = candidate.get("url")
+        with measure("finn_candidate_normalization"):
+            for candidate in discovered_candidates:
+                candidate_url = candidate.get("url")
 
-            if not candidate_url:
-                continue
+                if not candidate_url:
+                    continue
 
-            if not (
-                is_job_source_url(candidate_url)
-                or is_allowed_discovery_url(
-                    candidate_url,
-                    verified_domains=verified_domains,
-                )
-            ):
-                logging.getLogger(__name__).warning(
-                    "Rejected unverified discovery URL: %r",
-                    candidate_url,
-                )
-                continue
+                if not (
+                    is_job_source_url(candidate_url)
+                    or is_allowed_discovery_url(
+                        candidate_url,
+                        verified_domains=verified_domains,
+                    )
+                ):
+                    logging.getLogger(__name__).warning(
+                        "Rejected unverified discovery URL: %r",
+                        candidate_url,
+                    )
+                    continue
 
-            if candidate_url in existing_candidate_urls:
-                continue
+                if candidate_url in existing_candidate_urls:
+                    continue
 
-            if (
-                db_path is not None
-                and find_job_by_url(
-                    db_path,
-                    candidate_url,
-                )
-                is not None
-            ):
-                continue
+                if (
+                    db_path is not None
+                    and find_job_by_url(
+                        db_path,
+                        candidate_url,
+                    )
+                    is not None
+                ):
+                    continue
 
-            existing_candidate_urls.add(candidate_url)
-            new_candidates.append(candidate)
+                existing_candidate_urls.add(candidate_url)
+                new_candidates.append(candidate)
 
     evaluated_candidates = []
     duplicate_count = 0
     created_count = 0
+    registration_proposals = []
     previous_jobs = (
         load_previous_jobs_func(db_path)
         if load_previous_jobs_func is not None
@@ -1945,9 +2143,9 @@ async def run_daily_job_workflow(
                     }
                 )
 
-    for candidate in new_candidates:
+    for candidate_index, candidate in enumerate(new_candidates, start=1):
         if candidate.get("source") == "arbeidsplassen":
-            arbeidsplassen_kwargs = {}
+            arbeidsplassen_kwargs = dict(commute_kwargs)
 
             if (
                 evaluate_arbeidsplassen_candidate_func
@@ -1955,30 +2153,53 @@ async def run_daily_job_workflow(
             ):
                 arbeidsplassen_kwargs["today"] = today
 
-            evaluation = (
-                await evaluate_arbeidsplassen_candidate_func(
-                    candidate,
-                    arbeidsplassen_provider=(
-                        arbeidsplassen_provider
-                    ),
-                    db_path=db_path,
-                    candidate_profile=candidate_profile,
-                    **arbeidsplassen_kwargs,
+            with candidate_context(candidate_index), measure("candidate_evaluation"):
+                evaluation = (
+                    await evaluate_arbeidsplassen_candidate_func(
+                        candidate,
+                        arbeidsplassen_provider=(
+                            arbeidsplassen_provider
+                        ),
+                        db_path=db_path,
+                        candidate_profile=candidate_profile,
+                        **arbeidsplassen_kwargs,
+                    )
                 )
-            )
         else:
-            web_kwargs = {}
+            web_kwargs = dict(commute_kwargs)
 
             if evaluate_candidate_func is evaluate_job_candidate:
                 web_kwargs["today"] = today
 
-            evaluation = await evaluate_candidate_func(
-                candidate,
-                page_reader=page_reader,
-                db_path=db_path,
-                candidate_profile=candidate_profile,
-                **web_kwargs,
-            )
+            try:
+                with candidate_context(candidate_index), measure("candidate_evaluation"):
+                    evaluation = await evaluate_candidate_func(
+                        candidate,
+                        page_reader=page_reader,
+                        db_path=db_path,
+                        candidate_profile=candidate_profile,
+                        **web_kwargs,
+                    )
+            except (
+                EgoBrowserError,
+                httpx.HTTPError,
+                OSError,
+                JSONDecodeError,
+            ) as error:
+                source = (
+                    "finn_ad"
+                    if candidate.get("source") == "finn_result_page"
+                    else candidate.get("source") or "web_ad"
+                )
+                logging.getLogger(__name__).warning(
+                    "Advertisement read failed for %r: %s",
+                    candidate.get("url"),
+                    type(error).__name__,
+                )
+                discovery_errors.append(
+                    f"{source}: {type(error).__name__}"
+                )
+                continue
 
         evaluated_candidates.append(
             {
@@ -2030,6 +2251,10 @@ async def run_daily_job_workflow(
 
         if evaluation.get("recommendation") == "STYR UNNA":
             continue
+
+        registration_proposals.append(
+            build_registration_proposal(candidate, evaluation)
+        )
 
         if persist_candidate_func is not None:
             job_ad = evaluation.get("job_ad", {})
@@ -2135,6 +2360,7 @@ async def run_daily_job_workflow(
         )
 
     new_recommendations = []
+    further_evaluation = []
 
     for item in evaluated_candidates:
         evaluation = item["evaluation"]
@@ -2144,6 +2370,17 @@ async def run_daily_job_workflow(
 
         job_score = evaluation.get("job_score")
         action = evaluation.get("recommendation")
+
+        if not action:
+            interest = evaluation.get("professional_interest") or {}
+
+            if (
+                interest.get("status") == "requires_further_evaluation"
+                and evaluation.get("duplicate") is not True
+            ):
+                further_evaluation.append(item)
+
+            continue
 
         reason = (
             f"Jobbscore {job_score} gir anbefalingen {action}."
@@ -2180,7 +2417,43 @@ async def run_daily_job_workflow(
         "republication_matches": republication_matches,
         "duplicate_count": duplicate_count,
         "created_count": created_count,
+        "registration_proposals": registration_proposals,
+        "further_evaluation": further_evaluation,
+        "discovery_errors": discovery_errors,
     }
+
+
+@timed("report_formatting")
+def format_daily_report_summary(result: dict, today) -> str:
+    errors = result.get("discovery_errors") or []
+    lines = [
+        f"DAGLIG JOBBRAPPORT {today.isoformat()}",
+        f'Kandidater funnet: {len(result.get("new_candidates") or [])}',
+        (
+            "Evaluerte kandidater: "
+            f'{len(result.get("evaluated_candidates") or [])}'
+        ),
+        (
+            "Eksisterende treff i databasen: "
+            f'{result.get("duplicate_count") or 0}'
+        ),
+        (
+            "Mulige gjenutlysninger: "
+            f'{len(result.get("republication_matches") or [])}'
+        ),
+        (
+            "Registreringsforslag: "
+            f'{len(result.get("registration_proposals") or [])}'
+        ),
+        (
+            "Krever videre vurdering: "
+            f'{len(result.get("further_evaluation") or [])}'
+        ),
+        f"Feil i jobbsøk: {len(errors) if errors else 'ingen'}",
+    ]
+    lines.extend(f"- {error}" for error in errors)
+
+    return "\n".join(lines)
 
 
 def is_finn_job_search_url(

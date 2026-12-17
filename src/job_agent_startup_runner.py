@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import json
+import logging
 import os
 from datetime import date
 from pathlib import Path
@@ -8,11 +9,13 @@ from pathlib import Path
 from src.job_agent import (
     create_job_agent_runtime,
     format_daily_job_recommendations,
+    format_daily_report_summary,
     run_daily_job_workflow,
 )
 from src.job_report_delivery import (
     create_job_report_email_delivery,
 )
+from src.services.jobagent_timing import measure
 
 DEFAULT_DAILY_SUMMARY_PATH = (
     Path(__file__).resolve().parents[1]
@@ -37,8 +40,12 @@ class DailyJobStartupRunner:
         max_readiness_attempts=12,
         today_func=date.today,
         dry_run=False,
+        commute_provider=None,
+        proposal_queue=None,
     ):
         self.runtime = runtime
+        self.proposal_queue = proposal_queue
+        self.commute_provider = commute_provider
         self.workflow_func = workflow_func
         self.sleep_func = sleep_func
         self.retry_seconds = retry_seconds
@@ -66,14 +73,20 @@ class DailyJobStartupRunner:
                     ),
                 }
 
+                if self.commute_provider is not None:
+                    workflow_kwargs["commute_provider"] = (
+                        self.commute_provider
+                    )
+
                 if self.dry_run:
                     workflow_kwargs[
                         "persist_candidate_func"
                     ] = None
 
-                return await self.workflow_func(
+                result = await self.workflow_func(
                     **workflow_kwargs
                 )
+                return self._enqueue_proposals(result)
 
             if attempt < self.max_readiness_attempts:
                 await self.sleep_func(
@@ -84,6 +97,47 @@ class DailyJobStartupRunner:
             "JobAgent did not become ready."
         )
 
+    def _enqueue_proposals(self, result):
+        # Only approval metadata is stored; jobs.db is never written.
+        if (
+            self.dry_run
+            or self.proposal_queue is None
+            or not isinstance(result, dict)
+            or not result.get("registration_proposals")
+        ):
+            return result
+
+        from src.job_approval import enqueue_registration_proposals
+
+        try:
+            outcome = enqueue_registration_proposals(
+                result["registration_proposals"],
+                queue=self.proposal_queue,
+                db_path=self.runtime.db_path,
+            )
+        except Exception as error:
+            return {
+                **result,
+                "proposal_queue_error": type(error).__name__,
+            }
+
+        return {
+            **result,
+            "registration_proposals": outcome["enqueued"],
+            "skipped_registration_proposals": outcome["skipped"],
+        }
+
+
+def create_commute_provider(env=None):
+    from src.services.commute import commute_provider_from_env
+
+    env = os.environ if env is None else env
+
+    if env.get("JOB_AGENT_COMMUTE_ENABLED", "").strip().lower() != "true":
+        return None
+
+    return commute_provider_from_env(env)
+
 
 async def main(
     *,
@@ -91,9 +145,26 @@ async def main(
 ):
     runtime = create_job_agent_runtime()
 
+    runner_kwargs = {}
+    commute_provider = create_commute_provider()
+
+    if commute_provider is not None:
+        runner_kwargs["commute_provider"] = commute_provider
+
+    if not dry_run:
+        from src.job_approval import create_job_approval_queue
+
+        try:
+            proposal_queue = create_job_approval_queue(runtime.db_path)
+        except Exception:
+            proposal_queue = None
+        if proposal_queue is not None:
+            runner_kwargs["proposal_queue"] = proposal_queue
+
     runner = DailyJobStartupRunner(
         runtime=runtime,
         dry_run=dry_run,
+        **runner_kwargs,
     )
 
     return await runner.run()
@@ -151,9 +222,15 @@ def run_cli(
             "action_queue_count": len(
                 result["action_queue"]
             ),
+            "registration_proposals_count": len(
+                result.get("registration_proposals", [])
+            ),
         }
 
         if args.details:
+            summary["registration_proposals"] = result.get(
+                "registration_proposals", []
+            )
             summary["new_candidates"] = result[
                 "new_candidates"
             ]
@@ -164,18 +241,25 @@ def run_cli(
                 "discovery_diagnostics"
             ]
 
-        print(
-            json.dumps(
-                summary,
-                ensure_ascii=False,
+        with measure("report_formatting"):
+            output = json.dumps(
+                summary, ensure_ascii=False,
             )
-        )
+        print(output)
     else:
         formatted_recommendations = (
-            format_daily_job_recommendations(
+            format_daily_report_summary(result, date.today())
+            + "\n\n"
+            + format_daily_job_recommendations(
                 result.get("recommendations", []),
                 republication_matches=result.get(
                     "republication_matches", []
+                ),
+                registration_proposals=result.get(
+                    "registration_proposals", []
+                ),
+                further_evaluation=result.get(
+                    "further_evaluation", []
                 ),
             )
         )
@@ -208,4 +292,8 @@ def run_cli(
     return result
 
 if __name__ == "__main__":
+    timing_logger = logging.getLogger("jobagent.timing")
+    timing_logger.setLevel(logging.INFO)
+    timing_logger.addHandler(logging.StreamHandler())
+    timing_logger.propagate = False
     run_cli()
