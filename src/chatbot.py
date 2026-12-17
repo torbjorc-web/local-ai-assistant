@@ -1008,7 +1008,6 @@ class Chatbot:
                     db_path=job_database_path,
                 ),
                 chat_model=ollama,
-                allow_controlled_execution=True,
             )
         self.project_agent_loops = {}
 

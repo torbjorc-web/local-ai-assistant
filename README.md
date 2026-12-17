@@ -378,6 +378,26 @@ Set `verified_discovery_domains` in `data/job_search.toml` to explicitly allow
 employer domains and their subdomains. Without it, unknown domains are rejected;
 supported FINN and NAV sources remain available.
 
+The JobAgent runner emits JSON timing events to stderr via the
+`jobagent.timing` logger. Events contain phase, duration in milliseconds,
+status and, where applicable, a candidate index or exception class; they do not
+include URLs or page contents. Library callers can enable this logger at INFO
+level. Workflow and candidate-evaluation timings include their nested phases;
+report formatting is measured separately. Do not sum overlapping timings.
+
+Analyze a saved log from one run in PowerShell with:
+
+```powershell
+python .\scripts\analyze_jobagent_timing.py "$env:TEMP\jobagent-vpn-usa-timing.log"
+```
+
+The analyzer supports UTF-8 and BOM-marked UTF-16 logs, including wrapped
+PowerShell output. It counts incomplete or invalid timing records without
+printing their contents. An `unconfirmed` workflow status means no final
+workflow event was found; it does not prove whether the process completed.
+Workflow completion does not by itself establish that report delivery succeeded.
+An event lost entirely, or truncated before its timing marker, cannot be counted.
+
 ## JobAgent email reports
 
 Set `JOB_REPORT_EMAIL_ENABLED=true` in the runner's environment to email the

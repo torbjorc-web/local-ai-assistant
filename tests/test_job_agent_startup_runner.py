@@ -493,7 +493,8 @@ def test_cli_prints_dry_run_summary(
         '"duplicate_count": 3, '
         '"new_candidates_count": 1, '
         '"evaluated_candidates_count": 1, '
-        '"action_queue_count": 2}'
+        '"action_queue_count": 2, '
+        '"registration_proposals_count": 0}'
     )
 
 
@@ -757,6 +758,10 @@ def test_cli_reports_usn_republication(monkeypatch, capsys, tmp_path):
     assert output_path.read_text(encoding="utf-8") == output.rstrip("\n")
 
 
+def _body(report):
+    return report.split("\n\n", 1)[1]
+
+
 def test_cli_prints_daily_recommendation_summary(
     monkeypatch,
     capsys,
@@ -810,7 +815,7 @@ def test_cli_prints_daily_recommendation_summary(
 
     output = capsys.readouterr().out.strip()
 
-    assert output == (
+    assert _body(output) == (
         "VURDER\n"
         "Systemforvalter\n"
         "Jobbscore 78 gir anbefalingen VURDER.\n"
@@ -876,9 +881,9 @@ def test_cli_persists_daily_recommendation_summary(
         output_path=output_path,
     )
 
-    assert output_path.read_text(
+    assert _body(output_path.read_text(
         encoding="utf-8",
-    ) == (
+    )) == (
         "VURDER\n"
         "Systemforvalter\n"
         "Jobbscore 78 gir anbefalingen VURDER.\n"
@@ -947,9 +952,9 @@ def test_cli_persists_daily_summary_to_default_path(
 
     module.run_cli([])
 
-    assert output_path.read_text(
+    assert _body(output_path.read_text(
         encoding="utf-8",
-    ) == (
+    )) == (
         "VURDER\n"
         "Systemforvalter\n"
         "Jobbscore 78 gir anbefalingen VURDER.\n"
@@ -1071,7 +1076,7 @@ def test_cli_delivers_daily_recommendation_summary(
         delivery_func=fake_delivery,
     )
 
-    assert delivered == [
+    assert [_body(report) for report in delivered] == [
         (
             "VURDER\n"
             "Systemforvalter\n"
@@ -1176,9 +1181,9 @@ def test_cli_preserves_daily_summary_when_delivery_fails(
             delivery_func=failing_delivery,
         )
 
-    assert output_path.read_text(
+    assert _body(output_path.read_text(
         encoding="utf-8",
-    ) == "Ingen jobber å prioritere i dag."
+    )) == "Ingen jobber å prioritere i dag."
 
 
 def test_cli_uses_email_delivery_when_enabled(
@@ -1231,7 +1236,7 @@ def test_cli_uses_email_delivery_when_enabled(
         output_path=tmp_path / "summary.txt",
     )
 
-    assert delivered == [
+    assert [_body(report) for report in delivered] == [
         "Ingen jobber å prioritere i dag."
     ]
 
@@ -1284,8 +1289,91 @@ def test_cli_email_delivery_activation(
     )
 
     assert bool(factory_calls) is expected_factory
-    assert delivered == (
+    assert [_body(report) for report in delivered] == (
         ["Ingen jobber å prioritere i dag."]
         if expected_factory or inject_delivery
         else []
     )
+
+
+_PROPOSAL = {
+    "action": "register_candidate",
+    "position": "Systemforvalter",
+    "company": None,
+    "url": "https://example.com/jobs/1",
+    "requires_approval": True,
+}
+
+
+def _proposal_result():
+    return {
+        "action_queue": [],
+        "new_candidates": [],
+        "evaluated_candidates": [],
+        "recommendations": [],
+        "discovery_diagnostics": {},
+        "duplicate_count": 0,
+        "created_count": 0,
+        "registration_proposals": [_PROPOSAL],
+    }
+
+
+def test_cli_dry_run_details_include_registration_proposals(
+    monkeypatch, capsys
+):
+    import json
+
+    import src.job_agent_startup_runner as module
+
+    async def fake_main(*, dry_run=False):
+        return _proposal_result()
+
+    monkeypatch.setattr(module, "main", fake_main)
+
+    module.run_cli(["--dry-run", "--details"])
+
+    output = json.loads(capsys.readouterr().out)
+
+    assert output["registration_proposals_count"] == 1
+    assert output["registration_proposals"] == [_PROPOSAL]
+
+
+def test_cli_dry_run_summary_counts_proposals_without_details(
+    monkeypatch, capsys
+):
+    import json
+
+    import src.job_agent_startup_runner as module
+
+    async def fake_main(*, dry_run=False):
+        return _proposal_result()
+
+    monkeypatch.setattr(module, "main", fake_main)
+
+    module.run_cli(["--dry-run"])
+
+    output = json.loads(capsys.readouterr().out)
+
+    assert output["registration_proposals_count"] == 1
+    assert "registration_proposals" not in output
+
+
+def test_cli_daily_report_includes_registration_proposals(
+    monkeypatch, capsys, tmp_path
+):
+    import src.job_agent_startup_runner as module
+
+    async def fake_main(*, dry_run=False):
+        return _proposal_result()
+
+    monkeypatch.setattr(module, "main", fake_main)
+
+    module.run_cli([], output_path=tmp_path / "summary.txt")
+
+    printed = capsys.readouterr().out
+    saved = (tmp_path / "summary.txt").read_text(encoding="utf-8")
+
+    for text in (printed, saved):
+        assert "Systemforvalter – Ukjent arbeidsgiver" in text
+        assert "https://example.com/jobs/1" in text
+        assert "Krever godkjenning: ja" in text

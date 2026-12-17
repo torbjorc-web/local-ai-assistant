@@ -17,14 +17,49 @@ from src.job_agent import (
 from src.services.candidate_profile import (
     build_candidate_profile,
     read_cv_text,
+    split_compound_skill,
 )
+from src.services.commute import unknown_result
 from src.services.job_database import find_existing_job
+from src.services.jobagent_timing import measure
 from src.services.job_matching import (
     match_job_ad_requirements,
     summarize_requirement_matches,
 )
 
 MINIMUM_KNOWN_WEIGHT_FOR_RECOMMENDATION = 60
+
+
+def _documented_evidence(
+    requirement_matches: list[dict],
+    candidate_profile: dict,
+) -> list[str]:
+    documented = {
+        name.casefold()
+        for name, evidence in candidate_profile.get(
+            "skills", {}
+        ).items()
+        if evidence.get("status") == "documented"
+    }
+    evidence = []
+
+    for match in requirement_matches:
+        if match["status"] == "matched":
+            names = [match["skill"]]
+        elif match["status"] == "partial":
+            names = [
+                part
+                for part in split_compound_skill(match["skill"])
+                if part.casefold() in documented
+            ]
+        else:
+            continue
+
+        evidence.extend(
+            name for name in names if name not in evidence
+        )
+
+    return evidence
 
 
 def evaluate_job_ad(
@@ -34,13 +69,35 @@ def evaluate_job_ad(
     known_fields: dict[str, bool] | None = None,
     scores: dict[str, int] | None = None,
     today=None,
+    commute_provider=None,
 ) -> dict:
-    existing_job = find_existing_job(
-        db_path,
-        job_url=job_ad.get("url"),
-        company_name=job_ad["company"],
-        position=job_ad["position"],
-    )
+    commute_info = None
+
+    if (
+        commute_provider is not None
+        and job_ad.get("commute_minutes") is None
+    ):
+        try:
+            commute_info = commute_provider.lookup(
+                job_ad.get("destination_stop_id")
+                or job_ad.get("location"),
+                today=today,
+            )
+        except Exception:
+            commute_info = unknown_result(
+                "error", "commute lookup failed"
+            )
+
+        job_ad = dict(job_ad)
+        job_ad["commute_minutes"] = commute_info.commute_minutes
+
+    with measure("database_comparison"):
+        existing_job = find_existing_job(
+            db_path,
+            job_url=job_ad.get("url"),
+            company_name=job_ad.get("company"),
+            position=job_ad.get("position"),
+        )
 
     continue_evaluation = existing_job is None
 
@@ -48,6 +105,16 @@ def evaluate_job_ad(
         "duplicate": existing_job is not None,
         "existing_job": existing_job,
         "continue_evaluation": continue_evaluation,
+        "advertisement": {
+            field: job_ad.get(field)
+            for field in (
+                "position",
+                "company",
+                "location",
+                "deadline",
+                "url",
+            )
+        },
     }
 
     result["technology_communication"] = (
@@ -55,6 +122,10 @@ def evaluate_job_ad(
     )
 
     result["commute"] = calculate_commute_score(job_ad)
+
+    if commute_info is not None:
+        result["commute_info"] = commute_info.to_dict()
+        result["commute_info"]["hybrid"] = job_ad.get("hybrid")
 
     if today is not None:
         result["deadline_priority"] = calculate_deadline_priority(
@@ -158,6 +229,22 @@ def evaluate_job_ad(
                     result["recommendation_diagnostic"] = {
                         "status": "withheld",
                         "reason": "insufficient_known_weight",
+                        "unknown_inputs": [
+                            name
+                            for name in (
+                                "professional_match",
+                                "requirements_match",
+                                "technology_communication",
+                                "commute",
+                                "deadline_priority",
+                            )
+                            if result.get(name) is None
+                        ],
+                        "poor_inputs": [
+                            name
+                            for name in known_scores
+                            if known_scores[name] == 0
+                        ],
                         "known_weight": result["known_weight"],
                         "minimum_known_weight": (
                             MINIMUM_KNOWN_WEIGHT_FOR_RECOMMENDATION
@@ -169,6 +256,32 @@ def evaluate_job_ad(
                 requirement_match
             )
         )
+
+        evidence = _documented_evidence(
+            requirement_matches,
+            candidate_profile,
+        )
+        result["professional_interest"] = {
+            "status": (
+                "requires_further_evaluation"
+                if evidence
+                else "insufficient_evidence"
+            ),
+            "evidence": evidence,
+            "missing_information": [
+                name
+                for name in (
+                    "professional_match",
+                    "requirements_match",
+                    "commute",
+                    "deadline_priority",
+                )
+                if result.get(name) is None
+            ],
+            "final_recommendation": bool(
+                result.get("recommendation")
+            ),
+        }
 
         if known_fields is not None:
             confidence_fields = dict(known_fields)

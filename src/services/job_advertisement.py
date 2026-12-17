@@ -74,30 +74,72 @@ def _append_english_experience_requirement(
         )
 
 
+_NUMBER_WORDS = {
+    "to": 2,
+    "tre": 3,
+    "fire": 4,
+    "fem": 5,
+    "seks": 6,
+}
+
+
+def _clean_skill(skill: str) -> str:
+    # Drop optional extras and examples such as ", gjerne dbt".
+    skill = re.split(
+        r",\s*(?:gjerne|for\s+eksempel|som)\b",
+        skill,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0]
+
+    return skill.strip().rstrip(".")
+
+
 def _append_html_qualification(result: dict, item: str) -> None:
     result["required"].append(item)
 
+    minimum_years = re.fullmatch(
+        r"Minimum\s+(\d+|"
+        + "|".join(_NUMBER_WORDS)
+        + r")\s+års\s+(?:relevant\s+)?erfaring\s+med\s+(.+)",
+        item,
+        flags=re.IGNORECASE,
+    )
+    if minimum_years:
+        years = minimum_years.group(1).lower()
+        result["requirements"].append(
+            {
+                "skill": _clean_skill(minimum_years.group(2)),
+                "minimum_years": (
+                    int(years) if years.isdigit() else _NUMBER_WORDS[years]
+                ),
+                "required": True,
+            }
+        )
+        return
+
     with_experience = re.fullmatch(
-        r"(?:God\s+|Solid\s+|Praktisk\s+)?erfaring\s+med\s+(.+)"
-        r"|Gode\s+ferdigheter\s+i\s+(.+)",
+        r"(?:God\s+|Solid\s+|Praktisk\s+)?erfaring\s+(?:med|fra)\s+"
+        r"(?:eller\s+kjennskap\s+til\s+)?(.+)"
+        r"|Gode\s+ferdigheter\s+i\s+(.+)"
+        r"|(?:God\s+)?(?:kjennskap\s+til|kunnskap\s+om)\s+(.+)",
         item,
         flags=re.IGNORECASE,
     )
     if with_experience:
-        skill = with_experience.group(1) or with_experience.group(2)
-        # Drop optional extras and examples such as ", gjerne dbt".
-        skill = re.split(
-            r",\s*(?:gjerne|for\s+eksempel|som)\b",
+        skill = next(group for group in with_experience.groups() if group)
+        first, *rest = re.split(
+            r"\s+og\s+gode\s+ferdigheter\s+i\s+",
             skill,
-            maxsplit=1,
             flags=re.IGNORECASE,
-        )[0]
-        result["requirements"].append(
-            {
-                "skill": skill.strip().rstrip("."),
-                "required": True,
-            }
         )
+        for part in (first, *rest):
+            result["requirements"].append(
+                {
+                    "skill": _clean_skill(part),
+                    "required": True,
+                }
+            )
     elif item.upper() == "SQL":
         result["requirements"].append(
             {

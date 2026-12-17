@@ -194,6 +194,50 @@ def split_compound_skill(skill: str) -> list[str]:
     return parts
 
 
+_CONNECTORS = {"og", "eller", "and", "or"}
+
+
+def _is_skill_list_line(line: str) -> bool:
+    """A "Label: item, item" line with short items, not a prose sentence."""
+    if ":" not in line:
+        return False
+
+    items = re.split(r"[,;|•]", line.split(":", 1)[1])
+
+    return (
+        len(items) > 0
+        and not _SENTENCE_END.search(line)
+        and all(0 < len(item.split()) <= 4 for item in items)
+    )
+
+
+def _is_skill_component(
+    fragment: str,
+    evidence: dict,
+    discovered: set[str],
+) -> bool:
+    """Accept a fragment split from a compound requirement as a skill only
+    when it is a complete term backed by more than a prose word match."""
+    words = fragment.casefold().split()
+
+    if not words or words[0] in _CONNECTORS or words[-1] in _CONNECTORS:
+        return False
+
+    if fragment.casefold() in discovered:
+        return True
+
+    if any(
+        classify_skill_evidence(line) != "mention" or _is_skill_list_line(line)
+        for line in evidence["evidence"]
+    ):
+        return True
+
+    # Product names such as "Power BI" or "SQL" have internal capitals.
+    return any(char.isupper() for char in fragment[1:]) or any(
+        char.isdigit() for char in fragment
+    )
+
+
 def build_candidate_profile(
     cv_text: str,
     skills: list[str],
@@ -214,11 +258,21 @@ def build_candidate_profile(
     ):
         expanded_skills.extend(("database", "dataforvaltning"))
 
+    original_skills = set(skills)
+    discovered = {item.casefold() for item in discover_candidate_skills(cv_text)}
+
     for skill in dict.fromkeys(expanded_skills):
         evidence = find_skill_evidence(
             cv_text,
             skill,
         )
+
+        if (
+            evidence is not None
+            and skill not in original_skills
+            and not _is_skill_component(skill, evidence, discovered)
+        ):
+            evidence = None
 
         if evidence is None and skill == "database":
             evidence = find_skill_evidence(cv_text, "databaser")

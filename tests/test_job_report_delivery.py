@@ -7,8 +7,8 @@ def test_deliver_job_report_sends_report_over_smtp():
     calls = []
 
     class FakeSMTP:
-        def __init__(self, host, port):
-            calls.append(("connect", host, port))
+        def __init__(self, host, port, timeout=None):
+            calls.append(("connect", host, port, timeout))
 
         def __enter__(self):
             return self
@@ -39,6 +39,7 @@ def test_deliver_job_report_sends_report_over_smtp():
         "connect",
         "smtp.example.com",
         587,
+        30,
     )
     assert calls[1] == ("starttls",)
     assert calls[2] == (
@@ -67,6 +68,7 @@ def test_deliver_job_report_sends_report_over_smtp():
 
 def test_create_job_report_email_delivery_reads_environment(
     monkeypatch,
+    tmp_path,
 ):
     from src.job_report_delivery import (
         create_job_report_email_delivery,
@@ -100,6 +102,7 @@ def test_create_job_report_email_delivery_reads_environment(
 
     delivery = create_job_report_email_delivery(
         deliver_func=fake_deliver_job_report,
+        state_path=tmp_path / "sent.json",
     )
 
     delivery("Dagens JobAgent-rapport")
@@ -177,3 +180,100 @@ def test_create_job_report_email_delivery_rejects_missing_or_empty_variable(
 
     with pytest.raises(JobReportEmailConfigurationError, match=variable):
         create_job_report_email_delivery()
+
+
+def test_deduplicating_delivery_skips_identical_report_on_same_day(tmp_path):
+    from datetime import date
+
+    from src.job_report_delivery import deduplicate_delivery
+
+    sent = []
+    delivery = deduplicate_delivery(
+        sent.append,
+        state_path=tmp_path / "sent.json",
+        today_func=lambda: date(2026, 12, 18),
+    )
+
+    delivery("rapport A")
+    delivery("rapport A")
+    delivery("rapport B")
+
+    assert sent == ["rapport A", "rapport B"]
+
+
+def test_deduplicating_delivery_sends_same_report_on_a_new_day(tmp_path):
+    from datetime import date
+
+    from src.job_report_delivery import deduplicate_delivery
+
+    sent = []
+    today = [date(2026, 12, 18)]
+    delivery = deduplicate_delivery(
+        sent.append,
+        state_path=tmp_path / "sent.json",
+        today_func=lambda: today[0],
+    )
+
+    delivery("rapport A")
+    today[0] = date(2026, 12, 19)
+    delivery("rapport A")
+
+    assert sent == ["rapport A", "rapport A"]
+
+
+def test_deduplicating_delivery_retries_after_failed_send(tmp_path):
+    from datetime import date
+
+    from src.job_report_delivery import deduplicate_delivery
+
+    attempts = []
+
+    def flaky(report):
+        attempts.append(report)
+        if len(attempts) == 1:
+            raise OSError("smtp down")
+
+    delivery = deduplicate_delivery(
+        flaky,
+        state_path=tmp_path / "sent.json",
+        today_func=lambda: date(2026, 12, 18),
+    )
+
+    with pytest.raises(OSError):
+        delivery("rapport A")
+    delivery("rapport A")
+
+    assert attempts == ["rapport A", "rapport A"]
+
+
+def test_deduplicating_delivery_state_contains_no_report_text(tmp_path):
+    from datetime import date
+
+    from src.job_report_delivery import deduplicate_delivery
+
+    state = tmp_path / "sent.json"
+    deduplicate_delivery(
+        lambda report: None,
+        state_path=state,
+        today_func=lambda: date(2026, 12, 18),
+    )("hemmelig rapporttekst")
+
+    assert "hemmelig" not in state.read_text(encoding="utf-8")
+
+
+def test_deduplicating_delivery_tolerates_corrupt_state(tmp_path):
+    from datetime import date
+
+    from src.job_report_delivery import deduplicate_delivery
+
+    state = tmp_path / "sent.json"
+    state.write_text("{not json", encoding="utf-8")
+    sent = []
+
+    deduplicate_delivery(
+        sent.append,
+        state_path=state,
+        today_func=lambda: date(2026, 12, 18),
+    )("rapport A")
+
+    assert sent == ["rapport A"]

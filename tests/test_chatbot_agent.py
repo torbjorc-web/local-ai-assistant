@@ -4467,9 +4467,116 @@ def test_chatbot_creates_separate_job_agent_loop(
     assert job_loop.get(
         "allow_controlled_execution",
         False,
-    ) is True
+    ) is False
 
     assert "job-agent" not in chatbot.project_agent_loops
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "tool_name, arguments",
+    [
+        ("job_mark_as_applied", {"job_id": 1}),
+        (
+            "job_add_candidate",
+            {"position": "Utvikler", "company_name": "Eksempel AS"},
+        ),
+    ],
+)
+async def test_job_agent_loop_rejects_write_tools_and_leaves_db_unchanged(
+    monkeypatch,
+    tmp_path,
+    tool_name,
+    arguments,
+):
+    import hashlib
+    import sqlite3
+
+    import src.chatbot as chatbot_module
+    from src.agent_loop import AgentPermissionError
+    from src.chatbot import Chatbot
+
+    db_path = tmp_path / "jobs.db"
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            "CREATE TABLE jobs (JobID INTEGER PRIMARY KEY, Position TEXT, "
+            "CompanyName TEXT, Applied INTEGER DEFAULT 0, "
+            "Status TEXT DEFAULT 'Vurderes', DateApplied TEXT, JobURL TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO jobs (JobID, Position, CompanyName) "
+            "VALUES (1, 'Systemforvalter', 'Example AS')"
+        )
+    connection.close()
+    before = hashlib.sha256(db_path.read_bytes()).hexdigest()
+
+    class FakeOllama:
+        @staticmethod
+        def chat(*, model, messages, tools):
+            return {
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "function": {
+                                "name": tool_name,
+                                "arguments": arguments,
+                            }
+                        }
+                    ],
+                }
+            }
+
+    monkeypatch.setattr(chatbot_module, "ollama", FakeOllama)
+    monkeypatch.setattr(
+        chatbot_module, "get_job_database_path", lambda: db_path
+    )
+    for dependency in (
+        "Memory",
+        "EmbeddingService",
+        "DocumentRAG",
+        "WebSearchService",
+        "SearchQueryBuilder",
+        "WebResultRanker",
+        "TemporalConsistencyPass",
+    ):
+        monkeypatch.setattr(chatbot_module, dependency, lambda: object())
+    monkeypatch.setattr(
+        chatbot_module,
+        "create_default_tool_registry",
+        lambda **kwargs: object(),
+    )
+    monkeypatch.setattr(
+        chatbot_module,
+        "get_project_agent_root",
+        lambda agent_id: tmp_path / agent_id,
+    )
+
+    chatbot = Chatbot()
+
+    with pytest.raises(AgentPermissionError):
+        await chatbot.job_agent_loop.run(
+            [{"role": "user", "content": "Marker som søkt"}]
+        )
+
+    assert hashlib.sha256(db_path.read_bytes()).hexdigest() == before
+
+
+def test_job_agent_registry_keeps_read_only_tools_executable(tmp_path):
+    from src.tools import create_job_agent_tool_registry
+
+    registry = create_job_agent_tool_registry(db_path=tmp_path / "jobs.db")
+
+    read_only = {
+        name for name in registry.names() if registry.get(name).read_only
+    }
+
+    assert {
+        "job_find_existing",
+        "job_get_action_queue",
+        "job_evaluate",
+    } <= read_only
 
 
 def test_chatbot_starts_without_job_agent_configuration(
