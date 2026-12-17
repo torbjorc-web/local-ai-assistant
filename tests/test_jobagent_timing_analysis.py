@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 
 def event(phase, duration, status="success", **extra):
@@ -119,7 +120,11 @@ def test_cli_reads_powershell_utf16_log_without_disclosing_raw_content(tmp_path)
         encoding="utf-16",
     )
     process = subprocess.run(
-        [sys.executable, r"scripts\analyze_jobagent_timing.py", str(log)],
+        [
+            sys.executable,
+            str(Path(__file__).resolve().parents[1] / "scripts" / "analyze_jobagent_timing.py"),
+            str(log),
+        ],
         check=True, capture_output=True, text=True,
     )
     report = json.loads(process.stdout)
