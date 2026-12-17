@@ -171,6 +171,29 @@ def find_skill_evidence(
     }
 
 
+_ATOMIC_SLASH_TERMS = {"ci/cd", "tcp/ip"}
+
+
+def split_compound_skill(skill: str) -> list[str]:
+    parts = []
+
+    for piece in re.split(
+        r"\s+(?:og|and)\s+|\s*,\s*", skill, flags=re.IGNORECASE
+    ):
+        piece = piece.strip()
+
+        if piece.casefold() in _ATOMIC_SLASH_TERMS:
+            parts.append(piece)
+        else:
+            parts.extend(
+                part.strip()
+                for part in piece.split("/")
+                if part.strip()
+            )
+
+    return parts
+
+
 def build_candidate_profile(
     cv_text: str,
     skills: list[str],
@@ -180,6 +203,11 @@ def build_candidate_profile(
     }
 
     expanded_skills = list(skills)
+    for skill in skills:
+        parts = split_compound_skill(skill)
+        if len(parts) > 1:
+            expanded_skills.extend(parts)
+
     if any(
         skill.strip().lower() == "database og dataforvaltning"
         for skill in skills

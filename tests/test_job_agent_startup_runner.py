@@ -669,6 +669,9 @@ def test_cli_dry_run_details_include_web_filter_diagnostics(
     async def fake_evaluate(candidate, **kwargs):
         return {"continue_evaluation": False}
 
+    async def fake_read_finn_result_page_candidates(**kwargs):
+        return []
+
     async def fake_main(*, dry_run=False):
         assert dry_run is True
         return await job_agent.run_daily_job_workflow(
@@ -676,6 +679,9 @@ def test_cli_dry_run_details_include_web_filter_diagnostics(
             db_path=db_path,
             search_service=FakeSearchService(),
             page_reader=object(),
+            read_finn_result_page_candidates_func=(
+                fake_read_finn_result_page_candidates
+            ),
             evaluate_candidate_func=fake_evaluate,
             persist_candidate_func=None,
             load_previous_jobs_func=lambda db_path: [],
