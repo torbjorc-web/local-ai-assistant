@@ -15,8 +15,11 @@ from src.job_agent import (
     sanitize_report_data,
 )
 from src.job_report_delivery import (
+    JobReportEmailConfigurationError,
     create_job_report_email_delivery,
+    deliver_synthetic_test_email,
 )
+from src.jobagent_execution_lock import jobagent_execution_lock
 from src.services.jobagent_timing import measure
 from src.services.job_filters import oslo_today
 
@@ -147,7 +150,7 @@ def _format_daily_report(result):
         raise RuntimeError("Report formatting failed.") from None
 
 
-def run_cli(
+def _run_cli(
     argv=None,
     output_path=None,
     delivery_func=None,
@@ -169,8 +172,27 @@ def run_cli(
         action="store_true",
         help="Print the full sanitized report during a dry run.",
     )
+    parser.add_argument(
+        "--smtp-test",
+        action="store_true",
+        help="Send one synthetic test email to the configured recipient.",
+    )
 
     args = parser.parse_args(argv)
+
+    if args.smtp_test:
+        if args.dry_run or args.details or args.preview_report:
+            parser.error("--smtp-test cannot be combined with report options")
+        try:
+            deliver_synthetic_test_email()
+        except JobReportEmailConfigurationError:
+            raise
+        except Exception:
+            raise RuntimeError(
+                "SMTP test delivery failed; delivery may be uncertain."
+            ) from None
+        print("SMTP test accepted.")
+        return None
 
     if args.preview_report and not args.dry_run:
         parser.error("--preview-report requires --dry-run")
@@ -263,6 +285,12 @@ def run_cli(
             )
 
     return result
+
+
+def run_cli(argv=None, output_path=None, delivery_func=None):
+    with jobagent_execution_lock():
+        return _run_cli(argv, output_path, delivery_func)
+
 
 if __name__ == "__main__":
     timing_logger = logging.getLogger("jobagent.timing")

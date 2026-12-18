@@ -95,6 +95,7 @@ services:
       JOB_REPORT_SMTP_PORT: ${JOB_REPORT_SMTP_PORT:-}
       JOB_REPORT_SMTP_PASSWORD: ${JOB_REPORT_SMTP_PASSWORD:-}
       JOB_REPORT_STATE_PATH: /app/data/job-report-last-sent.json
+      JOB_AGENT_EXECUTION_LOCK_PATH: /app/data/jobagent-execution.lock
       SEARXNG_URL: http://searxng:8080
       EGO_BRIDGE_URL: ${EGO_BRIDGE_URL:-http://host.docker.internal:8765}
       EGO_BRIDGE_API_KEY: ${EGO_BRIDGE_API_KEY}
@@ -141,6 +142,11 @@ services:
       - type: bind
         source: ${JOB_AGENT_SCHEDULED_STATE_SOURCE:-./data/job-report-last-sent.json}
         target: /app/data/job-report-last-sent.json
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${JOB_AGENT_EXECUTION_LOCK_PATH:-./data/jobagent-execution.lock}
+        target: /app/data/jobagent-execution.lock
         bind:
           create_host_path: false
 

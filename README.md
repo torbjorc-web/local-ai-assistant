@@ -428,15 +428,33 @@ state, but without Linux capabilities or privilege escalation. Its root, device
 directory, jobs database, CV, and search configuration are read-only. The null
 device is writable; random, urandom, and zero are read-only. It does not mount
 the approval queue or receive approval credentials.
-Only two host files are writable in the container: `data/logs/daily-job-recommendations.txt`
+Only three host files are writable in the container: `data/logs/daily-job-recommendations.txt`
 for the formatted report and `data/job-report-last-sent.json` for duplicate
-delivery protection. The script creates these files if missing without replacing
+delivery protection, plus `data/jobagent-execution.lock` for execution locking.
+The script creates these files if missing without replacing
 existing contents. Dry runs use temporary files instead and remove them afterward.
 The host script also writes `data/logs/daily-job-agent.log`. It sanitizes subprocess
 output before logging; unrecognized credential formats may not be detected.
 Before starting Compose, the script checks that the jobs database is an existing
 file. Do not bypass this check: Docker Desktop may create a directory for a
 missing bind source even when `create_host_path` is disabled.
+
+Scheduled and direct runner invocations use the same persistent lock file.
+On Windows the file is opened exclusively; Linux runners also use a POSIX record
+lock. The scheduled launcher releases its preflight lock before starting the
+container, whose runner then acquires the lock for the entire workflow and
+delivery. Competing runners fail rather than sending overlapping reports.
+The lock file is never deleted automatically; an exited process releases its
+lock. Do not remove or replace the file while JobAgent may be running. This
+cross-platform lock relies on Docker Desktop forwarding Windows file sharing
+semantics; verify that behavior when changing the Docker filesystem backend.
+When launching Compose directly, the lock file must already exist as a file.
+If overriding `JOB_AGENT_EXECUTION_LOCK_PATH`, set the same host path in the
+environment of every launcher, not only in Compose's `.env` file.
+
+Use `python -m src.job_agent_startup_runner --smtp-test` to send one synthetic
+test email to the configured recipient, without discovery or delivery-state
+updates. SMTP uses verified TLS and test failures are not automatically retried.
 
 The scheduled runner does not create or update the approval queue. Reported
 registration proposals have no queue ID unless separately queued; approval of

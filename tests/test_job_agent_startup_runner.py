@@ -1,6 +1,88 @@
 import pytest
 
 
+def test_smtp_test_cli_avoids_discovery_database_and_delivery_state(
+    monkeypatch, tmp_path
+):
+    from src import job_agent_startup_runner as runner
+
+    jobs = tmp_path / "jobs.db"
+    state = tmp_path / "delivery.json"
+    queue = tmp_path / "approval.db"
+    jobs.write_bytes(b"synthetic database")
+    state.write_text("existing state", encoding="utf-8")
+    monkeypatch.setenv("JOB_AGENT_DB_PATH", str(jobs))
+    monkeypatch.setenv("JOB_REPORT_STATE_PATH", str(state))
+    monkeypatch.setenv("JOB_APPROVAL_DB_PATH", str(queue))
+    delivered = []
+
+    async def forbidden_main(*, dry_run=False):
+        pytest.fail("SMTP test must not execute job discovery")
+
+    monkeypatch.setattr(runner, "main", forbidden_main)
+    monkeypatch.setattr(
+        runner, "deliver_synthetic_test_email", lambda: delivered.append(True),
+        raising=False,
+    )
+
+    runner.run_cli(["--smtp-test"], output_path=tmp_path / "report.txt")
+
+    assert delivered == [True]
+    assert jobs.read_bytes() == b"synthetic database"
+    assert state.read_text(encoding="utf-8") == "existing state"
+    assert not queue.exists()
+    assert not (tmp_path / "report.txt").exists()
+
+
+def test_smtp_test_cli_rejects_recipient_override(monkeypatch):
+    from src import job_agent_startup_runner as runner
+
+    async def forbidden_main(*, dry_run=False):
+        pytest.fail("Invalid SMTP test arguments must not execute discovery")
+
+    monkeypatch.setattr(runner, "main", forbidden_main)
+    monkeypatch.setattr(
+        runner, "deliver_synthetic_test_email",
+        lambda: pytest.fail("Invalid arguments must not send email"),
+        raising=False,
+    )
+    with pytest.raises(SystemExit) as error:
+        runner.run_cli(["--smtp-test", "--recipient", "other@example.test"])
+    assert error.value.code != 0
+
+
+def test_smtp_test_cli_does_not_expose_credentials_on_delivery_failure(
+    monkeypatch, capsys, caplog
+):
+    import traceback
+
+    from src import job_agent_startup_runner as runner
+
+    def failed_delivery():
+        raise RuntimeError("Authorization: Basic SYNTHETIC_SMTP_LOG_SECRET")
+
+    monkeypatch.setattr(
+        runner, "deliver_synthetic_test_email", failed_delivery, raising=False,
+    )
+    with pytest.raises(RuntimeError) as error:
+        runner.run_cli(["--smtp-test"])
+
+    output = capsys.readouterr()
+    traceback_text = "".join(traceback.format_exception(error.value))
+    assert "SYNTHETIC_SMTP_LOG_SECRET" not in (
+        output.out + output.err + caplog.text + traceback_text
+    )
+
+
+def test_smtp_test_cli_reports_missing_configuration(monkeypatch):
+    from src import job_agent_startup_runner as runner
+    from src.job_report_delivery import JobReportEmailConfigurationError
+
+    monkeypatch.delenv("JOB_REPORT_EMAIL_TO", raising=False)
+    with pytest.raises(JobReportEmailConfigurationError, match="JOB_REPORT_EMAIL_TO"):
+        runner.run_cli(["--smtp-test"])
+
+
 @pytest.mark.anyio
 async def test_startup_runner_waits_until_ready_before_daily_workflow():
     from src.job_agent_startup_runner import (
