@@ -11,6 +11,7 @@ $LogDir = Join-Path $RepoPath "data\logs"
 $LogPath = Join-Path $LogDir "daily-job-agent.log"
 $JobDbPath = "C:\Users\torbj\jobs.db"
 $temporaryMounts = @()
+$lockStream = $null
 
 New-Item `
     -ItemType Directory `
@@ -105,6 +106,17 @@ try {
         throw "JobAgent database is missing or is not a file."
     }
     $env:JOB_AGENT_SCHEDULED_DB_SOURCE = $JobDbPath
+    $lockPath = $env:JOB_AGENT_EXECUTION_LOCK_PATH
+    if (-not $lockPath) {
+        $lockPath = Join-Path $RepoPath "data\jobagent-execution.lock"
+    }
+    $lockStream = [System.IO.File]::Open(
+        $lockPath,
+        [System.IO.FileMode]::OpenOrCreate,
+        [System.IO.FileAccess]::ReadWrite,
+        [System.IO.FileShare]::None
+    )
+    $env:JOB_AGENT_EXECUTION_LOCK_PATH = $lockPath
 
     Write-JobAgentLog "Startup run started."
 
@@ -301,6 +313,8 @@ try {
     $previousErrorActionPreference = $ErrorActionPreference
 
     try {
+        $lockStream.Dispose()
+        $lockStream = $null
         $ErrorActionPreference = "Continue"
 
         $output = & docker @runnerArgs 2>&1
@@ -330,6 +344,9 @@ catch {
     exit 1
 }
 finally {
+    if ($null -ne $lockStream) {
+        $lockStream.Dispose()
+    }
     foreach ($path in $temporaryMounts) {
         Remove-Item -LiteralPath $path -ErrorAction Stop
     }

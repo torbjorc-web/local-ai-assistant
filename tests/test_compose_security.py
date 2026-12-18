@@ -6,6 +6,7 @@ import os
 import sqlite3
 import subprocess
 import textwrap
+import time
 import zipfile
 
 import pytest
@@ -88,6 +89,28 @@ def _compose_test_environment(tmp_path):
     }
     env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
     return env_file, env
+
+
+def test_compose_uses_the_same_configured_lock_path_as_the_host(tmp_path):
+    env_file, env = _compose_test_environment(tmp_path)
+    lock = tmp_path / "shared.lock"
+    env["JOB_AGENT_EXECUTION_LOCK_PATH"] = str(lock)
+    result = subprocess.run(
+        [
+            "docker", "compose", "--env-file", str(env_file),
+            "--profile", "jobagent-scheduled", "config", "--format", "json",
+        ],
+        cwd=REPOSITORY, env=env, capture_output=True, text=True, check=True,
+    )
+    service = json.loads(result.stdout)["services"]["jobagent-runner"]
+    mount = next(
+        item for item in service["volumes"]
+        if item.get("target") == "/app/data/jobagent-execution.lock"
+    )
+    assert Path(mount["source"]) == lock
+    assert service["environment"]["JOB_AGENT_EXECUTION_LOCK_PATH"] == (
+        "/app/data/jobagent-execution.lock"
+    )
 
 
 @pytest.fixture
@@ -213,6 +236,104 @@ assert not queue.exists()
     assert hashlib.sha256(db.read_bytes()).digest() == before
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Requires Windows Docker Desktop")
+def test_execution_lock_excludes_windows_and_docker_processes(
+    scheduled_service, scheduled_image, tmp_path
+):
+    from src.jobagent_execution_lock import (
+        JobAgentAlreadyRunningError,
+        jobagent_execution_lock,
+    )
+
+    lock_mount = next(
+        mount for mount in scheduled_service["volumes"]
+        if isinstance(mount, dict)
+        and mount.get("target") == "/app/data/jobagent-execution.lock"
+    )
+    assert not lock_mount.get("read_only", False)
+    assert lock_mount["bind"]["create_host_path"] is False
+    lock = tmp_path / "execution.lock"
+    lock.touch()
+    common = [
+        "docker", "run", "--rm", "--network", "none", "--read-only",
+        "--pull", "never",
+        "--mount", f"type=bind,source={tmp_path},target=/mnt",
+        "--mount", f"type=bind,source={lock},target=/app/data/jobagent-execution.lock",
+        "--mount", f"type=bind,source={REPOSITORY / 'src'},target=/app/src,readonly",
+        "-e", "JOB_AGENT_EXECUTION_LOCK_PATH=/app/data/jobagent-execution.lock",
+        "-e", "PYTHONDONTWRITEBYTECODE=1",
+        "--entrypoint", "python", scheduled_image, "-c",
+    ]
+    attempt = """
+from pathlib import Path
+from src.jobagent_execution_lock import jobagent_execution_lock
+with jobagent_execution_lock():
+    Path('/mnt/delivered').write_text('synthetic')
+"""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv("JOB_AGENT_EXECUTION_LOCK_PATH", str(lock))
+        with jobagent_execution_lock():
+            blocked = subprocess.run(
+                common + [attempt], capture_output=True, text=True, timeout=60,
+            )
+            assert blocked.returncode != 0
+            assert not (tmp_path / "delivered").exists()
+        allowed = subprocess.run(
+            common + [attempt], capture_output=True, text=True, timeout=60,
+        )
+        assert allowed.returncode == 0, allowed.stderr
+        assert (tmp_path / "delivered").read_text() == "synthetic"
+        (tmp_path / "delivered").unlink()
+
+        holder_code = """
+from concurrent.futures import ThreadPoolExecutor
+import time
+from pathlib import Path
+from src.jobagent_execution_lock import JobAgentAlreadyRunningError, jobagent_execution_lock
+def competing_thread():
+    with jobagent_execution_lock():
+        raise AssertionError('Thread acquired an active lock')
+with jobagent_execution_lock():
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        try:
+            executor.submit(competing_thread).result(timeout=5)
+        except JobAgentAlreadyRunningError:
+            pass
+        else:
+            raise AssertionError('Thread did not report lock contention')
+    Path('/mnt/ready').touch()
+    deadline = time.monotonic() + 40
+    while not Path('/mnt/release').exists():
+        if time.monotonic() > deadline:
+            raise RuntimeError('Synthetic holder timed out')
+        time.sleep(0.05)
+"""
+        holder = subprocess.Popen(
+            common + [holder_code], stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            deadline = time.monotonic() + 20
+            while not (tmp_path / "ready").exists():
+                if holder.poll() is not None or time.monotonic() > deadline:
+                    pytest.fail("Synthetic Docker holder did not acquire the lock")
+                time.sleep(0.05)
+            with pytest.raises(JobAgentAlreadyRunningError):
+                with jobagent_execution_lock():
+                    pytest.fail("Windows process entered while Docker held the lock")
+            blocked = subprocess.run(
+                common + [attempt], capture_output=True, text=True, timeout=60,
+            )
+            assert blocked.returncode != 0
+            assert not (tmp_path / "delivered").exists()
+        finally:
+            (tmp_path / "release").touch()
+            stdout, stderr = holder.communicate(timeout=50)
+        assert holder.returncode == 0, (stdout, stderr)
+        with jobagent_execution_lock():
+            pass
+
+
 def test_scheduled_compose_runs_read_only_with_persistent_report_and_deduplication(
     scheduled_service, scheduled_image, tmp_path
 ):
@@ -223,9 +344,11 @@ def test_scheduled_compose_runs_read_only_with_persistent_report_and_deduplicati
     state = tmp_path / "delivery.json"
     config = tmp_path / "search.toml"
     cv = tmp_path / "candidate.docx"
+    lock = tmp_path / "execution.lock"
     _synthetic_database(db)
     report.write_text("original report", encoding="utf-8")
     state.write_text("{}", encoding="utf-8")
+    lock.touch()
     subprocess.run(
         [
             "docker", "run", "--rm", "--network", "none", "--pull", "never",
@@ -260,6 +383,8 @@ def test_scheduled_compose_runs_read_only_with_persistent_report_and_deduplicati
         {"type": "bind", "source": str(config), "target": "/app/data/job_search.toml", "read_only": True},
         {"type": "bind", "source": str(report), "target": "/app/data/logs/daily-job-recommendations.txt"},
         {"type": "bind", "source": str(state), "target": "/app/data/job-report-last-sent.json"},
+        {"type": "bind", "source": str(lock), "target": "/app/data/jobagent-execution.lock"},
+        {"type": "bind", "source": str(REPOSITORY / "src"), "target": "/app/src", "read_only": True},
     ]
     override = _write_compose_override(tmp_path, mounts)
     env_file, env = _compose_test_environment(tmp_path)
