@@ -28,6 +28,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Build image for container tests
+        run: docker build -t local-ai-assistant-assistant .
+
       - name: Run tests
         run: |
           python -m pytest -v

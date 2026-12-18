@@ -67,6 +67,83 @@ services:
       - timeplan_backend_node_modules:/projects/timeplan/server/node_modules
     restart: unless-stopped
 
+  jobagent-runner:
+    image: ${COMPOSE_PROJECT_NAME:-local-ai-assistant}-assistant
+    profiles:
+      - jobagent-scheduled
+    read_only: true
+    user: "0:0"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /dev:ro,mode=0555
+    command: ["python", "-m", "src.job_agent_startup_runner"]
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      MODEL: ${MODEL:-gemma3:4b}
+      AGENT_MODEL: ${AGENT_MODEL:-qwen3:8b-q4_K_M}
+      PROJECT_ROOT: /app
+      JOB_AGENT_DB_PATH: /job-agent/jobs.db
+      JOB_AGENT_CV_PATH: /job-agent/candidate.docx
+      ARBEIDSPLASSEN_FEED_TOKEN: ${ARBEIDSPLASSEN_FEED_TOKEN}
+      JOB_REPORT_EMAIL_ENABLED: ${JOB_REPORT_EMAIL_ENABLED:-false}
+      JOB_REPORT_EMAIL_TO: ${JOB_REPORT_EMAIL_TO:-}
+      JOB_REPORT_EMAIL_FROM: ${JOB_REPORT_EMAIL_FROM:-}
+      JOB_REPORT_SMTP_HOST: ${JOB_REPORT_SMTP_HOST:-}
+      JOB_REPORT_SMTP_PORT: ${JOB_REPORT_SMTP_PORT:-}
+      JOB_REPORT_SMTP_PASSWORD: ${JOB_REPORT_SMTP_PASSWORD:-}
+      JOB_REPORT_STATE_PATH: /app/data/job-report-last-sent.json
+      SEARXNG_URL: http://searxng:8080
+      EGO_BRIDGE_URL: ${EGO_BRIDGE_URL:-http://host.docker.internal:8765}
+      EGO_BRIDGE_API_KEY: ${EGO_BRIDGE_API_KEY}
+      EGO_BRIDGE_TIMEOUT_SECONDS: ${EGO_BRIDGE_TIMEOUT_SECONDS:-120}
+    volumes:
+      - type: bind
+        source: /dev/null
+        target: /dev/null
+      - type: bind
+        source: /dev/urandom
+        target: /dev/urandom
+        read_only: true
+      - type: bind
+        source: /dev/random
+        target: /dev/random
+        read_only: true
+      - type: bind
+        source: /dev/zero
+        target: /dev/zero
+        read_only: true
+      - type: bind
+        source: ${JOB_AGENT_SCHEDULED_DB_SOURCE:-C:/Users/torbj/jobs.db}
+        target: /job-agent/jobs.db
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "./Torbjorn_Carlsen_CV ny.docx"
+        target: /job-agent/candidate.docx
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data/job_search.toml
+        target: /app/data/job_search.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${JOB_AGENT_SCHEDULED_REPORT_SOURCE:-./data/logs/daily-job-recommendations.txt}
+        target: /app/data/logs/daily-job-recommendations.txt
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${JOB_AGENT_SCHEDULED_STATE_SOURCE:-./data/job-report-last-sent.json}
+        target: /app/data/job-report-last-sent.json
+        bind:
+          create_host_path: false
+
 volumes:
   ollama:
   timeplan_frontend_node_modules:

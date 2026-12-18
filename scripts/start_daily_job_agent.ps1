@@ -9,6 +9,8 @@ $PythonPath = Join-Path $RepoPath ".venv\Scripts\python.exe"
 $EnvPath = Join-Path $RepoPath ".env"
 $LogDir = Join-Path $RepoPath "data\logs"
 $LogPath = Join-Path $LogDir "daily-job-agent.log"
+$JobDbPath = "C:\Users\torbj\jobs.db"
+$temporaryMounts = @()
 
 New-Item `
     -ItemType Directory `
@@ -26,6 +28,38 @@ function Write-JobAgentLog {
     Add-Content `
         -Path $LogPath `
         -Value "$timestamp $Message"
+}
+
+function Write-SanitizedJobAgentOutput {
+    param(
+        [string[]]$Lines
+    )
+
+    $previousOutputEncoding = $OutputEncoding
+    $previousConsoleEncoding = [Console]::OutputEncoding
+    $previousPythonEncoding = $env:PYTHONIOENCODING
+    $previousBytecodeSetting = $env:PYTHONDONTWRITEBYTECODE
+    try {
+        $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        [Console]::OutputEncoding = $OutputEncoding
+        $env:PYTHONIOENCODING = "utf-8"
+        $env:PYTHONDONTWRITEBYTECODE = "1"
+        $sanitized = ($Lines -join "`n") | & $PythonPath -c `
+            "import sys; from src.job_agent import sanitize_report_data; sys.stdout.write(sanitize_report_data(sys.stdin.read()))" 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not sanitize subprocess output."
+        }
+    }
+    finally {
+        $OutputEncoding = $previousOutputEncoding
+        [Console]::OutputEncoding = $previousConsoleEncoding
+        $env:PYTHONIOENCODING = $previousPythonEncoding
+        $env:PYTHONDONTWRITEBYTECODE = $previousBytecodeSetting
+    }
+
+    foreach ($line in $sanitized) {
+        Write-JobAgentLog ([string]$line)
+    }
 }
 
 function Get-EnvValue {
@@ -66,6 +100,11 @@ function Test-DockerEngineReady {
 
 try {
     Set-Location $RepoPath
+
+    if (-not (Test-Path -LiteralPath $JobDbPath -PathType Leaf)) {
+        throw "JobAgent database is missing or is not a file."
+    }
+    $env:JOB_AGENT_SCHEDULED_DB_SOURCE = $JobDbPath
 
     Write-JobAgentLog "Startup run started."
 
@@ -179,16 +218,14 @@ try {
     try {
         $ErrorActionPreference = "Continue"
 
-        $composeOutput = & docker compose up -d 2>&1
+        $composeOutput = & docker compose up -d assistant 2>&1
         $composeExitCode = $LASTEXITCODE
     }
     finally {
         $ErrorActionPreference = $previousErrorActionPreference
     }
 
-    foreach ($line in $composeOutput) {
-        Write-JobAgentLog ([string]$line)
-    }
+    Write-SanitizedJobAgentOutput @($composeOutput | ForEach-Object { [string]$_ })
 
     if ($composeExitCode -ne 0) {
         throw "Docker Compose services failed to start with exit code $composeExitCode."
@@ -222,11 +259,36 @@ try {
 
     Write-JobAgentLog "JobAgent ready."
 
+    if ($DryRun) {
+        $reportFile = New-TemporaryFile
+        $temporaryMounts += $reportFile.FullName
+        $stateFile = New-TemporaryFile
+        $temporaryMounts += $stateFile.FullName
+        $env:JOB_AGENT_SCHEDULED_REPORT_SOURCE = $reportFile.FullName
+        $env:JOB_AGENT_SCHEDULED_STATE_SOURCE = $stateFile.FullName
+    }
+    else {
+        $env:JOB_AGENT_SCHEDULED_REPORT_SOURCE = Join-Path $LogDir "daily-job-recommendations.txt"
+        $env:JOB_AGENT_SCHEDULED_STATE_SOURCE = Join-Path $RepoPath "data\job-report-last-sent.json"
+        foreach ($path in @(
+            $env:JOB_AGENT_SCHEDULED_REPORT_SOURCE,
+            $env:JOB_AGENT_SCHEDULED_STATE_SOURCE
+        )) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+                New-Item -ItemType File -Path $path -ErrorAction Stop | Out-Null
+            }
+        }
+    }
+
     $runnerArgs = @(
         "compose",
-        "exec",
+        "run",
+        "--rm",
+        "--no-deps",
+        "--pull",
+        "never",
         "-T",
-        "assistant",
+        "jobagent-runner",
         "python",
         "-m",
         "src.job_agent_startup_runner"
@@ -248,9 +310,7 @@ try {
         $ErrorActionPreference = $previousErrorActionPreference
     }
 
-    foreach ($line in $output) {
-        Write-JobAgentLog $line
-    }
+    Write-SanitizedJobAgentOutput @($output | ForEach-Object { [string]$_ })
 
     if ($exitCode -ne 0) {
         throw "Daily JobAgent exited with code $exitCode."
@@ -261,6 +321,16 @@ try {
     exit 0
 }
 catch {
-    Write-JobAgentLog "ERROR: $($_.Exception.Message)"
+    try {
+        Write-SanitizedJobAgentOutput @("ERROR: $($_.Exception.Message)")
+    }
+    catch {
+        Write-JobAgentLog "ERROR: Could not safely sanitize startup output."
+    }
     exit 1
+}
+finally {
+    foreach ($path in $temporaryMounts) {
+        Remove-Item -LiteralPath $path -ErrorAction Stop
+    }
 }
