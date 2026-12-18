@@ -5,18 +5,13 @@ import sqlite3
 from difflib import SequenceMatcher
 
 from src.services.job_database import (
+    companies_match,
     connect_read_only,
     find_existing_job,
 )
 
 EXPIRED_STATUSES = {"utløpt", "frist utløpt", "stengt"}
 REPOST_SIMILARITY = 0.85
-
-
-def _normalize_company(name: str) -> str:
-    name = re.sub(r"[^\w\s]", " ", name.casefold())
-    name = re.sub(r"\b(?:as|asa|ab)\b", " ", name)
-    return " ".join(name.split())
 
 
 def _normalize_position(position: str) -> str:
@@ -27,31 +22,33 @@ def _find_possible_repost(db_path, job_ad: dict) -> dict | None:
     company = job_ad.get("company")
     position = job_ad.get("position")
 
-    if not company or not position:
+    if not isinstance(company, str) or not isinstance(position, str):
+        return None
+    if not company.strip() or not position.strip():
         return None
 
-    wanted_company = _normalize_company(company)
     wanted_position = _normalize_position(position)
+    if not wanted_position:
+        return None
 
     db = connect_read_only(db_path)
     db.row_factory = sqlite3.Row
 
     try:
         rows = db.execute(
-            "SELECT JobID, Position, CompanyName, JobURL, Applied, Status "
-            "FROM Jobs ORDER BY JobID DESC"
+            "SELECT * FROM Jobs ORDER BY JobID DESC"
         ).fetchall()
     finally:
         db.close()
 
     for row in rows:
-        if _normalize_company(row["CompanyName"]) != wanted_company:
+        if not companies_match(row["CompanyName"] or "", company):
             continue
 
         similarity = SequenceMatcher(
             None,
             wanted_position,
-            _normalize_position(row["Position"]),
+            _normalize_position(row["Position"] or ""),
         ).ratio()
 
         if similarity >= REPOST_SIMILARITY:
@@ -60,14 +57,21 @@ def _find_possible_repost(db_path, job_ad: dict) -> dict | None:
     return None
 
 
-def compare_job_ad_with_database(db_path, job_ad: dict) -> dict:
+_NOT_CHECKED = object()
+
+
+def compare_job_ad_with_database(
+    db_path, job_ad: dict, *, existing_job=_NOT_CHECKED
+) -> dict:
     """Classify an advertisement against jobs.db without writing to it."""
-    existing = find_existing_job(
-        db_path,
-        job_url=job_ad.get("url"),
-        company_name=job_ad.get("company"),
-        position=job_ad.get("position"),
-    )
+    existing = existing_job
+    if existing is _NOT_CHECKED:
+        existing = find_existing_job(
+            db_path,
+            job_url=job_ad.get("url"),
+            company_name=job_ad.get("company"),
+            position=job_ad.get("position"),
+        )
 
     if existing is not None:
         job = existing["job"]
@@ -122,6 +126,17 @@ def compare_job_ad_with_database(db_path, job_ad: dict) -> dict:
                 "confirm whether this is a repost before treating it "
                 "as a new opportunity."
             ),
+        }
+
+    if not all(
+        isinstance(job_ad.get(field), str) and job_ad[field].strip()
+        for field in ("url", "company", "position")
+    ):
+        return {
+            "status": "incomplete",
+            "job_id": None,
+            "requires_confirmation": True,
+            "explanation": "Insufficient advertisement metadata to rule out job history matches.",
         }
 
     return {

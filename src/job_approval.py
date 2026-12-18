@@ -12,9 +12,12 @@ import os
 import secrets
 import sqlite3
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
+
+from src.services.job_database import connect_read_only
 
 
 CONFIRMATION_TOKEN_TTL_SECONDS = 300
@@ -167,7 +170,7 @@ class JobApprovalQueue:
     def propose_mark_applied(self, job_id: int) -> dict:
         if isinstance(job_id, bool) or not isinstance(job_id, int):
             raise ValueError("job_id must be an integer")
-        with sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True) as con:
+        with closing(connect_read_only(self.db_path)) as con:
             con.row_factory = sqlite3.Row
             job = con.execute(
                 "SELECT JobID, Position, CompanyName, Location, JobURL, "
@@ -247,7 +250,7 @@ class JobApprovalQueue:
         return proposal
 
     def find_existing(self, job_url: str) -> dict | None:
-        with sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True) as con:
+        with closing(connect_read_only(self.db_path)) as con:
             con.row_factory = sqlite3.Row
             row = con.execute(
                 "SELECT * FROM jobs WHERE JobURL = ? LIMIT 1", (job_url,)

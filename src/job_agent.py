@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import tomllib
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import date
 from json import JSONDecodeError
@@ -18,7 +19,7 @@ from src.services.ego_browser import (
     EgoBrowserResponseError,
     EgoBrowserService,
 )
-from src.services.job_database import find_job_by_url
+from src.services.job_database import connect_read_only, find_job_by_url
 from src.services.jobagent_timing import (
     candidate_context,
     measure,
@@ -351,7 +352,7 @@ def find_jobs_by_text(
 
     where_clause = " AND ".join(conditions)
 
-    with sqlite3.connect(db_path) as connection:
+    with closing(connect_read_only(db_path)) as connection:
         connection.row_factory = sqlite3.Row
 
         rows = connection.execute(
@@ -505,7 +506,7 @@ def get_job_action_queue(
         today.toordinal() + days_ahead
     )
 
-    with sqlite3.connect(db_path) as connection:
+    with closing(connect_read_only(db_path)) as connection:
         connection.row_factory = sqlite3.Row
 
         rows = connection.execute(
@@ -2208,13 +2209,31 @@ async def run_daily_job_workflow(
             }
         )
 
-        job_ad = evaluation.get("job_ad") or {}
+        job_ad = evaluation.get("job_ad") or evaluation.get("advertisement") or {}
         new_job = {
             "employer": job_ad.get("company") or "",
             "title": job_ad.get("position") or "",
             "location": job_ad.get("location") or "",
             "url": job_ad.get("url") or candidate.get("url"),
         }
+
+        candidate_republications = []
+        history_match = evaluation.get("history_match") or {}
+        if (
+            evaluation.get("verified") is True
+            and history_match.get("requires_confirmation") is True
+            and history_match.get("status") != "incomplete"
+        ):
+            candidate_republications.append({
+                "is_republication": True,
+                "previous_job_id": (
+                    history_match.get("previous_job_id")
+                    or history_match.get("job_id")
+                ),
+                "requires_confirmation": True,
+                "candidate": candidate,
+                "job_ad": job_ad,
+            })
 
         if evaluation.get("verified") is True:
             for previous in previous_jobs:
@@ -2223,15 +2242,22 @@ async def run_daily_job_workflow(
                     new_job,
                 )
 
-                if match["is_republication"]:
-                    republication_matches.append({
+                if match["is_republication"] and not any(
+                    item["previous_job_id"] == match["previous_job_id"]
+                    for item in candidate_republications
+                ):
+                    candidate_republications.append({
                         **match,
                         "candidate": candidate,
                         "job_ad": job_ad,
                     })
+        republication_matches.extend(candidate_republications)
 
         if evaluation.get("duplicate"):
             duplicate_count += 1
+            continue
+
+        if candidate_republications:
             continue
 
         if evaluation.get("verified") is False:
@@ -2366,6 +2392,12 @@ async def run_daily_job_workflow(
         evaluation = item["evaluation"]
 
         if evaluation.get("verified") is not True:
+            continue
+
+        if evaluation.get("duplicate") or any(
+            match.get("candidate") is item["candidate"]
+            for match in republication_matches
+        ):
             continue
 
         job_score = evaluation.get("job_score")
