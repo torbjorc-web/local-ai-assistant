@@ -251,7 +251,7 @@ def test_report_shows_further_evaluation_section_without_recommendation():
 
 def test_report_summary_counts_further_evaluation():
     summary = format_daily_report_summary(
-        {"further_evaluation": [{}, {}]}, TODAY
+        {"further_evaluation": [{}, {}], "recommendations": []}, TODAY
     )
 
     assert "Krever videre vurdering: 2" in summary

@@ -10,6 +10,9 @@ from src.job_agent import (
     format_daily_job_recommendations,
     format_daily_report_summary,
     run_daily_job_workflow,
+    report_further_evaluation,
+    report_recommendations,
+    sanitize_report_data,
 )
 from src.job_report_delivery import (
     create_job_report_email_delivery,
@@ -243,7 +246,7 @@ def run_cli(
 
         with measure("report_formatting"):
             output = json.dumps(
-                summary, ensure_ascii=False,
+                sanitize_report_data(summary), ensure_ascii=False,
             )
         print(output)
     else:
@@ -251,16 +254,16 @@ def run_cli(
             format_daily_report_summary(result, oslo_today())
             + "\n\n"
             + format_daily_job_recommendations(
-                result.get("recommendations", []),
+                report_recommendations(result),
                 republication_matches=result.get(
                     "republication_matches", []
                 ),
                 registration_proposals=result.get(
                     "registration_proposals", []
                 ),
-                further_evaluation=result.get(
-                    "further_evaluation", []
-                ),
+                further_evaluation=report_further_evaluation(result),
+                evaluated_candidates=result.get("evaluated_candidates", []),
+                history_matches=result.get("history_matches", []),
             )
         )
 
