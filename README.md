@@ -422,6 +422,22 @@ Use `python -m src.job_agent_startup_runner --dry-run --preview-report` to print
 the full report without sending email or writing a report file. Known sensitive
 URL parameters and Basic/Bearer credentials are redacted in reports.
 
+The scheduled script starts a separate one-shot `jobagent-runner` service using
+the assistant image. It runs with UID 0 to preserve access to existing delivery
+state, but without Linux capabilities or privilege escalation. Its root, device
+directory, jobs database, CV, and search configuration are read-only. The null
+device is writable; random, urandom, and zero are read-only. It does not mount
+the approval queue or receive approval credentials.
+Only two host files are writable in the container: `data/logs/daily-job-recommendations.txt`
+for the formatted report and `data/job-report-last-sent.json` for duplicate
+delivery protection. The script creates these files if missing without replacing
+existing contents. Dry runs use temporary files instead and remove them afterward.
+The host script also writes `data/logs/daily-job-agent.log`. It sanitizes subprocess
+output before logging; unrecognized credential formats may not be detected.
+Before starting Compose, the script checks that the jobs database is an existing
+file. Do not bypass this check: Docker Desktop may create a directory for a
+missing bind source even when `create_host_path` is disabled.
+
 The scheduled runner does not create or update the approval queue. Reported
 registration proposals have no queue ID unless separately queued; approval of
 queued proposals remains a separate, explicit workflow.
