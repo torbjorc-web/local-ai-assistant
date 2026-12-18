@@ -186,16 +186,15 @@ def _get_job_approval_queue() -> JobApprovalQueue:
 
 
 @app.get("/job-agent/readiness")
-async def job_agent_readiness(
-    chatbot: ChatbotDependency,
-):
-    if chatbot.job_agent_runtime is None:
+async def job_agent_readiness():
+    runtime = create_job_agent_runtime()
+    if runtime is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="JobAgent runtime is unavailable.",
         )
 
-    return await chatbot.job_agent_runtime.readiness()
+    return await runtime.readiness()
 
 
 @app.post(
