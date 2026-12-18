@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import re
 import sqlite3
+from contextlib import closing
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
 def connect_read_only(db_path) -> sqlite3.Connection:
@@ -31,6 +34,44 @@ class _StoredJobUrlParser(HTMLParser):
             self.text_parts.append(text)
 
 
+def companies_match(first: str, second: str) -> bool:
+    first = " ".join(first.casefold().split())
+    second = " ".join(second.casefold().split())
+    if not first or not second:
+        return False
+    if first == second:
+        return True
+    suffix = r"\s+(?:as|asa|ab)$"
+    return (
+        re.sub(suffix, "", first) == second
+        or re.sub(suffix, "", second) == first
+    )
+
+
+def _normalize_job_url(url: str) -> str:
+    url = url.strip()
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return url
+    if parsed.scheme.casefold() not in {"http", "https"} or not parsed.netloc:
+        return url
+
+    host = parsed.netloc.casefold()
+    if host == "www.finn.no":
+        host = "finn.no"
+    query = urlencode(
+        [
+            (key, value)
+            for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+            if not key.casefold().startswith("utm_")
+            and key.casefold() not in {"gclid", "fbclid", "msclkid"}
+        ],
+        doseq=True,
+    )
+    return urlunsplit((parsed.scheme.casefold(), host, parsed.path, query, ""))
+
+
 def _job_url_matches(stored_url: str, job_url: str) -> bool:
     stored_url = stored_url.strip()
     job_url = job_url.strip()
@@ -38,10 +79,17 @@ def _job_url_matches(stored_url: str, job_url: str) -> bool:
     if stored_url == job_url:
         return True
 
+    normalized_url = _normalize_job_url(job_url)
+    if _normalize_job_url(stored_url) == normalized_url:
+        return True
+
     parser = _StoredJobUrlParser()
     parser.feed(stored_url)
     candidates = parser.hrefs + parser.text_parts
-    return any(candidate.strip() == job_url for candidate in candidates)
+    return any(
+        _normalize_job_url(candidate) == normalized_url
+        for candidate in candidates
+    )
 
 
 def find_job_by_url(db_path, job_url: str):
@@ -84,7 +132,9 @@ def find_job_by_company_and_position(
     company_name: str,
     position: str,
 ):
-    if not company_name or not position:
+    if not isinstance(company_name, str) or not isinstance(position, str):
+        return None
+    if not company_name.strip() or not position.strip():
         return None
 
     db = connect_read_only(db_path)
@@ -105,10 +155,21 @@ def find_job_by_company_and_position(
             ),
         ).fetchone()
 
-        if row is None:
-            return None
+        if row is not None:
+            return dict(row)
 
-        return dict(row)
+        wanted_position = " ".join(position.casefold().split())
+
+        rows = db.execute(
+            "SELECT * FROM Jobs WHERE CompanyName IS NOT NULL AND Position IS NOT NULL"
+        ).fetchall()
+        for candidate in rows:
+            if (
+                companies_match(candidate["CompanyName"], company_name)
+                and " ".join(candidate["Position"].casefold().split()) == wanted_position
+            ):
+                return dict(candidate)
+        return None
     finally:
         db.close()
 
@@ -119,7 +180,18 @@ def find_existing_job(
     company_name: str,
     position: str,
 ):
-    if job_url:
+    if not (
+        isinstance(job_url, str) and job_url.strip()
+    ) and not (
+        isinstance(company_name, str)
+        and company_name.strip()
+        and isinstance(position, str)
+        and position.strip()
+    ):
+        with closing(connect_read_only(db_path)):
+            return None
+
+    if isinstance(job_url, str) and job_url.strip():
         job = find_job_by_url(
             db_path,
             job_url,

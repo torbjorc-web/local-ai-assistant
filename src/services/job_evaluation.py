@@ -20,6 +20,7 @@ from src.services.candidate_profile import (
     split_compound_skill,
 )
 from src.services.commute import unknown_result
+from src.services.job_comparison import compare_job_ad_with_database
 from src.services.job_database import find_existing_job
 from src.services.jobagent_timing import measure
 from src.services.job_matching import (
@@ -99,12 +100,28 @@ def evaluate_job_ad(
             position=job_ad.get("position"),
         )
 
-    continue_evaluation = existing_job is None
+        history_match = (
+            compare_job_ad_with_database(
+                db_path, job_ad, existing_job=existing_job
+            )
+            if db_path is not None
+            else None
+        )
+
+    history_status = history_match["status"] if history_match else None
+    duplicate = existing_job is not None or history_status == "possible_repost"
+    continue_evaluation = not duplicate and history_status != "incomplete"
+    if existing_job is None and history_status == "possible_repost":
+        existing_job = {
+            "match_type": "possible_repost",
+            "job": history_match["previous_job"],
+        }
 
     result = {
-        "duplicate": existing_job is not None,
+        "duplicate": duplicate,
         "existing_job": existing_job,
         "continue_evaluation": continue_evaluation,
+        "history_match": history_match,
         "advertisement": {
             field: job_ad.get(field)
             for field in (

@@ -17382,7 +17382,8 @@ def test_compare_handles_missing_metadata(tmp_path):
 
     unknown = compare_job_ad_with_database(db_path, {"url": None})
 
-    assert unknown["status"] == "new"
+    assert unknown["status"] == "incomplete"
+    assert unknown["requires_confirmation"] is True
 
 
 def test_compare_is_read_only(tmp_path):
@@ -17721,7 +17722,12 @@ def test_diagnostic_separates_unknown_and_poor_inputs(tmp_path):
     from src.services.job_evaluation import evaluate_job_ad
 
     result = evaluate_job_ad(
-        {"url": "https://www.finn.no/job/ad/778", "commute_minutes": 90},
+        {
+            "url": "https://www.finn.no/job/ad/778",
+            "position": "Synthetic Analyst",
+            "company": "Synthetic Employer AS",
+            "commute_minutes": 90,
+        },
         _empty_jobs_db(tmp_path),
         candidate_profile={"skills": {}},
     )
