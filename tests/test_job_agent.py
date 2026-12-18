@@ -786,6 +786,7 @@ def test_arbeidsplassen_normalize_feed_accepts_english_role_with_default_profile
         {
             "position": "Senior Data Engineer",
             "location": "Drammen",
+            "required": ["Minimum 8 års erfaring med SQL"],
         }
     ) is True
     assert candidates == [
@@ -806,6 +807,7 @@ def test_job_agent_rejects_clearly_senior_role():
     job = {
         "position": "Senior Systemforvalter",
         "location": "Drammen",
+        "required": ["Minimum 8 års erfaring med SQL"],
     }
 
     assert should_reject_job(job) is True
@@ -2849,6 +2851,10 @@ def test_evaluate_job_ad_recommends_search_from_job_score(
         "position": "Dataanalytiker",
         "company": "Eksempel AS",
         "url": "https://example.com/jobs/recommend",
+        "location": "Drammen",
+        "deadline": "snarest mulig",
+        "commute_minutes": 30,
+        "required": ["Nyutdannede kan søke."],
         "requirements": [
             {
                 "skill": "Power BI",
@@ -2918,6 +2924,8 @@ def test_evaluate_job_ad_scores_only_known_criteria(
         "position": "Systemforvalter",
         "company": "Example AS",
         "url": "job-url",
+        "location": "Drammen",
+        "required": ["Nyutdannede kan søke."],
         "deadline": date(2026, 12, 15),
         "commute_minutes": 45,
         "requirements": [
@@ -3117,7 +3125,8 @@ def test_evaluate_job_ad_recommends_at_minimum_known_weight(
     assert result["raw_score"] == 60
     assert result["known_weight"] == 60
     assert result["job_score"] == 100
-    assert result["recommendation"] == "SØK"
+    assert result["recommendation"] == "VURDER"
+    assert result["recommendation_diagnostic"]["reason"] == "unresolved_eligibility"
 
 
 def test_evaluate_job_ad_does_not_recommend_apply_when_commute_exceeds_limit(
@@ -7977,6 +7986,7 @@ async def test_evaluate_arbeidsplassen_candidate_uses_structured_job_ad(
     tmp_path,
 ):
     import sqlite3
+    from datetime import date
 
     from src.job_agent import (
         evaluate_arbeidsplassen_candidate,
@@ -8033,6 +8043,7 @@ async def test_evaluate_arbeidsplassen_candidate_uses_structured_job_ad(
         ),
         db_path=db_path,
         candidate_profile=None,
+        today=date(2026, 12, 10),
     )
 
     assert result["duplicate"] is False
@@ -11510,7 +11521,8 @@ async def test_workflow_only_persists_candidates_at_known_weight_threshold(
     sufficient = await run_with_commute_information(45)
     assert sufficient["known_weight"] == 60
     assert sufficient["job_score"] == 100
-    assert sufficient["recommendation"] == "SØK"
+    assert sufficient["recommendation"] == "VURDER"
+    assert sufficient["recommendation_diagnostic"]["reason"] == "unresolved_eligibility"
     assert [job["job_url"] for job in persisted] == [job_url]
 
 
@@ -16726,7 +16738,7 @@ def test_structure_job_advertisement_ignores_finn_ai_summary_qualifications():
     [
         ("2026-12-20", 5),
         ("2027-01-04", 0),
-        ("4.1.2027", None),
+        ("4.1.2027", 0),
         ("", None),
     ],
 )

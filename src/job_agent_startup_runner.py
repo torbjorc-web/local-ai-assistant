@@ -3,7 +3,6 @@ import asyncio
 import json
 import logging
 import os
-from datetime import date
 from pathlib import Path
 
 from src.job_agent import (
@@ -16,6 +15,7 @@ from src.job_report_delivery import (
     create_job_report_email_delivery,
 )
 from src.services.jobagent_timing import measure
+from src.services.job_filters import oslo_today
 
 DEFAULT_DAILY_SUMMARY_PATH = (
     Path(__file__).resolve().parents[1]
@@ -38,7 +38,7 @@ class DailyJobStartupRunner:
         sleep_func=asyncio.sleep,
         retry_seconds=5,
         max_readiness_attempts=12,
-        today_func=date.today,
+        today_func=oslo_today,
         dry_run=False,
         commute_provider=None,
         proposal_queue=None,
@@ -248,7 +248,7 @@ def run_cli(
         print(output)
     else:
         formatted_recommendations = (
-            format_daily_report_summary(result, date.today())
+            format_daily_report_summary(result, oslo_today())
             + "\n\n"
             + format_daily_job_recommendations(
                 result.get("recommendations", []),

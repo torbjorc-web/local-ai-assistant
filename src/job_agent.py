@@ -20,6 +20,13 @@ from src.services.ego_browser import (
     EgoBrowserService,
 )
 from src.services.job_database import connect_read_only, find_job_by_url
+from src.services.job_filters import (
+    deadline_decision,
+    geography_decision,
+    oslo_date,
+    parse_deadline,
+    seniority_decision,
+)
 from src.services.jobagent_timing import (
     candidate_context,
     measure,
@@ -116,29 +123,15 @@ def should_reject_job(
     job: dict,
     today=None,
 ) -> bool:
-    profile = get_job_profile()
-
-    position = str(job.get("position", "")).lower()
-    location = str(job.get("location", "")).lower()
-
-    if "senior" in position:
-        return True
-
-    excluded_locations = [
-        item.lower()
-        for item in profile["excluded_locations"]
-    ]
-
-    if location in excluded_locations:
-        return True
-
-    deadline = job.get("deadline")
-
-    if deadline is not None and today is not None:
-        if deadline < today:
-            return True
-
-    return False
+    return (
+        seniority_decision(job)["status"] == "senior"
+        or geography_decision(job, get_job_profile()["max_commute_minutes"])[0]["status"]
+        == "excluded"
+        or (
+            today is not None
+            and deadline_decision(job.get("deadline"), today)["status"] == "expired"
+        )
+    )
 
 
 def get_job_score_weights() -> dict[str, int]:
@@ -620,18 +613,11 @@ def calculate_deadline_priority(
     job: dict,
     today,
 ) -> int | None:
-    deadline = job.get("deadline")
-
-    if isinstance(deadline, str):
-        try:
-            deadline = date.fromisoformat(deadline.strip())
-        except ValueError:
-            return None
-
+    deadline = parse_deadline(job.get("deadline"))
     if deadline is None:
         return None
 
-    days_left = (deadline - today).days
+    days_left = (deadline - oslo_date(today)).days
 
     if 0 <= days_left <= 7:
         return 5
