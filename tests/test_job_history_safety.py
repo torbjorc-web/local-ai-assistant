@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.job_agent import run_daily_job_workflow
+from src.job_agent import add_job_candidate, mark_job_as_applied, run_daily_job_workflow
 from src.job_approval import JobApprovalQueue
 from src.services.job_comparison import compare_job_ad_with_database
 from src.services.job_database import find_job_by_url
@@ -306,6 +306,39 @@ def test_daily_workflow_does_not_create_missing_database(tmp_path):
         run_workflow(db_path, [], load_previous_jobs_func=lambda _: [])
 
     assert not db_path.exists()
+
+
+@pytest.mark.parametrize("operation", ["add", "mark_applied"])
+def test_internal_write_does_not_create_missing_database(tmp_path, operation):
+    db_path = tmp_path / "missing #jobs.db"
+
+    with pytest.raises(sqlite3.OperationalError):
+        if operation == "add":
+            add_job_candidate(db_path, "Synthetic role", "Synthetic company")
+        else:
+            mark_job_as_applied(db_path, JOB_ID)
+
+    assert not db_path.exists()
+    assert not (tmp_path / "missing ").exists()
+
+
+@pytest.mark.parametrize("operation", ["add", "mark_applied"])
+def test_internal_write_supports_database_path_with_hash(tmp_path, operation):
+    directory = tmp_path / "synthetic #1"
+    directory.mkdir()
+    db_path = make_jobs_db(directory / "jobs.db", applied=0, status="Vurderes")
+
+    if operation == "add":
+        result = add_job_candidate(db_path, "Synthetic role", "Synthetic company")
+        assert result["Position"] == "Synthetic role"
+        assert result["CompanyName"] == "Synthetic company"
+    else:
+        result = mark_job_as_applied(db_path, JOB_ID, date_applied="2026-12-18")
+        assert result["Applied"] == 1
+        assert result["Status"] == "Søkt"
+        assert result["DateApplied"] == "2026-12-18"
+
+    assert not (tmp_path / "synthetic ").exists()
 
 
 def test_missing_database_with_incomplete_metadata_is_not_created(tmp_path):
