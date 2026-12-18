@@ -434,7 +434,8 @@ class JobApprovalQueue:
         """Approve for trusted internal callers; HTTP callers must use confirmation."""
         # Use one SQLite connection with ATTACH for a single transaction across
         # the job table and proposal queue (ordinary rollback journal mode).
-        with sqlite3.connect(self.db_path, timeout=15) as con:
+        db_uri = f"{self.db_path.resolve().as_uri()}?mode=rw"
+        with sqlite3.connect(db_uri, uri=True, timeout=15) as con:
             con.row_factory = sqlite3.Row
             con.execute("ATTACH DATABASE ? AS approval_queue", (str(self.queue_path),))
             con.execute("BEGIN IMMEDIATE")

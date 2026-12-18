@@ -467,7 +467,8 @@ def mark_job_as_applied(
 ) -> dict:
     import sqlite3
 
-    with sqlite3.connect(db_path) as connection:
+    db_uri = f"{Path(db_path).resolve().as_uri()}?mode=rw"
+    with sqlite3.connect(db_uri, uri=True) as connection:
         connection.row_factory = sqlite3.Row
         connection.execute(
             """
@@ -507,7 +508,8 @@ def add_job_candidate(
     if hasattr(deadline, "isoformat"):
         deadline = deadline.isoformat()
 
-    with sqlite3.connect(db_path) as connection:
+    db_uri = f"{Path(db_path).resolve().as_uri()}?mode=rw"
+    with sqlite3.connect(db_uri, uri=True) as connection:
         connection.row_factory = sqlite3.Row
 
         if job_url is not None:

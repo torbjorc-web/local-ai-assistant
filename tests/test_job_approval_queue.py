@@ -126,6 +126,48 @@ def test_proposal_creation_never_modifies_jobs_db(tmp_path):
     assert _sha(db_path) == before
 
 
+def test_internal_approval_does_not_create_missing_jobs_database(tmp_path):
+    db_path = tmp_path / "missing-jobs.db"
+    queue = JobApprovalQueue(db_path=db_path, queue_path=tmp_path / "approvals.db")
+    proposal = queue.propose(dict(CANDIDATE))
+
+    with pytest.raises((sqlite3.OperationalError, InvalidJobApprovalConfirmation)):
+        queue.approve(proposal_id=proposal["proposal_id"])
+
+    assert not db_path.exists()
+    assert queue.get_proposal(proposal["proposal_id"])["status"] == "pending"
+
+
+def test_confirmed_approval_does_not_create_missing_jobs_database(tmp_path):
+    db_path = tmp_path / "missing-jobs.db"
+    queue = JobApprovalQueue(db_path=db_path, queue_path=tmp_path / "approvals.db")
+    proposal = queue.propose(dict(CANDIDATE))
+
+    with pytest.raises(InvalidJobApprovalConfirmation):
+        queue.approve_with_confirmation(
+            proposal_id=proposal["proposal_id"], confirmation_token="synthetic",
+            session_hash=SESSION, action=ACTION,
+        )
+
+    assert not db_path.exists()
+    assert queue.get_proposal(proposal["proposal_id"])["status"] == "pending"
+
+
+def test_internal_approval_writes_to_database_with_uri_special_characters(tmp_path):
+    directory = tmp_path / "synthetic #1"
+    directory.mkdir()
+    db_path = _jobs_db(directory)
+    queue = _queue(tmp_path, db_path)
+    proposal = queue.propose(dict(CANDIDATE))
+
+    result = queue.approve(proposal_id=proposal["proposal_id"])
+
+    assert result["status"] == "approved"
+    assert result["job_id"] == 3
+    assert len(_rows(db_path)) == 3
+    assert not (tmp_path / "synthetic ").exists()
+
+
 def test_modified_proposal_payload_is_rejected_after_confirmation(tmp_path):
     db_path = _jobs_db(tmp_path)
     queue = _queue(tmp_path, db_path)
