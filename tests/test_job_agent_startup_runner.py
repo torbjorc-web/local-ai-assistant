@@ -1330,6 +1330,151 @@ def _proposal_result():
     }
 
 
+@pytest.fixture
+def isolated_scheduled_run(monkeypatch, tmp_path):
+    import functools
+    import sqlite3
+
+    import src.job_agent_startup_runner as module
+
+    monkeypatch.chdir(tmp_path)
+    jobs = tmp_path / "jobs.db"
+    queue = tmp_path / "approvals.db"
+    with sqlite3.connect(jobs) as connection:
+        connection.execute(
+            "CREATE TABLE jobs (JobID INTEGER PRIMARY KEY, Position TEXT, "
+            "CompanyName TEXT, Location TEXT, JobURL TEXT, Applied INTEGER, "
+            "Status TEXT, DateApplied TEXT, Notes TEXT, Priority TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO jobs (JobID, Position, CompanyName, Applied, Status) "
+            "VALUES (105, 'Synthetic existing role', 'Existing AS', 1, 'Søkt')"
+        )
+
+    class FakeRuntime:
+        db_path = jobs
+        search_service = object()
+        page_reader = object()
+
+        async def readiness(self):
+            return {"ready": True}
+
+    async def fake_workflow(**kwargs):
+        result = _proposal_result()
+        result["registration_proposals"] = [
+            {**_PROPOSAL, "company": "Synthetic AS"}
+        ]
+        return result
+
+    monkeypatch.setenv("JOB_AGENT_DB_PATH", str(jobs))
+    monkeypatch.setenv("JOB_APPROVAL_DB_PATH", str(queue))
+    monkeypatch.setenv("JOB_AGENT_COMMUTE_ENABLED", "false")
+    monkeypatch.setenv("JOB_REPORT_EMAIL_ENABLED", "false")
+    monkeypatch.setattr(module, "create_job_agent_runtime", FakeRuntime)
+    monkeypatch.setattr(
+        module,
+        "DailyJobStartupRunner",
+        functools.partial(module.DailyJobStartupRunner, workflow_func=fake_workflow),
+    )
+    return module, jobs, queue
+
+
+def test_scheduled_main_does_not_create_approval_queue(isolated_scheduled_run):
+    import asyncio
+
+    module, jobs, queue = isolated_scheduled_run
+    result = asyncio.run(module.main())
+
+    assert result["registration_proposals"]
+    assert not queue.exists()
+
+
+def test_scheduled_main_does_not_update_approval_queue(isolated_scheduled_run):
+    import asyncio
+
+    from src.job_approval import JobApprovalQueue
+
+    module, jobs, queue = isolated_scheduled_run
+    approval_queue = JobApprovalQueue(db_path=jobs, queue_path=queue)
+    approval_queue.propose({
+        "position": "Existing proposal",
+        "company_name": "Existing AS",
+        "job_url": "https://example.test/existing",
+    })
+    before = queue.read_bytes()
+
+    asyncio.run(module.main())
+
+    assert queue.read_bytes() == before
+
+
+def test_scheduled_runner_rejects_injected_approval_queue(
+    isolated_scheduled_run,
+):
+    from src.job_approval import JobApprovalQueue
+
+    module, jobs, queue = isolated_scheduled_run
+    approval_queue = JobApprovalQueue(db_path=jobs, queue_path=queue)
+    before = queue.read_bytes()
+
+    with pytest.raises(TypeError, match="proposal_queue"):
+        module.DailyJobStartupRunner(
+            runtime=module.create_job_agent_runtime(),
+            proposal_queue=approval_queue,
+        )
+
+    assert queue.read_bytes() == before
+
+
+def test_scheduled_main_does_not_modify_jobs_database(isolated_scheduled_run):
+    import asyncio
+
+    module, jobs, queue = isolated_scheduled_run
+    before = jobs.read_bytes()
+
+    result = asyncio.run(module.main())
+
+    assert result["registration_proposals"]
+    assert jobs.read_bytes() == before
+
+
+def test_scheduled_cli_generates_report_without_database_writes(
+    isolated_scheduled_run, tmp_path
+):
+    from src.job_approval import JobApprovalQueue
+
+    module, jobs, queue = isolated_scheduled_run
+    JobApprovalQueue(db_path=jobs, queue_path=queue)
+    before_jobs = jobs.read_bytes()
+    before_queue = queue.read_bytes()
+    delivered = []
+    report_path = tmp_path / "report.txt"
+
+    module.run_cli([], output_path=report_path, delivery_func=delivered.append)
+
+    assert "Systemforvalter" in report_path.read_text(encoding="utf-8")
+    assert len(delivered) == 1
+    assert jobs.read_bytes() == before_jobs
+    assert queue.read_bytes() == before_queue
+
+
+def test_scheduled_dry_run_generates_details_without_database_writes(
+    isolated_scheduled_run, capsys
+):
+    import json
+
+    module, jobs, queue = isolated_scheduled_run
+    before = jobs.read_bytes()
+
+    module.run_cli(["--dry-run", "--details"])
+
+    details = json.loads(capsys.readouterr().out)
+    assert details["registration_proposals_count"] == 1
+    assert details["registration_proposals"][0]["position"] == "Systemforvalter"
+    assert jobs.read_bytes() == before
+    assert not queue.exists()
+
+
 def test_cli_dry_run_details_include_registration_proposals(
     monkeypatch, capsys
 ):

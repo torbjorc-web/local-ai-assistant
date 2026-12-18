@@ -387,7 +387,7 @@ def test_create_job_approval_queue_uses_configured_path(tmp_path):
     assert create_job_approval_queue(db_path, env={}) is None
 
 
-def test_runner_enqueues_proposals_only_outside_dry_run(tmp_path):
+def test_runner_leaves_proposals_unqueued_in_dry_and_normal_runs(tmp_path):
     import asyncio
 
     from src.job_agent_startup_runner import DailyJobStartupRunner
@@ -410,27 +410,19 @@ def test_runner_enqueues_proposals_only_outside_dry_run(tmp_path):
         }
 
     def run(dry_run):
-        queue = _queue(tmp_path, Runtime.db_path)
         runner = DailyJobStartupRunner(
             runtime=Runtime(),
             workflow_func=workflow,
             dry_run=dry_run,
-            proposal_queue=queue,
         )
-        return queue, asyncio.run(runner.run())
+        return asyncio.run(runner.run())
 
     before = _sha(Runtime.db_path)
-    queue, dry = run(True)
+    dry = run(True)
+    normal = run(False)
     assert "proposal_id" not in dry["registration_proposals"][0]
-    with sqlite3.connect(tmp_path / "approvals.db") as connection:
-        assert connection.execute(
-            "SELECT COUNT(*) FROM proposals"
-        ).fetchone()[0] == 0
-    connection.close()
-
-    queue, normal = run(False)
-    item = normal["registration_proposals"][0]
-    assert queue.get_proposal(item["proposal_id"])["status"] == "pending"
+    assert "proposal_id" not in normal["registration_proposals"][0]
+    assert not (tmp_path / "approvals.db").exists()
     assert _sha(Runtime.db_path) == before
 
 

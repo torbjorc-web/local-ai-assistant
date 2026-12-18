@@ -44,10 +44,8 @@ class DailyJobStartupRunner:
         today_func=oslo_today,
         dry_run=False,
         commute_provider=None,
-        proposal_queue=None,
     ):
         self.runtime = runtime
-        self.proposal_queue = proposal_queue
         self.commute_provider = commute_provider
         self.workflow_func = workflow_func
         self.sleep_func = sleep_func
@@ -86,10 +84,9 @@ class DailyJobStartupRunner:
                         "persist_candidate_func"
                     ] = None
 
-                result = await self.workflow_func(
+                return await self.workflow_func(
                     **workflow_kwargs
                 )
-                return self._enqueue_proposals(result)
 
             if attempt < self.max_readiness_attempts:
                 await self.sleep_func(
@@ -99,37 +96,6 @@ class DailyJobStartupRunner:
         raise JobAgentStartupTimeoutError(
             "JobAgent did not become ready."
         )
-
-    def _enqueue_proposals(self, result):
-        # Only approval metadata is stored; jobs.db is never written.
-        if (
-            self.dry_run
-            or self.proposal_queue is None
-            or not isinstance(result, dict)
-            or not result.get("registration_proposals")
-        ):
-            return result
-
-        from src.job_approval import enqueue_registration_proposals
-
-        try:
-            outcome = enqueue_registration_proposals(
-                result["registration_proposals"],
-                queue=self.proposal_queue,
-                db_path=self.runtime.db_path,
-            )
-        except Exception as error:
-            return {
-                **result,
-                "proposal_queue_error": type(error).__name__,
-            }
-
-        return {
-            **result,
-            "registration_proposals": outcome["enqueued"],
-            "skipped_registration_proposals": outcome["skipped"],
-        }
-
 
 def create_commute_provider(env=None):
     from src.services.commute import commute_provider_from_env
@@ -153,16 +119,6 @@ async def main(
 
     if commute_provider is not None:
         runner_kwargs["commute_provider"] = commute_provider
-
-    if not dry_run:
-        from src.job_approval import create_job_approval_queue
-
-        try:
-            proposal_queue = create_job_approval_queue(runtime.db_path)
-        except Exception:
-            proposal_queue = None
-        if proposal_queue is not None:
-            runner_kwargs["proposal_queue"] = proposal_queue
 
     runner = DailyJobStartupRunner(
         runtime=runtime,

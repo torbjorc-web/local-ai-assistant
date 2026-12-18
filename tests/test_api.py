@@ -144,10 +144,38 @@ def test_get_chatbot_creates_default_job_agent_runtime(monkeypatch):
     assert captured["job_agent_runtime"] is runtime
 
 
-def test_job_agent_readiness_endpoint():
-    from fastapi.testclient import TestClient
+def test_job_agent_readiness_endpoint(monkeypatch):
+    class FakeRuntime:
+        async def readiness(self):
+            return {
+                "ready": True,
+                "database": True,
+                "cv": True,
+                "page_reader": True,
+            }
 
-    from src.api import app, get_chatbot
+    monkeypatch.setattr(api_module, "create_job_agent_runtime", FakeRuntime)
+    response = TestClient(app).get("/job-agent/readiness")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "ready": True,
+        "database": True,
+        "cv": True,
+        "page_reader": True,
+    }
+
+
+def test_job_agent_readiness_endpoint_returns_503_when_runtime_is_unavailable(monkeypatch):
+    monkeypatch.setattr(api_module, "create_job_agent_runtime", lambda: None)
+    response = TestClient(app).get("/job-agent/readiness")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "JobAgent runtime is unavailable."}
+
+
+def _isolate_job_readiness(monkeypatch, tmp_path):
+    import src.rag as rag
 
     class FakeRuntime:
         async def readiness(self):
@@ -158,48 +186,107 @@ def test_job_agent_readiness_endpoint():
                 "page_reader": True,
             }
 
-    class FakeChatbot:
-        job_agent_runtime = FakeRuntime()
-
-    app.dependency_overrides[get_chatbot] = lambda: FakeChatbot()
-
-    try:
-        client = TestClient(app)
-
-        response = client.get("/job-agent/readiness")
-
-        assert response.status_code == 200
-        assert response.json() == {
-            "ready": True,
-            "database": True,
-            "cv": True,
-            "page_reader": True,
-        }
-    finally:
-        app.dependency_overrides.clear()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("JOB_AGENT_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.setenv("TIMEPLAN_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setenv("LOKAL_BOOKING_DRAMMEN_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(rag, "DOCUMENTS_PATH", tmp_path / "documents")
+    monkeypatch.setattr(api_module, "create_job_agent_runtime", FakeRuntime)
 
 
-def test_job_agent_readiness_endpoint_returns_503_when_runtime_is_unavailable():
-    from fastapi.testclient import TestClient
-
-    from src.api import app, get_chatbot
+def test_job_readiness_does_not_instantiate_chatbot(monkeypatch, tmp_path):
+    _isolate_job_readiness(monkeypatch, tmp_path)
+    constructed = []
 
     class FakeChatbot:
-        job_agent_runtime = None
+        def __init__(self, *, project_root, job_agent_runtime):
+            constructed.append(True)
+            self.job_agent_runtime = job_agent_runtime
 
-    app.dependency_overrides[get_chatbot] = lambda: FakeChatbot()
+    monkeypatch.setattr(api_module, "Chatbot", FakeChatbot)
 
-    try:
-        client = TestClient(app)
+    response = TestClient(app).get("/job-agent/readiness")
 
-        response = client.get("/job-agent/readiness")
+    assert response.status_code == 200
+    assert response.json() == {
+        "ready": True,
+        "database": True,
+        "cv": True,
+        "page_reader": True,
+    }
+    assert constructed == []
 
-        assert response.status_code == 503
-        assert response.json() == {
-            "detail": "JobAgent runtime is unavailable."
-        }
-    finally:
-        app.dependency_overrides.clear()
+
+def test_job_readiness_does_not_create_missing_databases(monkeypatch, tmp_path):
+    _isolate_job_readiness(monkeypatch, tmp_path)
+
+    response = TestClient(app).get("/job-agent/readiness")
+
+    assert response.status_code == 200
+    assert not (tmp_path / "data" / "assistant.db").exists()
+    assert not (tmp_path / "jobs.db").exists()
+
+
+def test_job_readiness_reports_missing_database_without_creating_it(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from src.job_agent import create_job_agent_runtime
+
+    _isolate_job_readiness(monkeypatch, tmp_path)
+    cv = tmp_path / "candidate.docx"
+    cv.touch()
+    monkeypatch.setenv("JOB_AGENT_CV_PATH", str(cv))
+
+    class FakePageReader:
+        async def read_page(self, *args, **kwargs):
+            raise AssertionError("readiness must not read pages")
+
+        async def health(self):
+            return SimpleNamespace(status="ok")
+
+    runtime = create_job_agent_runtime(
+        search_service=object(),
+        page_reader=FakePageReader(),
+        db_path=tmp_path / "jobs.db",
+        arbeidsplassen_provider=object(),
+    )
+    monkeypatch.setattr(api_module, "create_job_agent_runtime", lambda: runtime)
+
+    response = TestClient(app).get("/job-agent/readiness")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "ready": False,
+        "database": False,
+        "cv": True,
+        "page_reader": True,
+    }
+    assert not (tmp_path / "jobs.db").exists()
+    assert not (tmp_path / "data" / "assistant.db").exists()
+
+
+def test_job_readiness_does_not_migrate_existing_database(monkeypatch, tmp_path):
+    import sqlite3
+
+    _isolate_job_readiness(monkeypatch, tmp_path)
+    data = tmp_path / "data"
+    data.mkdir()
+    database = data / "assistant.db"
+    with sqlite3.connect(database) as connection:
+        connection.execute("CREATE TABLE conversations (id TEXT PRIMARY KEY)")
+        connection.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY)")
+        connection.execute(
+            "CREATE TABLE memories (id INTEGER PRIMARY KEY, category TEXT, content TEXT)"
+        )
+        connection.execute("INSERT INTO memories VALUES (1, 'synthetic', 'unchanged')")
+        connection.execute("CREATE TABLE documents (id INTEGER PRIMARY KEY)")
+        connection.execute("CREATE TABLE document_chunks (id INTEGER PRIMARY KEY)")
+    before = database.read_bytes()
+
+    response = TestClient(app).get("/job-agent/readiness")
+
+    assert response.status_code == 200
+    assert database.read_bytes() == before
 
 
 class FakeMemory:

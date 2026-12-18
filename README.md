@@ -418,6 +418,10 @@ daily report. Also configure `JOB_REPORT_EMAIL_TO`, `JOB_REPORT_EMAIL_FROM`,
 `JOB_REPORT_SMTP_PASSWORD`. Keep the password out of source control. Email
 delivery is disabled by default and is not initialized during `--dry-run`.
 
+The scheduled runner does not create or update the approval queue. Reported
+registration proposals have no queue ID unless separately queued; approval of
+queued proposals remains a separate, explicit workflow.
+
 The report separates new recommendations, further review, job history,
 possible republications and exclusions. Counts distinguish received raw results,
 unique candidates (including known advertisements filtered before evaluation),
