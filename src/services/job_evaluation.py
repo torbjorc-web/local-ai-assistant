@@ -10,6 +10,7 @@ from src.job_agent import (
     calculate_requirements_match,
     calculate_technology_communication_match,
     get_candidate_cv_path,
+    get_job_profile,
     is_professional_match_known,
     is_requirements_match_known,
     recommend_job,
@@ -22,6 +23,12 @@ from src.services.candidate_profile import (
 from src.services.commute import unknown_result
 from src.services.job_comparison import compare_job_ad_with_database
 from src.services.job_database import find_existing_job
+from src.services.job_filters import (
+    deadline_decision,
+    geography_decision,
+    oslo_today,
+    seniority_decision,
+)
 from src.services.jobagent_timing import measure
 from src.services.job_matching import (
     match_job_ad_requirements,
@@ -108,9 +115,30 @@ def evaluate_job_ad(
             else None
         )
 
+    geography, commute = geography_decision(
+        job_ad, get_job_profile()["max_commute_minutes"]
+    )
+    filter_decisions = {
+        "seniority": seniority_decision(job_ad),
+        "geography": geography,
+        "commute": commute,
+        "deadline": deadline_decision(job_ad.get("deadline"), today or oslo_today()),
+    }
+    exclusion_reasons = [
+        {"code": name, "reason": filter_decisions[name]["reason"]}
+        for name, status in (
+            ("seniority", "senior"),
+            ("geography", "excluded"),
+            ("deadline", "expired"),
+        )
+        if filter_decisions[name]["status"] == status
+    ]
+
     history_status = history_match["status"] if history_match else None
     duplicate = existing_job is not None or history_status == "possible_repost"
-    continue_evaluation = not duplicate and history_status != "incomplete"
+    continue_evaluation = (
+        not duplicate and history_status != "incomplete" and not exclusion_reasons
+    )
     if existing_job is None and history_status == "possible_repost":
         existing_job = {
             "match_type": "possible_repost",
@@ -122,6 +150,8 @@ def evaluate_job_ad(
         "existing_job": existing_job,
         "continue_evaluation": continue_evaluation,
         "history_match": history_match,
+        "filter_decisions": filter_decisions,
+        "exclusion_reasons": exclusion_reasons,
         "advertisement": {
             field: job_ad.get(field)
             for field in (
@@ -268,6 +298,18 @@ def evaluate_job_ad(
                         ),
                     }
 
+        unknown_filters = [
+            name for name, decision in filter_decisions.items()
+            if decision["status"] == "unknown"
+        ]
+        if result.get("recommendation") == "SØK" and unknown_filters:
+            result["recommendation"] = "VURDER"
+            result["recommendation_diagnostic"] = {
+                "status": "requires_further_evaluation",
+                "reason": "unresolved_eligibility",
+                "unknown_inputs": unknown_filters,
+            }
+
         result["professional_match_known"] = (
             is_professional_match_known(
                 requirement_match
@@ -294,6 +336,9 @@ def evaluate_job_ad(
                     "deadline_priority",
                 )
                 if result.get(name) is None
+            ] + [
+                name for name in unknown_filters
+                if name not in ("commute", "deadline")
             ],
             "final_recommendation": bool(
                 result.get("recommendation")
