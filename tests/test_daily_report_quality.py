@@ -48,8 +48,8 @@ def test_summary_lists_discovery_errors_without_secrets():
 def test_summary_tolerates_missing_keys():
     summary = format_daily_report_summary({}, date(2026, 12, 17))
 
-    assert "Kandidater funnet: 0" in summary
-    assert "Feil i jobbsøk: ingen" in summary
+    assert "Kandidater funnet: Ikke tilgjengelig" in summary
+    assert "Feil i jobbsøk: Ikke tilgjengelig" in summary
 
 
 def test_cli_report_has_summary_even_without_recommendations(

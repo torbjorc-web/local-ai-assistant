@@ -14032,7 +14032,7 @@ def test_daily_report_includes_usn_republication():
     assert "Universitetet i Sørøst-Norge" in report
     assert "JobID: 66" in report
     assert "https://example.com/new-usn-66" in report
-    assert "Vurder å søke på nytt" in report
+    assert "Krever manuell gjennomgang" in report
     assert "Ingen jobber å prioritere i dag." not in report
 
 

@@ -753,7 +753,7 @@ def test_cli_reports_usn_republication(monkeypatch, capsys, tmp_path):
     assert "Universitetet i Sørøst-Norge" in output
     assert "JobID: 66" in output
     assert "https://example.com/new-usn-66" in output
-    assert "Vurder å søke på nytt" in output
+    assert "Krever manuell gjennomgang" in output
     assert "Ingen jobber å prioritere i dag." not in output
     assert output_path.read_text(encoding="utf-8") == output.rstrip("\n")
 
@@ -816,9 +816,12 @@ def test_cli_prints_daily_recommendation_summary(
     output = capsys.readouterr().out.strip()
 
     assert _body(output) == (
-        "VURDER\n"
-        "Systemforvalter\n"
-        "Jobbscore 78 gir anbefalingen VURDER.\n"
+        "KREVER VIDERE VURDERING (ikke en anbefaling om å søke)\n\n"
+        "Systemforvalter – Ukjent arbeidsgiver\n"
+        "Sted: ukjent\n"
+        "Frist: ukjent\n"
+        "Relevante dokumenterte ferdigheter: ukjent\n"
+        "Mangler for endelig vurdering: ukjent\n"
         "ANNONSE:\n"
         "https://example.com/jobs/systemforvalter"
     )
@@ -884,9 +887,12 @@ def test_cli_persists_daily_recommendation_summary(
     assert _body(output_path.read_text(
         encoding="utf-8",
     )) == (
-        "VURDER\n"
-        "Systemforvalter\n"
-        "Jobbscore 78 gir anbefalingen VURDER.\n"
+        "KREVER VIDERE VURDERING (ikke en anbefaling om å søke)\n\n"
+        "Systemforvalter – Ukjent arbeidsgiver\n"
+        "Sted: ukjent\n"
+        "Frist: ukjent\n"
+        "Relevante dokumenterte ferdigheter: ukjent\n"
+        "Mangler for endelig vurdering: ukjent\n"
         "ANNONSE:\n"
         "https://example.com/jobs/systemforvalter"
     )
@@ -955,9 +961,12 @@ def test_cli_persists_daily_summary_to_default_path(
     assert _body(output_path.read_text(
         encoding="utf-8",
     )) == (
-        "VURDER\n"
-        "Systemforvalter\n"
-        "Jobbscore 78 gir anbefalingen VURDER.\n"
+        "KREVER VIDERE VURDERING (ikke en anbefaling om å søke)\n\n"
+        "Systemforvalter – Ukjent arbeidsgiver\n"
+        "Sted: ukjent\n"
+        "Frist: ukjent\n"
+        "Relevante dokumenterte ferdigheter: ukjent\n"
+        "Mangler for endelig vurdering: ukjent\n"
         "ANNONSE:\n"
         "https://example.com/jobs/systemforvalter"
     )
@@ -1078,9 +1087,12 @@ def test_cli_delivers_daily_recommendation_summary(
 
     assert [_body(report) for report in delivered] == [
         (
-            "VURDER\n"
-            "Systemforvalter\n"
-            "Jobbscore 78 gir anbefalingen VURDER.\n"
+            "KREVER VIDERE VURDERING (ikke en anbefaling om å søke)\n\n"
+            "Systemforvalter – Ukjent arbeidsgiver\n"
+            "Sted: ukjent\n"
+            "Frist: ukjent\n"
+            "Relevante dokumenterte ferdigheter: ukjent\n"
+            "Mangler for endelig vurdering: ukjent\n"
             "ANNONSE:\n"
             "https://example.com/jobs/systemforvalter"
         )

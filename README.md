@@ -418,6 +418,19 @@ daily report. Also configure `JOB_REPORT_EMAIL_TO`, `JOB_REPORT_EMAIL_FROM`,
 `JOB_REPORT_SMTP_PASSWORD`. Keep the password out of source control. Email
 delivery is disabled by default and is not initialized during `--dry-run`.
 
+The report separates new recommendations, further review, job history,
+possible republications and exclusions. Counts distinguish received raw results,
+unique candidates (including known advertisements filtered before evaluation),
+removed duplicates and evaluation results. Completed evaluations have verified
+advertisement, qualification, history and eligibility information; failed reads
+are included among incomplete evaluations. Unavailable counts are labelled
+accordingly. Direct FINN searches skipped by the request budget are reported
+separately from SearXNG searches.
+
+Report and dry-run diagnostic output redact sensitive URL parameters and omit
+private notes and full candidate content. The original candidate URL remains
+available internally for matching and page reads.
+
 ## Project structure
 
 ```text
