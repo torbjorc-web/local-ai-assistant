@@ -19,7 +19,7 @@ from src.services.ego_browser import (
     EgoBrowserResponseError,
     EgoBrowserService,
 )
-from src.services.job_database import connect_read_only, find_job_by_url
+from src.services.job_database import connect_read_only, find_job_by_url, normalize_job_url
 from src.services.job_filters import (
     deadline_decision,
     geography_decision,
@@ -695,6 +695,7 @@ def default_job_search_profile(
             "digitaliseringsrådgiver",
             "Power BI",
             "dataanalyse",
+            "product data",
             "data engineer",
             "teknisk applikasjonsstøtte",
             "teknisk systemstøtte",
@@ -702,6 +703,13 @@ def default_job_search_profile(
             "Entra",
             "Azure",
             "junior cloud",
+            "dokumentforvalter",
+            "dokumentasjonsforvalter",
+            "digital dokumentforvaltning",
+            "saksbehandlingssystem",
+            "arkivsystem",
+            "masterdata",
+            "produktdata",
         ],
         "preferred_locations": [
             "Drammen",
@@ -764,22 +772,76 @@ def build_job_search_queries(
 
 DIRECT_FINN_MAX_CANDIDATES_PER_QUERY = 10
 MAX_DIRECT_FINN_REQUESTS = 24
+MAX_FINN_FALLBACK_REQUESTS = 4
 
 
 def build_direct_finn_result_page_requests(
     profile: dict,
+    *,
+    max_requests: int = MAX_DIRECT_FINN_REQUESTS,
 ) -> list[dict]:
-    roles = profile.get("preferred_roles", [])
-    locations = profile.get("preferred_locations", [])
+    max_requests = min(max_requests, MAX_DIRECT_FINN_REQUESTS)
+    if max_requests <= 0:
+        return []
+    roles = list(dict.fromkeys(
+        role.casefold() for role in profile.get("preferred_roles", [])
+    ))
+    original_roles = {
+        role.casefold(): role for role in reversed(profile.get("preferred_roles", []))
+    }
+    roles = [original_roles[role] for role in roles]
+    locations = list(dict.fromkeys(
+        location.casefold() for location in profile.get("preferred_locations", [])
+    ))
+    original_locations = {
+        location.casefold(): location
+        for location in reversed(profile.get("preferred_locations", []))
+    }
+    locations = [original_locations[location] for location in locations]
 
-    # Location-free role queries first, then role+location
-    # variants in role priority order, until the budget is used.
-    queries = list(roles)
-    queries.extend(
-        f"{role} {location}"
-        for role in roles
-        for location in locations
-    )
+    def evenly_spaced(indexes, count):
+        if not count:
+            return []
+        if count == 1:
+            return [indexes[0]]
+        return [
+            indexes[round(index * (len(indexes) - 1) / (count - 1))]
+            for index in range(count)
+        ]
+
+    if len(roles) * (1 + len(locations)) <= max_requests:
+        queries = list(roles)
+        queries.extend(
+            f"{role} {location}" for role in roles for location in locations
+        )
+    else:
+        location_reserve = min(len(locations), max_requests) if roles else 0
+        generic_count = min(len(roles), max_requests - location_reserve)
+        if generic_count < len(roles):
+            leading = (generic_count + 1) // 2
+            generic_indexes = list(range(leading)) + evenly_spaced(
+                list(range(leading, len(roles))), generic_count - leading
+            )
+        else:
+            generic_indexes = list(range(generic_count))
+        queries = [roles[index] for index in generic_indexes]
+        remaining = max_requests - len(queries)
+        if roles and locations and remaining:
+            missing = [
+                index for index in range(len(roles))
+                if index not in generic_indexes
+            ]
+            missing_count = min(len(missing), remaining)
+            indexes = evenly_spaced(missing, missing_count)
+            other_count = min(len(generic_indexes), remaining - missing_count)
+            indexes.extend(evenly_spaced(generic_indexes, other_count))
+            queries.extend(
+                f"{roles[role_index]} {locations[index % len(locations)]}"
+                for index, role_index in enumerate(indexes)
+            )
+            queries.extend(
+                f"{role} {location}" for role in roles for location in locations
+            )
 
     requests = []
     seen_queries = set()
@@ -804,7 +866,7 @@ def build_direct_finn_result_page_requests(
             }
         )
 
-        if len(requests) >= MAX_DIRECT_FINN_REQUESTS:
+        if len(requests) >= max_requests:
             break
 
     return requests
@@ -918,6 +980,7 @@ def search_jobs(
     source_url_rejected_samples = []
     url_duplicates = 0
     database_duplicates = 0
+    errors = []
 
     searches = (
         (query, search_query, is_general)
@@ -942,12 +1005,14 @@ def search_jobs(
             JSONDecodeError,
             RequestError,
             ResponseError,
+            httpx.HTTPError,
         ) as error:
             logging.getLogger(__name__).warning(
                 "Job search query %r failed: %s",
                 search_query,
-                error,
+                type(error).__name__,
             )
+            errors.append(f"searxng: {type(error).__name__}")
             continue
 
         if not search_results and is_general:
@@ -964,12 +1029,14 @@ def search_jobs(
                 JSONDecodeError,
                 RequestError,
                 ResponseError,
+                httpx.HTTPError,
             ) as error:
                 logging.getLogger(__name__).warning(
                     "Job context search query %r failed: %s",
                     retry_query,
-                    error,
+                    type(error).__name__,
                 )
+                errors.append(f"searxng: {type(error).__name__}")
                 continue
 
         search_results_count += len(search_results)
@@ -999,11 +1066,12 @@ def search_jobs(
                     )
                 continue
 
-            if result.url in seen_urls:
+            url_key = normalize_job_url(result.url)
+            if url_key in seen_urls:
                 url_duplicates += 1
                 continue
 
-            seen_urls.add(result.url)
+            seen_urls.add(url_key)
 
             if (
                 db_path is not None
@@ -1074,13 +1142,15 @@ def search_jobs(
                 JSONDecodeError,
                 RequestError,
                 ResponseError,
+                httpx.HTTPError,
             ) as error:
                 logging.getLogger(__name__).warning(
                     "FINN result-page discovery failed "
                     "for %r: %s",
                     result_page.url,
-                    error,
+                    type(error).__name__,
                 )
+                errors.append(f"finn: {type(error).__name__}")
                 discovered = []
 
             for candidate in discovered:
@@ -1089,11 +1159,12 @@ def search_jobs(
                 if not url or not is_job_source_url(url):
                     continue
 
-                if url in seen_urls:
+                url_key = normalize_job_url(url)
+                if url_key in seen_urls:
                     url_duplicates += 1
                     continue
 
-                seen_urls.add(url)
+                seen_urls.add(url_key)
 
                 if (
                     db_path is not None
@@ -1121,6 +1192,8 @@ def search_jobs(
                 "returned": len(results),
             }
         )
+        if errors:
+            diagnostics["errors"] = errors
 
     return results
 
@@ -1172,6 +1245,8 @@ def discover_job_candidates(
                     )
                 )
         except (
+            RuntimeError,
+            ValueError,
             OSError,
             JSONDecodeError,
             RequestError,
@@ -1179,7 +1254,7 @@ def discover_job_candidates(
         ) as error:
             logging.getLogger(__name__).warning(
                 "Arbeidsplassen feed query failed: %s",
-                error,
+                type(error).__name__,
             )
             if diagnostics is not None:
                 diagnostics["arbeidsplassen_error"] = type(error).__name__
@@ -1212,21 +1287,54 @@ def discover_job_candidates(
         "diagnostics": web_diagnostics,
     }
 
+    fallback_requests = []
     if (
         result_page_requests is not None
         and search_jobs_func is search_jobs
     ):
-        result_page_requests.extend(
-            build_direct_finn_result_page_requests(profile)
-        )
         search_kwargs["result_page_requests"] = (
-            result_page_requests
+            fallback_requests
         )
 
     web_candidates = search_jobs_func(
         profile,
         **search_kwargs,
     )
+
+    if result_page_requests is not None and search_jobs_func is search_jobs:
+        available = max(0, MAX_DIRECT_FINN_REQUESTS - len(result_page_requests))
+        all_direct = build_direct_finn_result_page_requests(profile)
+        seen_pages = {
+            normalize_job_url(request["page_url"])
+            for request in result_page_requests + all_direct
+        }
+        fallback = []
+        for request in fallback_requests:
+            key = normalize_job_url(request["page_url"])
+            if key not in seen_pages:
+                seen_pages.add(key)
+                fallback.append(request)
+        reserve = min(MAX_FINN_FALLBACK_REQUESTS, len(fallback), available)
+        if available > reserve:
+            if available == MAX_DIRECT_FINN_REQUESTS and not reserve:
+                direct = all_direct
+            else:
+                direct = build_direct_finn_result_page_requests(
+                    profile, max_requests=available - reserve
+                )
+        else:
+            direct = []
+        seen_pages = {
+            normalize_job_url(request["page_url"]) for request in result_page_requests
+        }
+        for request in direct + fallback[:reserve] + all_direct:
+            key = normalize_job_url(request["page_url"])
+            if key in seen_pages:
+                continue
+            if len(result_page_requests) >= MAX_DIRECT_FINN_REQUESTS:
+                break
+            seen_pages.add(key)
+            result_page_requests.append(request)
 
     if diagnostics is not None:
         diagnostics["arbeidsplassen"] = {
@@ -1275,12 +1383,13 @@ def discover_job_candidates(
                     )
                     continue
 
-            if url and url in seen_urls:
+            url_key = normalize_job_url(url) if url else None
+            if url_key and url_key in seen_urls:
                 url_duplicates += 1
                 continue
 
-            if url:
-                seen_urls.add(url)
+            if url_key:
+                seen_urls.add(url_key)
 
             candidates.append(candidate)
 
@@ -1476,6 +1585,7 @@ async def evaluate_arbeidsplassen_candidate(
             "requirements",
             "preferred",
             "communication",
+            "work_tasks",
         ):
             existing = job_ad.get(field, [])
             if existing is None:
@@ -1993,7 +2103,7 @@ async def run_daily_job_workflow(
 
     verified_domains = get_verified_discovery_domains(search_profile)
     existing_candidate_urls = {
-        candidate.get("url")
+        normalize_job_url(candidate["url"])
         for candidate in new_candidates
         if candidate.get("url")
     }
@@ -2005,6 +2115,9 @@ async def run_daily_job_workflow(
         discovery_errors.append(
             f'arbeidsplassen: {discovery_diagnostics["arbeidsplassen_error"]}'
         )
+    discovery_errors.extend(
+        discovery_diagnostics.get("web", {}).get("errors", [])
+    )
 
     for request in result_page_requests:
         page_key = request["page_url"].casefold()
@@ -2061,7 +2174,8 @@ async def run_daily_job_workflow(
                     )
                     continue
 
-                if candidate_url in existing_candidate_urls:
+                candidate_key = normalize_job_url(candidate_url)
+                if candidate_key in existing_candidate_urls:
                     continue
 
                 if (
@@ -2074,7 +2188,7 @@ async def run_daily_job_workflow(
                 ):
                     continue
 
-                existing_candidate_urls.add(candidate_url)
+                existing_candidate_urls.add(candidate_key)
                 new_candidates.append(candidate)
 
     evaluated_candidates = []
@@ -2111,7 +2225,8 @@ async def run_daily_job_workflow(
                 if url in previous_urls:
                     continue
 
-                if url in existing_candidate_urls:
+                url_key = normalize_job_url(url)
+                if url_key in existing_candidate_urls:
                     continue
 
                 if (
@@ -2120,7 +2235,7 @@ async def run_daily_job_workflow(
                 ):
                     continue
 
-                existing_candidate_urls.add(url)
+                existing_candidate_urls.add(url_key)
                 new_candidates.append(
                     {
                         "query": query,
@@ -2140,18 +2255,36 @@ async def run_daily_job_workflow(
             ):
                 arbeidsplassen_kwargs["today"] = today
 
-            with candidate_context(candidate_index), measure("candidate_evaluation"):
-                evaluation = (
-                    await evaluate_arbeidsplassen_candidate_func(
-                        candidate,
-                        arbeidsplassen_provider=(
-                            arbeidsplassen_provider
-                        ),
-                        db_path=db_path,
-                        candidate_profile=candidate_profile,
-                        **arbeidsplassen_kwargs,
+            try:
+                with candidate_context(candidate_index), measure("candidate_evaluation"):
+                    evaluation = (
+                        await evaluate_arbeidsplassen_candidate_func(
+                            candidate,
+                            arbeidsplassen_provider=(
+                                arbeidsplassen_provider
+                            ),
+                            db_path=db_path,
+                            candidate_profile=candidate_profile,
+                            **arbeidsplassen_kwargs,
+                        )
                     )
+            except (
+                RuntimeError,
+                ValueError,
+                OSError,
+                RequestError,
+                ResponseError,
+                httpx.HTTPError,
+            ) as error:
+                logging.getLogger(__name__).warning(
+                    "Arbeidsplassen advertisement read failed for %r: %s",
+                    candidate.get("url"),
+                    type(error).__name__,
                 )
+                discovery_errors.append(
+                    f"arbeidsplassen_ad: {type(error).__name__}"
+                )
+                continue
         else:
             web_kwargs = dict(commute_kwargs)
 

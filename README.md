@@ -378,6 +378,13 @@ Set `verified_discovery_domains` in `data/job_search.toml` to explicitly allow
 employer domains and their subdomains. Without it, unknown domains are rejected;
 supported FINN and NAV sources remain available.
 
+Direct FINN searches and discovered FINN result-page fallbacks share a limit of
+24 page requests per daily run, with up to four slots reserved for distinct
+fallback pages. NAV candidates with unknown commuting suitability proceed to
+evaluation rather than being treated as verified commutes. Document and archive
+roles require evidence of technical responsibilities before a SØK recommendation;
+missing evidence remains subject to further review.
+
 Job history matching and action-queue lookups open `jobs.db` read-only.
 Previously registered positions and possible republications are not treated
 as new recommendations; possible republications retain their JobID for manual

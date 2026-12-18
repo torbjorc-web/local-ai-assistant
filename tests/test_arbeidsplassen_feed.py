@@ -678,7 +678,7 @@ def test_normalize_feed_collects_profile_filter_diagnostics():
                 "_feed_entry": {
                     "status": "ACTIVE",
                     "title": "Systemforvalter",
-                    "municipal": "Bergen",
+                    "municipal": "Fredrikstad, Østfold",
                     "uuid": "location-rejected",
                 },
                 "title": "Systemforvalter",
@@ -935,7 +935,7 @@ def test_fetch_feed_collects_diagnostics_across_pages():
         "https://example.test/page-2": {
             "items": [
                 item("accepted-2", "ACTIVE", "Systemforvalter", "Drammen"),
-                item("location-rejected", "ACTIVE", "Systemforvalter", "Bergen"),
+                item("location-rejected", "ACTIVE", "Systemforvalter", "Fredrikstad, Østfold"),
                 item("role-rejected-2", "ACTIVE", "Teknisk rådgiver", "Drammen"),
             ],
         },

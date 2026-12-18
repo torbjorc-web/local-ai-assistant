@@ -174,6 +174,26 @@ def structure_job_advertisement(text: str) -> dict:
             if isinstance(description, str) and description.strip():
                 description = html.unescape(description)
 
+                tasks_match = re.search(
+                    r"<h[23][^>]*>\s*Arbeidsoppgaver\s*</h[23]>"
+                    r"(.*?)(?:<h[23][^>]*>|$)",
+                    description,
+                    flags=re.IGNORECASE | re.DOTALL,
+                )
+                if tasks_match:
+                    tasks = [
+                        " ".join(
+                            html.unescape(re.sub(r"<[^>]+>", "", item)).split()
+                        )
+                        for item in re.findall(
+                            r"<li[^>]*>(.*?)</li>",
+                            tasks_match.group(1),
+                            flags=re.IGNORECASE | re.DOTALL,
+                        )
+                    ]
+                    if any(tasks):
+                        result["work_tasks"] = [task for task in tasks if task]
+
                 qualifications_match = re.search(
                     r"<h3[^>]*>\s*Kvalifikasjoner\s*</h3>"
                     r"(.*?)"
@@ -401,6 +421,7 @@ def structure_job_advertisement(text: str) -> dict:
         if in_work_tasks and line.startswith("- "):
             task_text = line[2:].strip()
             normalized_task = task_text.lower()
+            result.setdefault("work_tasks", []).append(task_text)
 
             if (
                 "veiledning" in normalized_task

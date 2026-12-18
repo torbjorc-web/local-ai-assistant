@@ -4,6 +4,8 @@ from urllib.error import HTTPError
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 
+from src.services.job_filters import geography_decision
+
 
 ENGLISH_ROLE_TERMS = (
     "full stack developer",
@@ -278,24 +280,27 @@ class ArbeidsplassenJobProvider:
                     feed_entry.get("municipal")
                     or ""
                 ).lower()
-                preferred_locations = [
-                    str(preferred).lower()
-                    for preferred in profile.get(
-                        "preferred_locations",
-                        [],
-                    )
-                ]
-
                 role_matches = any(
                     role in title
+                    or role.replace(" ", "").replace("-", "")
+                    in title.replace(" ", "").replace("-", "")
                     for role in (
                         *preferred_roles,
                         *ENGLISH_ROLE_TERMS,
                     )
+                    if role
                 )
-                location_matches = any(
-                    preferred in location
-                    for preferred in preferred_locations
+                location_decision, _ = geography_decision(
+                    {"location": location},
+                    profile.get("max_commute_minutes", 65),
+                )
+                excluded_locations = [
+                    str(excluded).casefold()
+                    for excluded in profile.get("excluded_locations", [])
+                ]
+                location_excluded = (
+                    location_decision["status"] == "excluded"
+                    or location in excluded_locations
                 )
 
                 if not role_matches:
@@ -309,7 +314,7 @@ class ArbeidsplassenJobProvider:
                     )
                     continue
 
-                if not location_matches:
+                if location_excluded:
                     location_rejected += 1
                     continue
 

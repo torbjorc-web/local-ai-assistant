@@ -1,4 +1,5 @@
 import os
+import re
 
 from src.job_agent import (
     calculate_confidence_score,
@@ -36,6 +37,34 @@ from src.services.job_matching import (
 )
 
 MINIMUM_KNOWN_WEIGHT_FOR_RECOMMENDATION = 60
+
+
+def _document_system_responsibilities_known(job_ad: dict) -> bool:
+    tasks = job_ad.get("work_tasks")
+    if not isinstance(tasks, list):
+        return False
+    for task in tasks:
+        if not isinstance(task, str):
+            continue
+        text = task.casefold()
+        if re.search(r"\b(?:ikke|ingen|uten)\b", text):
+            continue
+        if (
+            re.search(
+                r"\b(?:forvalt\w*|administr\w*|drift\w*|konfigur\w*|migrer\w*|"
+                r"utvikl\w*|automatis\w*|digitaliser\w*|forbedr\w*|"
+                r"innfør\w*|implementer\w*|systemadministr\w*|systemforvalt\w*|"
+                r"brukerstøtte|opplær\w*)",
+                text,
+            )
+            and re.search(
+                r"\b(?:\w*system\w*|digital\w*|elements\b|cloud\b|"
+                r"arbeidsflyt\w*|arbeidsprosess\w*|automatis\w*)",
+                text,
+            )
+        ):
+            return True
+    return False
 
 
 def _documented_evidence(
@@ -204,9 +233,10 @@ def evaluate_job_ad(
             candidate_profile,
         )
 
-        requirement_match = summarize_requirement_matches(
-            requirement_matches
-        )
+        mandatory_matches = [
+            match for match in requirement_matches if match["required"] is True
+        ]
+        requirement_match = summarize_requirement_matches(mandatory_matches)
 
         result["requirements_match"] = (
             calculate_requirements_match(
@@ -214,7 +244,7 @@ def evaluate_job_ad(
             )
         )
         result["requirements_match_known"] = (
-            is_requirements_match_known(
+            bool(mandatory_matches) and is_requirements_match_known(
                 requirement_match
             )
         )
@@ -298,6 +328,28 @@ def evaluate_job_ad(
                         ),
                     }
 
+        position = str(job_ad.get("position") or "").casefold()
+        document_role = any(term in position for term in ("dokument", "arkiv"))
+        unknown_responsibilities = (
+            document_role and not _document_system_responsibilities_known(job_ad)
+        )
+        unknown_mandatory = bool(requirement_matches) and (
+            not mandatory_matches
+            or any(match["status"] != "matched" for match in mandatory_matches)
+        )
+        unresolved_professional = (
+            (["work_tasks"] if unknown_responsibilities else [])
+            + (["mandatory_requirements"] if unknown_mandatory else [])
+        )
+        if unresolved_professional and result.get("recommendation") != "STYR UNNA":
+            result["job_score"] = None
+            result["recommendation"] = None
+            result["recommendation_diagnostic"] = {
+                "status": "requires_further_evaluation",
+                "reason": "unresolved_professional_relevance",
+                "unknown_inputs": unresolved_professional,
+            }
+
         unknown_filters = [
             name for name, decision in filter_decisions.items()
             if decision["status"] == "unknown"
@@ -311,7 +363,7 @@ def evaluate_job_ad(
             }
 
         result["professional_match_known"] = (
-            is_professional_match_known(
+            bool(mandatory_matches) and is_professional_match_known(
                 requirement_match
             )
         )
@@ -339,7 +391,7 @@ def evaluate_job_ad(
             ] + [
                 name for name in unknown_filters
                 if name not in ("commute", "deadline")
-            ],
+            ] + unresolved_professional,
             "final_recommendation": bool(
                 result.get("recommendation")
             ),
