@@ -230,8 +230,10 @@ def test_scheduled_compose_runs_read_only_with_persistent_report_and_deduplicati
         [
             "docker", "run", "--rm", "--network", "none", "--pull", "never",
             "--mount", f"type=bind,source={state},target=/state.json",
+            "--mount", f"type=bind,source={report},target=/report.txt",
             "--entrypoint", "python", scheduled_image, "-c",
-            "import os; os.chmod('/state.json', 0o644)",
+            "import os; os.chown('/state.json', 0, 0); "
+            "os.chown('/report.txt', 0, 0); os.chmod('/state.json', 0o644)",
         ],
         capture_output=True, text=True, check=True,
     )
