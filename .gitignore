@@ -43,3 +43,6 @@ benchmark-*.json
 
 data/logs/
 /Diplomer/
+
+# JobAgent runtime state
+job-report-last-sent.json
