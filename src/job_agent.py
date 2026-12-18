@@ -50,6 +50,18 @@ DEFAULT_JOB_SEARCH_CONFIG_PATH = (
 )
 
 
+def _sensitive_report_key(key: str) -> bool:
+    normalized = key.casefold().replace("-", "_")
+    return (
+        normalized in {"sig", "code", "key", "jwt", "pwd"}
+        or normalized.endswith("_sig")
+        or any(term in normalized for term in (
+            "token", "api_key", "apikey", "access_key", "accesskey", "auth",
+            "signature", "session", "password", "passwd", "secret", "credential",
+        ))
+    )
+
+
 def sanitize_report_url(url: str) -> str:
     """Remove credentials from an output URL without changing the source URL."""
     try:
@@ -58,8 +70,6 @@ def sanitize_report_url(url: str) -> str:
         return "[ugyldig URL]"
     if parsed.scheme.casefold() not in {"http", "https"} or not parsed.netloc:
         return "[ugyldig URL]"
-    sensitive = ("token", "api_key", "apikey", "access_key", "auth", "signature",
-                 "session", "password", "secret", "credential")
     def decode(text):
         decoded = text
         while True:
@@ -68,21 +78,28 @@ def sanitize_report_url(url: str) -> str:
                 return decoded
             decoded = unquoted
 
-    sensitive_pattern = (
-        r"(?i)(?:^|[?&;#])(?:access[_-]?token|token|api[_-]?key|access[_-]?key|"
-        r"auth|signature|session|password|secret|credential)[^=&#;]*="
-    )
+    def contains_sensitive_parameter(text):
+        return bool(
+            re.search(r"(?i)https?://[^/\s?#]*@", text)
+            or re.search(
+                r"(?i)(?:\bauthorization\s*[:=]\s*basic|\bbearer)\s+\S+",
+                text,
+            )
+        ) or any(
+            _sensitive_report_key(match.group(1))
+            for match in re.finditer(r"(?:^|[?&;#])([^?&;#=]+)=", text)
+        )
+
     query = []
     for part in re.split(r"[&;]", parsed.query):
         if not part:
             continue
         decoded = decode(part)
-        key = decoded.partition("=")[0].casefold().replace("-", "_")
-        nested_sensitive = re.search(sensitive_pattern, decoded)
-        if not any(term in key for term in sensitive) and not nested_sensitive:
+        key = decoded.partition("=")[0]
+        if not _sensitive_report_key(key) and not contains_sensitive_parameter(decoded):
             query.append(part)
     fragment = parsed.fragment
-    if re.search(sensitive_pattern, decode(fragment)):
+    if contains_sensitive_parameter(decode(fragment)):
         fragment = ""
     return urlunsplit((
         parsed.scheme, parsed.netloc.rsplit("@", 1)[-1], parsed.path,
@@ -95,8 +112,6 @@ def sanitize_report_data(value):
     if isinstance(value, dict):
         private_keys = {"notes", "dateapplied", "content", "snapshot", "cv",
                         "cv_text", "candidate_profile", "description", "resume"}
-        sensitive_keys = ("token", "api_key", "apikey", "access_key", "auth", "signature",
-                          "session", "password", "secret", "credential")
         history_keys = {"jobid", "position", "companyname", "location",
                         "deadline", "joburl", "applied", "status"}
         is_history = "JobID" in value
@@ -104,7 +119,7 @@ def sanitize_report_data(value):
             key: sanitize_report_data(item)
             for key, item in value.items()
             if str(key).casefold() not in private_keys
-            and not any(term in str(key).casefold().replace("-", "_") for term in sensitive_keys)
+            and not _sensitive_report_key(str(key))
             and (not is_history or str(key).casefold() in history_keys)
         }
     if isinstance(value, list):
@@ -116,9 +131,21 @@ def sanitize_report_data(value):
             value,
             flags=re.IGNORECASE,
         )
+        text = re.sub(
+            r"""(?i)\b(authorization|proxy-authorization|auth)\s*["']?\s*[:=]\s*["']?\s*(basic|bearer)\s+[^\s,;"']+""",
+            r"\1: \2 [REDACTED]",
+            text,
+        )
+        text = re.sub(
+            r"""(?i)\bbearer\s+[^\s,;"']+""",
+            "Bearer [REDACTED]",
+            text,
+        )
         return re.sub(
-            r"(?i)\b(access_token|token|api[_-]?key|access[_-]?key|auth|signature|session|"
-            r"password|secret|credential)\s*[:=]\s*[^\s&;,]+",
+            r"""(?i)\b([a-z0-9_-]*(?:token|api[_-]?key|access[_-]?key|accesskey|"""
+            r"""auth|signature|session|password|passwd|secret|credential)[a-z0-9_-]*|"""
+            r"""(?:[a-z0-9]+[_-])*sig|code|key|jwt|pwd)\s*[:=]\s*"""
+            r"""(?:"[^"]*"|'[^']*'|[^\s&;,]+)""",
             r"\1=[REDACTED]",
             text,
         )

@@ -129,6 +129,24 @@ async def main(
     return await runner.run()
 
 
+def _format_daily_report(result):
+    try:
+        return sanitize_report_data(
+            format_daily_report_summary(result, oslo_today())
+            + "\n\n"
+            + format_daily_job_recommendations(
+                report_recommendations(result),
+                republication_matches=result.get("republication_matches", []),
+                registration_proposals=result.get("registration_proposals", []),
+                further_evaluation=report_further_evaluation(result),
+                evaluated_candidates=result.get("evaluated_candidates", []),
+                history_matches=result.get("history_matches", []),
+            )
+        )
+    except Exception:
+        raise RuntimeError("Report formatting failed.") from None
+
+
 def run_cli(
     argv=None,
     output_path=None,
@@ -146,8 +164,16 @@ def run_cli(
         action="store_true",
         help="Include candidate and evaluation details in dry-run output.",
     )
+    parser.add_argument(
+        "--preview-report",
+        action="store_true",
+        help="Print the full sanitized report during a dry run.",
+    )
 
     args = parser.parse_args(argv)
+
+    if args.preview_report and not args.dry_run:
+        parser.error("--preview-report requires --dry-run")
 
     if (
         delivery_func is None
@@ -167,7 +193,10 @@ def run_cli(
         )
     )
 
-    if args.dry_run:
+    if args.preview_report:
+        output = _format_daily_report(result)
+        print(output)
+    elif args.dry_run:
         summary = {
             "dry_run": args.dry_run,
             "created_count": result["created_count"],
@@ -206,22 +235,7 @@ def run_cli(
             )
         print(output)
     else:
-        formatted_recommendations = (
-            format_daily_report_summary(result, oslo_today())
-            + "\n\n"
-            + format_daily_job_recommendations(
-                report_recommendations(result),
-                republication_matches=result.get(
-                    "republication_matches", []
-                ),
-                registration_proposals=result.get(
-                    "registration_proposals", []
-                ),
-                further_evaluation=report_further_evaluation(result),
-                evaluated_candidates=result.get("evaluated_candidates", []),
-                history_matches=result.get("history_matches", []),
-            )
-        )
+        formatted_recommendations = _format_daily_report(result)
 
         print(
             formatted_recommendations

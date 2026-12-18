@@ -652,6 +652,320 @@ def test_report_does_not_expose_token_in_advertisement_url(jobs_db, monkeypatch,
     assert "synthetic-secret" not in report
 
 
+@pytest.mark.parametrize("preview", [True, False], ids=["preview", "normal"])
+def test_report_outputs_redact_credentials_and_preserve_safe_urls(
+    preview, monkeypatch, tmp_path, capsys
+):
+    import copy
+
+    from src import job_agent_startup_runner as runner
+
+    url = (
+        "https://example.test/jobs/123?ref=public&sig=synthetic-sig-value"
+        "&access_token=synthetic-access-value&api_key=synthetic-api-value"
+        "&session=synthetic-session-value&X-Amz-Credential=synthetic-cloud-value"
+        "#details"
+    )
+    result = {
+        "recommendations": [{
+            "source": "action_queue",
+            "action": "PLANLEGG",
+            "urgency": "PLANLEGG",
+            "reason": "Authorization: Basic synthetic-basic-value",
+            "job": {"JobID": 105, "Position": "Synthetic role",
+                    "CompanyName": "Synthetic company", "JobURL": url},
+        }],
+        "history_matches": [{
+            "JobID": 105, "Position": "Synthetic role", "CompanyName": "Synthetic company",
+            "Status": "Søkt", "Applied": 1,
+        }],
+        "further_evaluation": [{
+            "candidate": {"title": "Authorization: Bearer synthetic-metadata-value"},
+            "evaluation": {"verified": False},
+        }],
+        "discovery_errors": ["Failure Authorization: Bearer synthetic-error-value"],
+        "discovery_diagnostics": {
+            "web": {"failed_queries": ["Authorization: Basic synthetic-diagnostic-value"]}
+        },
+        "registration_proposals": [],
+        "republication_matches": [],
+        "evaluated_candidates": [],
+    }
+    original = copy.deepcopy(result)
+
+    async def fake_main(*, dry_run=False):
+        assert dry_run is preview
+        return result
+
+    monkeypatch.setattr(runner, "main", fake_main)
+    monkeypatch.setattr(runner, "oslo_today", lambda: TODAY)
+    deliveries = []
+    path = tmp_path / "report.txt"
+    runner.run_cli(
+        ["--dry-run", "--preview-report"] if preview else [],
+        output_path=path,
+        delivery_func=deliveries.append,
+    )
+    output = capsys.readouterr().out
+    texts = [output] if preview else [output, path.read_text(encoding="utf-8"), *deliveries]
+    for text in texts:
+        assert "https://example.test/jobs/123?ref=public#details" in text
+        assert "JobID: 105" in text and "Søkt" in text
+        for secret in (
+            "synthetic-sig-value", "synthetic-access-value", "synthetic-api-value",
+            "synthetic-session-value", "synthetic-cloud-value", "synthetic-basic-value",
+            "synthetic-metadata-value", "synthetic-error-value", "synthetic-diagnostic-value",
+        ):
+            assert secret not in text
+    assert len(deliveries) == (0 if preview else 1)
+    assert result == original
+
+
+def test_nested_diagnostics_redact_signed_urls_and_authorization():
+    nested = {
+        "diagnostics": [{
+            "message": "Authorization: Basic synthetic-basic-value",
+            "url": (
+                "https://example.test/job?ref=public"
+                "&redirect=https%253A%252F%252Fexample.test%252F%253Fsig%253Dsynthetic-sig-value"
+            ),
+        }]
+    }
+
+    safe = job_agent.sanitize_report_data(nested)
+    text = json.dumps(safe)
+
+    assert "synthetic-basic-value" not in text
+    assert "synthetic-sig-value" not in text
+    assert "ref=public" in text
+    assert nested["diagnostics"][0]["message"].endswith("synthetic-basic-value")
+
+
+@pytest.mark.parametrize("scheme", ["Basic", "Bearer"])
+def test_report_sanitizer_removes_authorization_values(scheme):
+    value = f"Authorization: {scheme} synthetic-authorization-value"
+
+    assert "synthetic-authorization-value" not in job_agent.sanitize_report_data(value)
+
+
+def test_report_sanitizer_removes_signed_url_parameter():
+    url = "https://example.test/jobs/123?ref=public&sig=synthetic-signature#details"
+
+    assert job_agent.sanitize_report_url(url) == (
+        "https://example.test/jobs/123?ref=public#details"
+    )
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        'client_secret="SYNTHETIC_PART_ONE SYNTHETIC_PART_TWO"',
+        "password='SYNTHETIC_PART_ONE SYNTHETIC_PART_TWO'",
+        "refresh_token=SYNTHETIC_PART_ONE",
+        "AWSAccessKeyId=SYNTHETIC_PART_ONE",
+    ],
+)
+def test_report_sanitizer_redacts_credential_assignments(message):
+    safe = job_agent.sanitize_report_data(message)
+
+    assert "SYNTHETIC_PART_ONE" not in safe
+    assert "SYNTHETIC_PART_TWO" not in safe
+
+
+@pytest.mark.parametrize(
+    "parameter", [
+        "sig", "X-Amz-Signature", "X-Amz-Security-Token", "X-Custom-Sig",
+        "AWSAccessKeyId", "code",
+    ]
+)
+def test_nested_signed_url_parameters_are_redacted(parameter):
+    from urllib.parse import quote
+
+    inner = f"https://example.test/inner?{parameter}=synthetic-nested-secret"
+    url = f"https://example.test/job?ref=public&redirect={quote(quote(inner, safe=''), safe='')}"
+
+    safe = job_agent.sanitize_report_url(url)
+
+    assert "synthetic-nested-secret" not in safe
+    assert safe == "https://example.test/job?ref=public"
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        "https://synthetic-user:synthetic-nested-secret@example.test/job",
+        "Authorization: Basic synthetic-nested-secret",
+        "Bearer synthetic-nested-secret",
+    ],
+)
+def test_encoded_nested_credentials_are_redacted(inner):
+    from urllib.parse import quote
+
+    url = f"https://example.test/job?ref=public&redirect={quote(inner, safe='')}"
+
+    safe = job_agent.sanitize_report_url(url)
+
+    assert "synthetic-nested-secret" not in safe
+    assert safe == "https://example.test/job?ref=public"
+
+
+def test_normal_report_formatting_error_does_not_expose_credentials(
+    monkeypatch, tmp_path, capsys
+):
+    import traceback
+
+    from src import job_agent_startup_runner as runner
+
+    async def fake_main(*, dry_run=False):
+        return {"recommendations": []}
+
+    def fail_format(*args, **kwargs):
+        raise ValueError("Authorization: Basic synthetic-formatting-secret")
+
+    monkeypatch.setattr(runner, "main", fake_main)
+    monkeypatch.setattr(runner, "format_daily_report_summary", fail_format)
+    deliveries = []
+    path = tmp_path / "report.txt"
+
+    with pytest.raises(RuntimeError) as error:
+        runner.run_cli([], output_path=path, delivery_func=deliveries.append)
+
+    assert "synthetic-formatting-secret" not in "".join(traceback.format_exception(error.value))
+    assert "synthetic-formatting-secret" not in capsys.readouterr().out
+    assert not path.exists()
+    assert deliveries == []
+
+
+def test_preview_redacts_sensitive_values_and_preserves_history(
+    jobs_db, monkeypatch, tmp_path, capsys
+):
+    from src import job_agent_startup_runner as runner
+
+    ad = advertisement(
+        url="https://www.finn.no/job/ad/999221003?ref=public&sig=synthetic-signature"
+    )
+    result = workflow_for_ads(jobs_db, monkeypatch, [ad])
+    result["history_matches"] = [
+        {"JobID": 105, "Position": "Synthetic applied", "CompanyName": "Example AS",
+         "Status": "Søkt", "Applied": 1},
+        {"JobID": 106, "Position": "Synthetic rejected", "CompanyName": "Example AS",
+         "Status": "Avslag", "Applied": 1},
+    ]
+    result["recommendations"][0]["reason"] = (
+        "Authorization: Bearer synthetic-bearer-secret"
+    )
+    result["further_evaluation"] = [{
+        "candidate": {"title": "Synthetic incomplete"},
+        "evaluation": {"verified": False},
+    }]
+    calls = []
+
+    async def fake_main(*, dry_run=False):
+        calls.append(dry_run)
+        return result
+
+    monkeypatch.setattr(runner, "main", fake_main)
+    monkeypatch.setattr(runner, "oslo_today", lambda: TODAY)
+    before_jobs = jobs_db.read_bytes()
+    queue = tmp_path / "approvals.db"
+    with sqlite3.connect(queue) as connection:
+        connection.execute("CREATE TABLE proposals (id INTEGER PRIMARY KEY)")
+    before_queue = queue.read_bytes()
+    state = tmp_path / "delivery-state.json"
+    state.write_text("synthetic delivery state", encoding="utf-8")
+    monkeypatch.setenv("JOB_REPORT_STATE_PATH", str(state))
+    monkeypatch.setenv("JOB_REPORT_EMAIL_ENABLED", "true")
+    monkeypatch.setattr(
+        runner, "create_job_report_email_delivery",
+        lambda: pytest.fail("preview must not initialize email"),
+    )
+    deliveries = []
+    report_path = tmp_path / "report.txt"
+
+    runner.run_cli(
+        ["--dry-run", "--preview-report"],
+        output_path=report_path,
+        delivery_func=deliveries.append,
+    )
+
+    report = capsys.readouterr().out
+    assert calls == [True]
+    assert "Systemforvalter" in report and "Syntetisk Arbeidsgiver AS" in report
+    assert "105" in report and "Søkt" in report
+    assert "106" in report and "Avslag" in report
+    assert "Synthetic incomplete" in report and "ukjent" in report.casefold()
+    assert "https://www.finn.no/job/ad/999221003" in report
+    assert "ref=public" in report
+    assert "synthetic-signature" not in report
+    assert "synthetic-bearer-secret" not in report
+    assert jobs_db.read_bytes() == before_jobs
+    assert queue.read_bytes() == before_queue
+    assert state.read_text(encoding="utf-8") == "synthetic delivery state"
+    assert deliveries == []
+    assert not report_path.exists()
+
+
+def test_preview_does_not_initialize_email_when_enabled(monkeypatch, capsys):
+    from src import job_agent_startup_runner as runner
+
+    async def fake_main(*, dry_run=False):
+        assert dry_run is True
+        return {"recommendations": []}
+
+    monkeypatch.setattr(runner, "main", fake_main)
+    monkeypatch.setenv("JOB_REPORT_EMAIL_ENABLED", "true")
+    monkeypatch.setattr(
+        runner, "create_job_report_email_delivery",
+        lambda: pytest.fail("preview must not initialize email"),
+    )
+
+    runner.run_cli(["--dry-run", "--preview-report"])
+
+    assert "DAGLIG JOBBRAPPORT" in capsys.readouterr().out
+
+
+def test_preview_requires_dry_run_before_workflow_or_email(monkeypatch, capsys):
+    from src import job_agent_startup_runner as runner
+
+    async def fake_main(*, dry_run=False):
+        pytest.fail("workflow must not run")
+
+    monkeypatch.setattr(runner, "main", fake_main)
+    monkeypatch.setenv("JOB_REPORT_EMAIL_ENABLED", "true")
+    monkeypatch.setattr(
+        runner, "create_job_report_email_delivery",
+        lambda: pytest.fail("email must not be initialized"),
+    )
+
+    with pytest.raises(SystemExit) as error:
+        runner.run_cli(["--preview-report"])
+
+    assert error.value.code != 0
+    assert capsys.readouterr().out == ""
+
+
+def test_preview_formatting_failure_does_not_expose_credentials(monkeypatch, capsys):
+    import traceback
+
+    from src import job_agent_startup_runner as runner
+
+    async def fake_main(*, dry_run=False):
+        return {"recommendations": []}
+
+    def fail_format(*args, **kwargs):
+        raise RuntimeError("Authorization: Bearer synthetic-formatting-secret")
+
+    monkeypatch.setattr(runner, "main", fake_main)
+    monkeypatch.setattr(runner, "format_daily_report_summary", fail_format)
+
+    with pytest.raises(RuntimeError) as error:
+        runner.run_cli(["--dry-run", "--preview-report"])
+
+    rendered = "".join(traceback.format_exception(error.value))
+    assert "synthetic-formatting-secret" not in rendered
+    assert "synthetic-formatting-secret" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     "parameter",
     ["access_token", "TOKEN", "api_key", "auth", "signature", "session", "X-Amz-Signature"],

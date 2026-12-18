@@ -418,6 +418,10 @@ daily report. Also configure `JOB_REPORT_EMAIL_TO`, `JOB_REPORT_EMAIL_FROM`,
 `JOB_REPORT_SMTP_PASSWORD`. Keep the password out of source control. Email
 delivery is disabled by default and is not initialized during `--dry-run`.
 
+Use `python -m src.job_agent_startup_runner --dry-run --preview-report` to print
+the full report without sending email or writing a report file. Known sensitive
+URL parameters and Basic/Bearer credentials are redacted in reports.
+
 The scheduled runner does not create or update the approval queue. Reported
 registration proposals have no queue ID unless separately queued; approval of
 queued proposals remains a separate, explicit workflow.
