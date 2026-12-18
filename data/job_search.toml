@@ -13,6 +13,13 @@ preferred_roles = [
     "Entra",
     "Azure",
     "junior cloud",
+    "dokumentforvalter",
+    "dokumentasjonsforvalter",
+    "digital dokumentforvaltning",
+    "saksbehandlingssystem",
+    "arkivsystem",
+    "masterdata",
+    "produktdata",
 ]
 
 preferred_locations = [

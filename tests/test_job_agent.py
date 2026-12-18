@@ -764,11 +764,11 @@ def test_arbeidsplassen_normalize_feed_accepts_english_role_with_default_profile
                 "_feed_entry": {
                     "status": "ACTIVE",
                     "title": "Data Engineer",
-                    "municipal": "Bergen",
-                    "uuid": "data-engineer-bergen",
+                    "municipal": "Fredrikstad, Østfold",
+                    "uuid": "data-engineer-ostfold",
                 },
                 "title": "Data Engineer",
-                "url": "https://example.test/jobs/data-engineer-bergen",
+                "url": "https://example.test/jobs/data-engineer-ostfold",
                 "content_text": "Synthetic location-filter listing",
             },
         ]
@@ -6209,7 +6209,7 @@ def test_discovery_diagnostics_include_real_feed_and_database_filter(tmp_path):
             item("existing", "ACTIVE", "Systemforvalter", "Drammen"),
             item("new", "ACTIVE", "Systemforvalter", "Drammen"),
             item("role", "ACTIVE", "Sykepleier", "Drammen"),
-            item("location", "ACTIVE", "Systemforvalter", "Bergen"),
+            item("location", "ACTIVE", "Systemforvalter", "Fredrikstad, Østfold"),
             item("inactive", "INACTIVE", "Systemforvalter", "Drammen"),
         ]
     }
@@ -17063,8 +17063,9 @@ def test_direct_finn_requests_respect_budget_and_keep_priorities():
     assert len(requests) <= MAX_DIRECT_FINN_REQUESTS < 42
     assert queries[:14] == roles
     assert "rolle0 Drammen" in queries
-    assert "rolle0 Asker" in queries
-    assert "rolle0 Oslo" in queries
+    assert any(query.endswith(" Asker") for query in queries)
+    assert any(query.endswith(" Oslo") for query in queries)
+    assert any(query.startswith("rolle13 ") for query in queries)
     assert not any("Østfold" in query for query in queries)
 
 

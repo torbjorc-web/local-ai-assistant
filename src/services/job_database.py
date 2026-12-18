@@ -48,7 +48,7 @@ def companies_match(first: str, second: str) -> bool:
     )
 
 
-def _normalize_job_url(url: str) -> str:
+def normalize_job_url(url: str) -> str:
     url = url.strip()
     try:
         parsed = urlsplit(url)
@@ -79,15 +79,15 @@ def _job_url_matches(stored_url: str, job_url: str) -> bool:
     if stored_url == job_url:
         return True
 
-    normalized_url = _normalize_job_url(job_url)
-    if _normalize_job_url(stored_url) == normalized_url:
+    normalized_url = normalize_job_url(job_url)
+    if normalize_job_url(stored_url) == normalized_url:
         return True
 
     parser = _StoredJobUrlParser()
     parser.feed(stored_url)
     candidates = parser.hrefs + parser.text_parts
     return any(
-        _normalize_job_url(candidate) == normalized_url
+        normalize_job_url(candidate) == normalized_url
         for candidate in candidates
     )
 
