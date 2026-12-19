@@ -232,6 +232,38 @@ def evaluate_job_ad(
             job_ad,
             candidate_profile,
         )
+        requirement_matches.extend(
+            {"skill": text, "status": "unknown", "required": True}
+            for text in job_ad.get("unparsed_required", [])
+        )
+        skill_matches = match_job_ad_requirements(
+            {
+                "requirements": [
+                    {key: value for key, value in requirement.items() if key != "minimum_years"}
+                    for requirement in job_ad.get("requirements", [])
+                    if requirement.get("required") is True
+                ]
+            },
+            candidate_profile,
+        )
+        unknown_skills = [
+            match["skill"] for match in skill_matches
+            if match["status"] != "matched"
+        ] + list(job_ad.get("unparsed_required", []))
+        complete_skills = (
+            bool(skill_matches) and not unknown_skills
+        )
+        result["professional_evaluation"] = {
+            "complete": complete_skills,
+            "reason": (
+                "Identifiserte obligatoriske kompetansekrav er dokumentert; erfaringens varighet vurderes separat."
+                if complete_skills
+                else "Kompetansekrav mangler eller er ikke tilstrekkelig dokumentert."
+            ),
+            "evidence": _documented_evidence(skill_matches, candidate_profile),
+            "unknown": unknown_skills,
+            "matches": skill_matches,
+        }
 
         mandatory_matches = [
             match for match in requirement_matches if match["required"] is True
@@ -414,4 +446,77 @@ def evaluate_job_ad(
                 )
             )
 
+    result.setdefault("professional_match", None)
+    result.setdefault("requirements_match", None)
+    result.setdefault("recommendation", None)
+    result.setdefault("professional_evaluation", {
+        "complete": False,
+        "reason": (
+            "Kompetansen ble ikke vurdert på grunn av historikk eller filtre."
+            if not continue_evaluation
+            else "Kompetansen ble ikke vurdert fordi kandidatprofilen mangler."
+        ),
+        "evidence": [],
+        "unknown": [],
+        "matches": [],
+    })
+    result["seniority"] = filter_decisions["seniority"]
+    mandatory = [
+        match for match in result.get("requirement_matches", [])
+        if match.get("required") is True
+    ]
+    mandatory_known = bool(mandatory) and all(
+        match.get("status") == "matched" for match in mandatory
+    )
+    result["mandatory_requirements"] = {
+        "status": "matched" if mandatory_known else "unknown",
+        "reason": (
+            "Alle identifiserte obligatoriske krav er dokumentert."
+            if mandatory_known
+            else "Kravene ble ikke vurdert på grunn av historikk eller filtre."
+            if not continue_evaluation
+            else "Kravene ble ikke vurdert fordi kandidatprofilen mangler."
+            if candidate_profile is None
+            else "Obligatoriske krav mangler eller er ikke dokumentert."
+        ),
+        "matches": mandatory,
+    }
+    result["energy_match"] = scores.get("energy_match") if scores is not None else None
+    result["assessment_status"] = {
+        "professional_match": {
+            "status": "known" if result["professional_match"] is not None else "unknown",
+            "reason": (
+                "Identifiserte obligatoriske krav er dokumentert."
+                if result["professional_match"] is not None
+                else "Faglig samsvar kan ikke fastslås fra tilgjengelige krav og CV."
+            ),
+        },
+        "requirements_match": {
+            "status": "known" if result["requirements_match"] is not None else "unknown",
+            "reason": (
+                "Identifiserte obligatoriske krav er dokumentert."
+                if result["requirements_match"] is not None
+                else "Obligatoriske krav er ikke tilstrekkelig avklart."
+            ),
+        },
+        "energy_match": {
+            "status": "known" if result["energy_match"] is not None else "unknown",
+            "reason": (
+                "Energivurdering er oppgitt."
+                if result["energy_match"] is not None
+                else "Tilgjengelige opplysninger gir ikke grunnlag for å vurdere energibehov."
+            ),
+        },
+    }
+    result["reasoning"] = (
+        (result.get("recommendation_diagnostic") or {}).get("reason")
+        or (", ".join(reason["reason"] for reason in exclusion_reasons))
+        or ("Historikktreff hindrer ny vurdering." if duplicate else None)
+        or ("Historikken er ikke tilstrekkelig avklart." if history_status == "incomplete" else None)
+        or (
+            "Anbefalingen bygger på tilgjengelige dokumenterte opplysninger."
+            if result["recommendation"]
+            else "Det finnes ikke tilstrekkelig grunnlag for en anbefaling."
+        )
+    )
     return result

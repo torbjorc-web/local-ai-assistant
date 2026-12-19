@@ -443,48 +443,19 @@ def structure_job_advertisement(text: str) -> dict:
             if experience_range_match:
                 result["requirements"].append(
                     {
-                        "skill": experience_range_match.group(3).strip(),
+                        "skill": _clean_skill(experience_range_match.group(3)),
                         "minimum_years": int(experience_range_match.group(1)),
                         "maximum_years": int(experience_range_match.group(2)),
                         "required": True,
                     }
                 )
 
-            experience_match = re.match(
-                r"Minimum (\d+) års erfaring med (.+)$",
-                requirement_text,
-                flags=re.IGNORECASE,
-            )
-
-            if experience_match:
-                result["requirements"].append(
-                    {
-                        "skill": experience_match.group(2).strip(),
-                        "minimum_years": int(experience_match.group(1)),
-                        "required": True,
-                    }
-                )
-
-            skill_match = re.match(
-                r"Erfaring med (.+)$",
-                requirement_text,
-                flags=re.IGNORECASE,
-            )
-
-            if skill_match:
-                result["requirements"].append(
-                    {
-                        "skill": skill_match.group(1).strip(),
-                        "required": True,
-                    }
-                )
-
+            _append_html_qualification(result, requirement_text)
             _append_english_experience_requirement(
                 result,
                 requirement_text,
             )
 
-            result["required"].append(requirement_text)
             continue
 
         preferred_match = re.match(
@@ -524,13 +495,31 @@ def structure_job_advertisement(text: str) -> dict:
 
                 if match:
                     requirement_text = match.group(1)
-                    result["required"].append(
-                        requirement_text
-                    )
+                    _append_html_qualification(result, requirement_text)
                     _append_english_experience_requirement(
                         result,
                         requirement_text,
                     )
                     qualification_item = False
+
+    unparsed = []
+    for requirement in result["required"]:
+        if re.fullmatch(
+            r"Nyutdannede\s+(?:kan|oppfordres\s+til\s+å)\s+søke[.!]?",
+            requirement,
+            flags=re.IGNORECASE,
+        ):
+            continue
+        parsed = {"required": [], "requirements": []}
+        _append_html_qualification(parsed, requirement)
+        _append_english_experience_requirement(parsed, requirement)
+        if not parsed["requirements"] and not re.fullmatch(
+            r"Minimum\s+\d+-\d+\s+års\s+erfaring\s+med\s+.+",
+            requirement,
+            flags=re.IGNORECASE,
+        ):
+            unparsed.append(requirement)
+    if unparsed:
+        result["unparsed_required"] = unparsed
 
     return result

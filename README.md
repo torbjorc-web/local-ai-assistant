@@ -385,6 +385,23 @@ evaluation rather than being treated as verified commutes. Document and archive
 roles require evidence of technical responsibilities before a SØK recommendation;
 missing evidence remains subject to further review.
 
+FINN qualification lists and NAV text descriptions are matched against the
+configured CV. Qualifications that cannot be parsed remain unknown rather than
+being treated as satisfied. Evaluation results include explicit reasons for
+unknown matches, seniority, commuting and energy suitability; an unknown
+commute is not verified. The report's completed count still requires verified
+eligibility and does not turn an incomplete evaluation into a recommendation.
+Explicitly negated or conflicting CV evidence is treated as unknown, not as a
+confirmed skill; the text-based matcher cannot resolve every possible phrasing.
+The separate professional-completeness count means that at least one identified
+mandatory skill exists and all identified mandatory skills are documented, with no
+unparsed qualifications. It does not certify experience duration, other
+eligibility conditions, or a recommendation to apply. The professional counts
+cover evaluated candidates and failed advertisement reads, including candidates
+not evaluated further because of history or exclusions. The final-completeness
+count repeats the existing completed count; manual review includes further-review
+candidates and possible republications without counting the same URL twice.
+
 Job history matching and action-queue lookups open `jobs.db` read-only.
 Previously registered positions and possible republications are not treated
 as new recommendations; possible republications retain their JobID for manual
