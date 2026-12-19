@@ -8176,7 +8176,7 @@ async def test_arbeidsplassen_candidate_recommends_at_minimum_known_weight(
         ),
         "description": (
             "Kvalifikasjoner:\n"
-            "- Erfaring med Python\n"
+            "- Kjennskap til Python\n"
             "Arbeidsoppgaver:\n"
             "- Opplæring og veiledning av brukere"
         ),
@@ -8367,7 +8367,7 @@ async def test_run_daily_job_search_searches_and_evaluates_new_candidate(
                     "Arbeidsgiver: Eksempel AS\n"
                     "Sted: Drammen\n"
                     "Kvalifikasjoner:\n"
-                    "- Erfaring med Power BI"
+                    "- Kjennskap til Power BI"
                 ),
             )
 
@@ -11353,7 +11353,7 @@ async def test_finn_result_page_candidate_loads_and_evaluates_ad(
                         "Arbeidsgiver: Example AS\n"
                         "Sted: Drammen\n"
                         "Kvalifikasjoner:\n"
-                        "- Erfaring med Python\n"
+                        "- Kjennskap til Python\n"
                         "Arbeidsoppgaver:\n"
                         "- Opplæring og veiledning av brukere"
                     ),
