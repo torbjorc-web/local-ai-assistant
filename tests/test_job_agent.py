@@ -7896,12 +7896,22 @@ def test_structure_job_page_rejects_invalid_page_content():
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("qualification", "evidence", "experience_unknown"),
+    [
+        ("Kjennskap til Power BI", "Data og BI: Power BI", False),
+        ("Erfaring med Power BI", "Data og BI: Power BI", True),
+        ("Erfaring med Power BI", "Arbeidserfaring med Power BI", True),
+    ],
+    ids=["competence-only", "undocumented-experience", "documented-experience"],
+)
 async def test_evaluate_job_candidate_reads_structures_and_evaluates(
-    tmp_path,
+    tmp_path, qualification, evidence, experience_unknown,
 ):
     import sqlite3
 
     from src.job_agent import evaluate_job_candidate
+    from src.services.candidate_profile import build_candidate_profile
     from src.services.ego_browser import EgoBrowserReadResult
 
     db_path = tmp_path / "jobs.db"
@@ -7936,7 +7946,7 @@ async def test_evaluate_job_candidate_reads_structures_and_evaluates(
                     "Arbeidsgiver: Eksempel AS\n"
                     "Sted: Drammen\n"
                     "Kvalifikasjoner:\n"
-                    "- Erfaring med Power BI"
+                    f"- {qualification}"
                 ),
             )
 
@@ -7947,19 +7957,7 @@ async def test_evaluate_job_candidate_reads_structures_and_evaluates(
         "content": "Power BI og analyse",
     }
 
-    candidate_profile = {
-        "skills": {
-            "Power BI": {
-                "status": "documented",
-                "evidence": [
-                    "Data og BI: Power BI"
-                ],
-                "evidence_types": [
-                    "competence"
-                ],
-            },
-        },
-    }
+    candidate_profile = build_candidate_profile(evidence, ["Power BI"])
 
     result = await evaluate_job_candidate(
         candidate,
@@ -7970,16 +7968,25 @@ async def test_evaluate_job_candidate_reads_structures_and_evaluates(
 
     assert result["duplicate"] is False
     assert result["continue_evaluation"] is True
-    assert result["requirements_match"] == 15
-    assert result["professional_match"] == 30
+    assert result["requirements_match"] == (None if experience_unknown else 15)
+    assert result["professional_match"] == (None if experience_unknown else 30)
 
-    assert result["requirement_matches"] == [
+    expected_matches = [
         {
             "skill": "Power BI",
             "status": "matched",
             "required": True,
         }
     ]
+    if experience_unknown:
+        expected_matches.append(
+            {"skill": qualification, "status": "unknown", "required": True}
+        )
+        assert result["professional_evaluation"]["complete"] is False
+        assert result["recommendation"] != "SØK"
+    else:
+        assert result["professional_evaluation"]["complete"] is True
+    assert result["requirement_matches"] == expected_matches
 
 @pytest.mark.anyio
 async def test_evaluate_arbeidsplassen_candidate_uses_structured_job_ad(
@@ -8129,14 +8136,19 @@ async def test_evaluate_arbeidsplassen_candidate_structures_and_scores_descripti
                 "skill": "Python",
                 "status": "matched",
                 "required": True,
-            }
+            },
+            {
+                "skill": "Erfaring med Python",
+                "status": "unknown",
+                "required": True,
+            },
         ],
-        "requirements_match": 15,
-        "professional_match": 30,
+        "requirements_match": None,
+        "professional_match": None,
         "technology_communication": 5,
-        "raw_score": 50,
-        "known_weight": 50,
-        "job_score": 100,
+        "raw_score": 5,
+        "known_weight": 5,
+        "job_score": None,
         "recommendation": None,
         "verified": True,
     }, f"Actual evaluation values: {actual!r}"
