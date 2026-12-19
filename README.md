@@ -386,7 +386,15 @@ roles require evidence of technical responsibilities before a SØK recommendatio
 missing evidence remains subject to further review.
 
 FINN qualification lists and NAV text descriptions are matched against the
-configured CV. Qualifications that cannot be parsed remain unknown rather than
+configured CV. FINN JSON-LD descriptions with bold paragraph section labels
+can also provide tasks and qualifications; SQL database experience explicitly
+listed as an advantage is preferred, not mandatory. A recognized mandatory
+security-clearance statement remains unknown until manually assessed.
+Experience requirements in these FINN sections remain unknown for manual
+assessment; documenting the corresponding skill alone does not satisfy them.
+Extraction is limited to recognized wording and does not establish that every
+qualification was found.
+Qualifications that cannot be parsed remain unknown rather than
 being treated as satisfied. Evaluation results include explicit reasons for
 unknown matches, seniority, commuting and energy suitability; an unknown
 commute is not verified. The report's completed count still requires verified
