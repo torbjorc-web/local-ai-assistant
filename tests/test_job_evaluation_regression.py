@@ -1,0 +1,524 @@
+import asyncio
+import hashlib
+import socket
+import sqlite3
+import zipfile
+from datetime import date
+from types import SimpleNamespace
+
+import pytest
+
+from src import job_agent
+from src.services.commute import CommuteResult
+
+
+TODAY = date(2026, 12, 19)
+
+
+@pytest.fixture
+def isolated_data(tmp_path, monkeypatch):
+    db = tmp_path / "jobs.db"
+    with sqlite3.connect(db) as connection:
+        connection.execute(
+            """CREATE TABLE jobs (
+                JobID INTEGER PRIMARY KEY, Position TEXT, CompanyName TEXT,
+                Location TEXT, Deadline TEXT, JobURL TEXT, Applied INTEGER,
+                Status TEXT, DateApplied TEXT, Notes TEXT, Priority TEXT
+            )"""
+        )
+        connection.execute(
+            "INSERT INTO jobs (JobID, Position, CompanyName, JobURL, Applied, Status) "
+            "VALUES (1, 'Systemforvalter', 'Tidligere AS', ?, 1, 'Søkt')",
+            ("https://www.finn.no/job/ad/100",),
+        )
+    cv = tmp_path / "cv.docx"
+    with zipfile.ZipFile(cv, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/'
+            'wordprocessingml/2006/main"><w:body><w:p>'
+            "<w:r><w:t>Skills: SQL, Python</w:t></w:r>"
+            "</w:p></w:body></w:document>",
+        )
+    monkeypatch.setenv("JOB_AGENT_DB_PATH", str(db))
+    monkeypatch.setenv("JOB_AGENT_CV_PATH", str(cv))
+    original_connect = socket.socket.connect
+
+    def connect(sock, address):
+        if isinstance(address, tuple) and address[0] == "127.0.0.1":
+            return original_connect(sock, address)
+        pytest.fail("external network access")
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(job_agent, "get_job_action_queue", lambda **kwargs: [])
+    return db
+
+
+def snapshot(position, company, qualifications):
+    items = "\n".join(f'list_item\ntext "{item}"' for item in qualifications)
+    return (
+        f"Stilling: {position}\nArbeidsgiver: {company}\nSted: Oslo\n"
+        "Søknadsfrist: 2027-01-15\n"
+        f'heading\ntext "Kvalifikasjoner"\nunordered_list\n{items}\n'
+        'heading\ntext "Vi tilbyr"\n'
+    )
+
+
+def data_engineer_cv(path):
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/'
+            'wordprocessingml/2006/main"><w:body><w:p>'
+            "<w:r><w:t>Skills: Python, SQL, datamodellering, datapipelines</w:t></w:r>"
+            "</w:p></w:body></w:document>",
+        )
+
+
+def test_synthetic_finn_workflow_evaluates_and_preserves_history(isolated_data):
+    ads = [
+        ("101", "Dataingeniør", "Data AS", ["Erfaring med Python.", "Nyutdannede kan søke."]),
+        ("102", "Systemforvalter", "System AS", ["Erfaring med SQL.", "Nyutdannede kan søke."]),
+        ("103", "Dataingeniør", "Krav AS", ["Erfaring med SQL.", "Relevant høyere utdanning.", "Nyutdannede kan søke."]),
+        ("104", "Dataingeniør", "Ufullstendig AS", []),
+        ("100", "Systemforvalter", "Tidligere AS", ["Erfaring med SQL.", "Nyutdannede kan søke."]),
+    ]
+    candidates = [
+        {"url": f"https://www.finn.no/job/ad/{number}", "title": title}
+        for number, title, _, _ in ads
+    ]
+    pages = {
+        candidate["url"]: snapshot(title, company, qualifications)
+        for candidate, (_, title, company, qualifications) in zip(candidates, ads)
+    }
+
+    class Reader:
+        async def read_page(self, url):
+            return SimpleNamespace(title="synthetic", url=url, snapshot=pages[url])
+
+    class Commute:
+        def lookup(self, destination, today=None):
+            return CommuteResult(status="ok", reason="synthetic", commute_minutes=30)
+
+    before = hashlib.sha256(isolated_data.read_bytes()).digest()
+    result = asyncio.run(job_agent.run_daily_job_workflow(
+        today=TODAY, db_path=isolated_data, search_service=object(),
+        page_reader=Reader(), commute_provider=Commute(),
+        discover_candidates_func=lambda profile, **kwargs: candidates,
+        load_previous_jobs_func=lambda path: [], verify_action_queue_job_func=None,
+    ))
+    evaluations = [item["evaluation"] for item in result["evaluated_candidates"]]
+
+    assert evaluations[0]["professional_match"] == 30
+    assert evaluations[1]["requirements_match"] == 15
+    assert job_agent._complete_evaluation(evaluations[0])
+    assert job_agent._complete_evaluation(evaluations[1])
+    assert evaluations[2]["recommendation"] != "SØK"
+    assert evaluations[2]["mandatory_requirements"]["status"] == "unknown"
+    assert any(
+        match["skill"] == "Relevant høyere utdanning." and match["status"] == "unknown"
+        for match in evaluations[2]["mandatory_requirements"]["matches"]
+    )
+    assert evaluations[3]["recommendation"] != "SØK"
+    assert evaluations[3]["mandatory_requirements"]["reason"]
+    for evaluation in evaluations[:4]:
+        assert {
+            "professional_match", "requirements_match", "mandatory_requirements",
+            "seniority", "commute", "energy_match", "recommendation", "reasoning",
+        } <= evaluation.keys()
+        assert evaluation["reasoning"]
+        assert evaluation["assessment_status"]["energy_match"]["status"] == "unknown"
+        assert evaluation["assessment_status"]["energy_match"]["reason"]
+    assert evaluations[4]["duplicate"] is True
+    assert all(item["candidate"]["url"] != candidates[4]["url"] for item in result["recommendations"])
+    summary = job_agent.format_daily_report_summary(result, TODAY)
+    assert "Fullførte vurderinger: 2" in summary
+    assert "Ufullstendige vurderinger: 3" in summary
+    assert hashlib.sha256(isolated_data.read_bytes()).digest() == before
+
+
+def test_unknown_commute_and_missing_qualifications_are_explicit(isolated_data):
+    class Reader:
+        async def read_page(self, url):
+            return SimpleNamespace(
+                title="synthetic", url=url,
+                snapshot=snapshot("Dataingeniør", "Eksempel AS", ["Erfaring med Python.", "Nyutdannede kan søke."]),
+            )
+
+    evaluation = asyncio.run(job_agent.evaluate_job_candidate(
+        {"url": "https://www.finn.no/job/ad/200"},
+        page_reader=Reader(), db_path=isolated_data, today=TODAY,
+    ))
+    assert evaluation["filter_decisions"]["commute"]["status"] == "unknown"
+    assert evaluation["filter_decisions"]["commute"]["reason"]
+    assert evaluation["recommendation"] != "SØK"
+
+
+def test_synthetic_nav_description_matches_punctuated_skill(isolated_data):
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Dataingeniør",
+                "company": "NAV Eksempel AS",
+                "location": "Oslo",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "description": "Kvalifikasjoner:\n- Erfaring med Python.\n",
+            }
+
+    evaluation = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        arbeidsplassen_provider=Provider(), db_path=isolated_data, today=TODAY,
+    ))
+    assert evaluation["professional_match"] == 30
+    assert evaluation["requirement_matches"][0]["skill"] == "Python"
+    assert evaluation["filter_decisions"]["commute"]["status"] == "unknown"
+    assert evaluation["recommendation"] != "SØK"
+
+
+@pytest.mark.parametrize(
+    "qualification",
+    ["God erfaring med Python.", "Kjennskap til Python.", "Minimum tre års erfaring med Python."],
+)
+def test_nav_does_not_discard_recognized_mandatory_qualifications(isolated_data, qualification):
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Dataingeniør", "company": "Syntetisk AS", "location": "Oslo",
+                "deadline": "2027-01-15", "url": candidate["url"], "commute_minutes": 30,
+                "description": (
+                    "Kvalifikasjoner:\n- Erfaring med SQL.\n"
+                    f"- {qualification}\n- Nyutdannede kan søke.\n"
+                ),
+            }
+
+    evaluation = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        arbeidsplassen_provider=Provider(), db_path=isolated_data, today=TODAY,
+        candidate_profile={"skills": {"SQL": {"status": "documented"}}},
+    ))
+    assert evaluation["recommendation"] != "SØK"
+    assert any(
+        item["skill"] == "Python" and item["status"] == "unknown"
+        for item in evaluation["requirement_matches"]
+    )
+    assert evaluation["mandatory_requirements"]["status"] == "unknown"
+
+
+def test_unreadable_ad_has_explicit_unknowns(isolated_data):
+    class Reader:
+        async def read_page(self, url):
+            return SimpleNamespace(title="synthetic", url=url, snapshot="")
+
+    evaluation = asyncio.run(job_agent.evaluate_job_candidate(
+        {"url": "https://www.finn.no/job/ad/201"},
+        page_reader=Reader(), db_path=isolated_data, today=TODAY,
+    ))
+    assert evaluation["verified"] is False
+    assert evaluation["recommendation"] is None
+    assert evaluation["mandatory_requirements"]["reason"]
+    assert evaluation["seniority"]["status"] == "unknown"
+    assert evaluation["filter_decisions"]["commute"]["status"] == "unknown"
+    assert evaluation["assessment_status"]["energy_match"]["reason"]
+    assert evaluation["reasoning"]
+
+
+@pytest.mark.parametrize(
+    ("qualifications", "commute", "professional_complete", "mandatory_status"),
+    [
+        (["Erfaring med Python.", "Erfaring med SQL.", "Erfaring med datamodellering.",
+          "Erfaring med datapipelines.", "Nyutdannede kan søke."], 30, True, "matched"),
+        (["Erfaring med Python.", "Erfaring med SQL.", "Erfaring med datamodellering.",
+          "Erfaring med datapipelines.", "Nyutdannede kan søke."], None, True, "matched"),
+        (["Minimum 3 års erfaring med Python.", "Erfaring med SQL.",
+          "Erfaring med datamodellering.", "Erfaring med datapipelines."], None, True, "unknown"),
+        (["Erfaring med Python.", "Erfaring med SQL.", "Erfaring med datamodellering.",
+          "Erfaring med datapipelines.", "Erfaring med Terraform.",
+          "Nyutdannede kan søke."], None, False, "unknown"),
+        ([], None, False, "unknown"),
+    ],
+    ids=["complete", "unknown-commute", "unknown-years", "missing-skill", "incomplete-ad"],
+)
+def test_professional_completeness_is_independent_of_practical_conditions(
+    isolated_data, qualifications, commute, professional_complete, mandatory_status
+):
+    data_engineer_cv(isolated_data.parent / "cv.docx")
+
+    class Reader:
+        async def read_page(self, url):
+            return SimpleNamespace(
+                title="Dataingeniør", url=url,
+                snapshot=snapshot("Dataingeniør", "Syntetisk AS", qualifications),
+            )
+
+    class Commute:
+        def lookup(self, destination, today=None):
+            return CommuteResult(status="ok", reason="synthetic", commute_minutes=commute)
+
+    evaluation = asyncio.run(job_agent.evaluate_job_candidate(
+        {"url": "https://www.finn.no/job/ad/300"},
+        page_reader=Reader(), db_path=isolated_data, today=TODAY,
+        commute_provider=Commute() if commute is not None else None,
+    ))
+    professional = evaluation["professional_evaluation"]
+    assert professional["complete"] is professional_complete
+    assert professional["reason"]
+    assert evaluation["mandatory_requirements"]["status"] == mandatory_status
+    assert evaluation["filter_decisions"]["commute"]["status"] == (
+        "verified" if commute is not None else "unknown"
+    )
+    if commute is None:
+        assert evaluation["recommendation"] != "SØK"
+        assert evaluation["commute"] is None
+    if qualifications and qualifications[0].startswith("Minimum"):
+        assert evaluation["seniority"]["status"] == "unknown"
+        assert evaluation["requirement_matches"][0]["status"] == "unknown"
+        assert "Python" in professional["evidence"]
+    if any("Terraform" in item for item in qualifications):
+        assert "Terraform" in professional["unknown"]
+    if not qualifications:
+        assert not professional["evidence"]
+    if professional_complete:
+        assert set(professional["evidence"]) == {
+            "Python", "SQL", "datamodellering", "datapipelines"
+        }
+
+
+def test_summary_separates_professional_final_and_manual_counts():
+    matched = {"complete": True, "reason": "synthetic", "evidence": ["SQL"], "unknown": []}
+    complete = {
+        "verified": True, "recommendation": "SØK",
+        "professional_match_known": True, "requirements_match_known": True,
+        "professional_evaluation": matched,
+        "advertisement": dict.fromkeys(("position", "company", "location", "deadline", "url"), "x"),
+        "history_match": {"status": "new"},
+        "filter_decisions": {
+            "seniority": {"status": "junior"}, "geography": {"status": "eligible"},
+            "commute": {"status": "verified"}, "deadline": {"status": "open"},
+        },
+    }
+    candidates = [{"url": f"https://example.test/{n}"} for n in range(4)]
+    needs_commute = {**complete, "recommendation": "VURDER", "filter_decisions": {
+        **complete["filter_decisions"], "commute": {"status": "unknown"},
+    }}
+    incomplete = {"verified": True, "professional_evaluation": {
+        "complete": False, "reason": "ukjent", "evidence": [], "unknown": ["SQL"],
+    }}
+    result = {
+        "new_candidates": candidates, "evaluated_candidates": [
+            {"candidate": candidates[0], "evaluation": complete},
+            {"candidate": candidates[1], "evaluation": needs_commute},
+            {"candidate": candidates[2], "evaluation": incomplete},
+        ],
+        "evaluation_failures": [{"candidate": candidates[3], "evaluation": {"verified": False}}],
+        "recommendations": [{"source": "new_candidate", "action": "SØK",
+                             "candidate": candidates[0], "evaluation": complete}],
+        "further_evaluation": [
+            {"candidate": candidates[1], "evaluation": needs_commute},
+            {"candidate": candidates[2], "evaluation": incomplete},
+        ],
+        "republication_matches": [{"candidate": dict(candidates[2])}],
+        "history_matches": [{"JobID": 1}],
+        "discovery_errors": [], "registration_proposals": [],
+    }
+    summary = job_agent.format_daily_report_summary(result, TODAY)
+    for line in (
+        "Kandidater funnet: 4", "Faglig fullførte vurderinger: 2",
+        "Ufullstendige faglige vurderinger: 2", "Fullførte vurderinger: 1",
+        "Endelig fullførte vurderinger: 1", "Ufullstendige vurderinger: 3",
+        "Krever manuell vurdering: 3", "Nye anbefalinger: 1",
+        "Eksisterende treff i databasen: 1",
+    ):
+        assert line in summary
+
+
+def test_summary_does_not_claim_manual_count_when_failures_are_unavailable():
+    summary = job_agent.format_daily_report_summary({
+        "evaluated_candidates": [], "recommendations": [], "further_evaluation": [],
+        "republication_matches": [], "discovery_errors": ["finn_ad: OSError"],
+    }, TODAY)
+    assert "Ufullstendige faglige vurderinger: Ikke tilgjengelig" in summary
+    assert "Krever manuell vurdering: Ikke tilgjengelig" in summary
+    missing_errors = job_agent.format_daily_report_summary({
+        "evaluated_candidates": [], "recommendations": [], "further_evaluation": [],
+        "republication_matches": [],
+    }, TODAY)
+    assert "Ufullstendige faglige vurderinger: Ikke tilgjengelig" in missing_errors
+    assert "Krever manuell vurdering: Ikke tilgjengelig" in missing_errors
+
+
+def test_optional_unknown_skill_does_not_make_mandatory_evaluation_incomplete(isolated_data):
+    from src.services.job_evaluation import evaluate_job_ad
+
+    data_engineer_cv(isolated_data.parent / "cv.docx")
+    evaluation = evaluate_job_ad({
+        "position": "Dataingeniør", "company": "Syntetisk AS", "location": "Oslo",
+        "deadline": "2027-01-15", "url": "https://www.finn.no/job/ad/400",
+        "required": ["Nyutdannede kan søke."], "commute_minutes": 30,
+        "requirements": [
+            {"skill": "Python", "required": True},
+            {"skill": "Terraform", "required": False},
+        ],
+    }, isolated_data, today=TODAY)
+    evaluation["verified"] = True
+    assert evaluation["professional_evaluation"]["complete"] is True
+    assert evaluation["requirement_matches"][1]["status"] == "unknown"
+    assert job_agent._complete_evaluation(evaluation)
+
+
+@pytest.mark.parametrize(
+    "cv_text",
+    [
+        "Skills: SQL\nIngen erfaring med Python.",
+        "Skills: Python, SQL\nJeg har ikke erfaring med Python.",
+        "Skills: SQL\nJeg har verken erfaring med Python eller Java.",
+        "Skills: SQL\nJeg har manglende erfaring med Python.",
+    ],
+    ids=["explicit-negation", "conflicting-evidence", "neither", "lack-of-experience"],
+)
+def test_negated_cv_skill_is_not_a_confirmed_match(isolated_data, cv_text):
+    with zipfile.ZipFile(isolated_data.parent / "cv.docx", "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/'
+            'wordprocessingml/2006/main"><w:body>'
+            + "".join(f"<w:p><w:r><w:t>{line}</w:t></w:r></w:p>" for line in cv_text.splitlines())
+            + "</w:body></w:document>",
+        )
+
+    class Reader:
+        async def read_page(self, url):
+            return SimpleNamespace(
+                title="Dataingeniør", url=url,
+                snapshot=snapshot("Dataingeniør", "Syntetisk AS", [
+                    "Erfaring med Python.", "Nyutdannede kan søke.",
+                ]),
+            )
+
+    class Commute:
+        def lookup(self, destination, today=None):
+            return CommuteResult(status="ok", reason="synthetic", commute_minutes=30)
+
+    evaluation = asyncio.run(job_agent.evaluate_job_candidate(
+        {"url": "https://www.finn.no/job/ad/500"},
+        page_reader=Reader(), db_path=isolated_data, today=TODAY, commute_provider=Commute(),
+    ))
+    assert evaluation["mandatory_requirements"]["status"] == "unknown"
+    assert evaluation["professional_evaluation"]["complete"] is False
+    assert evaluation["recommendation"] != "SØK"
+
+
+def test_cv_negation_about_another_skill_does_not_hide_positive_evidence():
+    from src.services.candidate_profile import build_candidate_profile
+
+    profile = build_candidate_profile(
+        "Jeg har ikke erfaring med Java, men har arbeidet med Python.", ["Python"]
+    )
+    assert profile["skills"]["Python"]["status"] == "documented"
+
+
+def test_summary_distinguishes_excluded_from_manual_review():
+    summary = job_agent.format_daily_report_summary({
+        "evaluated_candidates": [{
+            "candidate": {"url": "https://example.test/expired"},
+            "evaluation": {"verified": True, "exclusion_reasons": [
+                {"code": "deadline", "reason": "Søknadsfristen er utløpt."}
+            ]},
+        }],
+        "recommendations": [], "further_evaluation": [], "republication_matches": [],
+        "discovery_errors": [],
+    }, TODAY)
+    assert "Ekskluderte kandidater: 1" in summary
+    assert "Krever manuell vurdering: 0" in summary
+
+
+def test_isolated_completeness_workflow_includes_history_and_reposts(isolated_data):
+    data_engineer_cv(isolated_data.parent / "cv.docx")
+    rejected_url = "https://www.finn.no/job/ad/306"
+    with sqlite3.connect(isolated_data) as connection:
+        connection.execute(
+            "INSERT INTO jobs (JobID, Position, CompanyName, JobURL, Applied, Status) "
+            "VALUES (2, 'Dataanalytiker', 'Avvist AS', ?, 1, 'Avslag')",
+            (rejected_url,),
+        )
+
+    skills = [
+        "Erfaring med Python.", "Erfaring med SQL.",
+        "Erfaring med datamodellering.", "Erfaring med datapipelines.",
+    ]
+    ads = [
+        ("301", "Dataingeniør", "Komplett AS", skills + ["Nyutdannede kan søke."]),
+        ("302", "Dataingeniør", "Pendling AS", skills + ["Nyutdannede kan søke."]),
+        ("303", "Dataingeniør", "Erfaring AS", ["Minimum 3 års erfaring med Python."] + skills[1:]),
+        ("304", "Dataingeniør", "Krav AS", skills + ["Erfaring med Terraform.", "Nyutdannede kan søke."]),
+        ("305", "Dataingeniør", "Ufullstendig AS", []),
+        ("100", "Systemforvalter", "Tidligere AS", skills),
+        ("306", "Dataanalytiker", "Avvist AS", skills),
+        ("307", "Systemforvalter!", "Tidligere AS", skills),
+    ]
+    candidates = [
+        {"url": f"https://www.finn.no/job/ad/{number}", "title": title}
+        for number, title, _, _ in ads
+    ]
+    pages = {
+        candidate["url"]: snapshot(title, company, qualifications)
+        for candidate, (_, title, company, qualifications) in zip(candidates, ads)
+    }
+
+    class Reader:
+        async def read_page(self, url):
+            return SimpleNamespace(title="synthetic", url=url, snapshot=pages[url])
+
+    class Commute:
+        def lookup(self, destination, today=None):
+            return CommuteResult(status="ok", reason="synthetic", commute_minutes=30)
+
+    async def evaluate(candidate, **kwargs):
+        return await job_agent.evaluate_job_candidate(
+            candidate, page_reader=kwargs["page_reader"], db_path=kwargs["db_path"],
+            today=TODAY, commute_provider=Commute() if candidate is candidates[0] else None,
+        )
+
+    before = hashlib.sha256(isolated_data.read_bytes()).digest()
+    result = asyncio.run(job_agent.run_daily_job_workflow(
+        today=TODAY, db_path=isolated_data, search_service=object(), page_reader=Reader(),
+        discover_candidates_func=lambda profile, **kwargs: candidates,
+        evaluate_candidate_func=evaluate, load_previous_jobs_func=lambda path: [],
+        verify_action_queue_job_func=None, persist_candidate_func=None,
+    ))
+    evaluations = [item["evaluation"] for item in result["evaluated_candidates"]]
+    assert [evaluation["professional_evaluation"]["complete"] for evaluation in evaluations] == [
+        True, True, True, False, False, False, False, False,
+    ]
+    assert job_agent._complete_evaluation(evaluations[0])
+    assert evaluations[1]["filter_decisions"]["commute"]["status"] == "unknown"
+    assert evaluations[2]["seniority"]["status"] == "unknown"
+    assert evaluations[2]["mandatory_requirements"]["status"] == "unknown"
+    details = job_agent.format_further_evaluation([
+        next(item for item in result["further_evaluation"] if item["candidate"] is candidates[2])
+    ])
+    assert "Kompetansevurdering: fullført" in details
+    assert "varighet vurderes separat" in details
+    assert "Uavklarte kvalifikasjoner: Python" in details
+    assert "Python" in details.split("Relevante dokumenterte ferdigheter: ", 1)[1].splitlines()[0]
+    assert "Terraform" in evaluations[3]["professional_evaluation"]["unknown"]
+    assert evaluations[4]["professional_evaluation"]["evidence"] == []
+    assert evaluations[5]["duplicate"] and evaluations[6]["duplicate"]
+    assert evaluations[6]["existing_job"]["job"]["Status"] == "Avslag"
+    assert evaluations[7]["history_match"]["status"] == "possible_repost"
+    assert result["republication_matches"][0]["requires_confirmation"]
+    assert all(
+        item["candidate"]["url"] not in {candidate["url"] for candidate in candidates[5:]}
+        for item in result["recommendations"]
+    )
+    assert result["created_count"] == 0
+    summary = job_agent.format_daily_report_summary(result, TODAY)
+    for line in (
+        "Kandidater funnet: 8", "Faglig fullførte vurderinger: 3",
+        "Ufullstendige faglige vurderinger: 5", "Fullførte vurderinger: 1",
+        "Endelig fullførte vurderinger: 1", "Ufullstendige vurderinger: 7",
+        "Krever manuell vurdering: 5", "Nye anbefalinger: 1",
+        "Eksisterende treff i databasen: 2", "Mulige gjenutlysninger: 1",
+    ):
+        assert line in summary
+    assert hashlib.sha256(isolated_data.read_bytes()).digest() == before

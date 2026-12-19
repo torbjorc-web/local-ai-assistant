@@ -54,6 +54,15 @@ _CONTACT_DETAIL = re.compile(
     r")",
     re.IGNORECASE,
 )
+_EVIDENCE_CLAUSE = re.compile(
+    r"(?<=[.!?;])\s+|\s+(?:men|but|however|derimot)\s+",
+    re.IGNORECASE,
+)
+_NEGATED_EVIDENCE = re.compile(
+    r"\b(?:ingen|ikke|uten|mangler|manglende|aldri|verken|hverken|"
+    r"no|not|never|neither|without|lacks?)\b",
+    re.IGNORECASE,
+)
 
 
 def read_cv_text(cv_path: Path) -> str:
@@ -158,7 +167,13 @@ def find_skill_evidence(
     matches = []
 
     for line in cv_text.splitlines():
-        if pattern.search(line):
+        clauses = [
+            clause for clause in _EVIDENCE_CLAUSE.split(line)
+            if pattern.search(clause)
+        ]
+        if any(_NEGATED_EVIDENCE.search(clause) for clause in clauses):
+            return None
+        if clauses:
             matches.append(line.strip())
 
     if not matches:

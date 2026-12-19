@@ -1664,6 +1664,30 @@ async def verify_action_queue_job(
     }
 
 
+def _unverified_job_evaluation(reason: str) -> dict:
+    unknown = {"status": "unknown", "reason": reason}
+    return {
+        "verified": False,
+        "continue_evaluation": False,
+        "professional_match": None,
+        "requirements_match": None,
+        "mandatory_requirements": {**unknown, "matches": []},
+        "seniority": dict(unknown),
+        "commute": None,
+        "energy_match": None,
+        "recommendation": None,
+        "reasoning": reason,
+        "professional_evaluation": {
+            "complete": False, "reason": reason, "evidence": [], "unknown": [], "matches": [],
+        },
+        "filter_decisions": {"seniority": dict(unknown), "commute": dict(unknown)},
+        "assessment_status": {
+            name: dict(unknown)
+            for name in ("professional_match", "requirements_match", "energy_match")
+        },
+    }
+
+
 async def evaluate_job_candidate(
     candidate: dict,
     page_reader,
@@ -1682,11 +1706,9 @@ async def evaluate_job_candidate(
     try:
         job_ad = structure_job_page(page)
     except ValueError:
-        return {
-            "verified": False,
-            "continue_evaluation": False,
-            "recommendation": None,
-        }
+        return _unverified_job_evaluation(
+            "Annonseteksten kunne ikke verifiseres."
+        )
 
     result = evaluate_job_ad(
         job_ad,
@@ -1718,11 +1740,9 @@ async def evaluate_arbeidsplassen_candidate(
         )
 
     if not isinstance(job_ad, dict):
-        return {
-            "verified": False,
-            "continue_evaluation": False,
-            "recommendation": None,
-        }
+        return _unverified_job_evaluation(
+            "Annonseteksten kunne ikke hentes."
+        )
 
     job_ad = dict(job_ad)
     description = job_ad.get("description")
@@ -1746,6 +1766,7 @@ async def evaluate_arbeidsplassen_candidate(
         for field in (
             "required",
             "requirements",
+            "unparsed_required",
             "preferred",
             "communication",
             "work_tasks",
@@ -1783,11 +1804,9 @@ async def evaluate_arbeidsplassen_candidate(
         and job_ad[field].strip()
         for field in ("position", "company", "url")
     ) or not has_ad_content:
-        return {
-            "verified": False,
-            "continue_evaluation": False,
-            "recommendation": None,
-        }
+        return _unverified_job_evaluation(
+            "Annonsen mangler verifiserbare opplysninger eller innhold."
+        )
 
     job_ad.setdefault(
         "url",
@@ -2005,7 +2024,13 @@ def format_further_evaluation(items: list[dict]) -> str:
         evaluation = item.get("evaluation") or {}
         advertisement = evaluation.get("advertisement") or {}
         interest = evaluation.get("professional_interest") or {}
+        professional = evaluation.get("professional_evaluation") or {}
         candidate = item.get("candidate") or {}
+        evidence = list(interest.get("evidence") or [])
+        evidence.extend(
+            skill for skill in professional.get("evidence") or []
+            if skill not in evidence
+        )
 
         title = (
             advertisement.get("position")
@@ -2021,13 +2046,18 @@ def format_further_evaluation(items: list[dict]) -> str:
             f'Sted: {advertisement.get("location") or "ukjent"}',
             f'Frist: {advertisement.get("deadline") or "ukjent"}',
             "Relevante dokumenterte ferdigheter: "
-            + (", ".join(interest.get("evidence") or []) or "ukjent"),
+            + (", ".join(evidence) or "ukjent"),
             "Mangler for endelig vurdering: "
             + (
                 ", ".join(interest.get("missing_information") or [])
                 or "ukjent"
             ),
         ]
+        if isinstance(professional.get("complete"), bool):
+            status = "fullført" if professional["complete"] else "ufullstendig"
+            lines.append(
+                f'Kompetansevurdering: {status}. {professional.get("reason") or "Årsak ukjent."}'
+            )
         gaps = [
             str(match.get("skill"))
             for match in evaluation.get("requirement_matches", [])
@@ -2980,14 +3010,26 @@ def format_daily_report_summary(result: dict, today) -> str:
             duplicates = sum(part["url_duplicates"] for part in (web, finn, combined))
 
     completed = incomplete = excluded = unavailable
+    professional_completed = professional_incomplete = unavailable
     if isinstance(evaluations, list):
         completed = sum(_complete_evaluation(item.get("evaluation") or {}) for item in evaluations)
         incomplete = len(evaluations) - completed
+        professional_completed = sum(
+            evaluation.get("verified") is True
+            and (evaluation.get("professional_evaluation") or {}).get("complete") is True
+            for item in evaluations
+            for evaluation in [item.get("evaluation") or {}]
+        )
+        professional_incomplete = len(evaluations) - professional_completed
         failures = result.get("evaluation_failures")
         if isinstance(failures, list):
             incomplete += len(failures)
+            professional_incomplete += len(failures)
         elif any("_ad:" in str(error) for error in errors or []):
             incomplete = unavailable
+            professional_incomplete = unavailable
+        elif not isinstance(errors, list):
+            professional_incomplete = unavailable
         excluded = sum(
             not (item.get("evaluation") or {}).get("duplicate")
             and (
@@ -3013,6 +3055,26 @@ def format_daily_report_summary(result: dict, today) -> str:
             if job.get("JobID") is not None
         }
         unique_candidates += len(known_ids)
+    manual = unavailable
+    if (
+        isinstance(evaluations, list)
+        and incomplete != unavailable
+        and isinstance(errors, list)
+        and isinstance(result.get("further_evaluation"), list)
+        and isinstance(recommendations, list)
+        and isinstance(result.get("republication_matches"), list)
+    ):
+        manual_candidates = set()
+        for item in report_further_evaluation(result) + result["republication_matches"]:
+            candidate = item.get("candidate")
+            candidate = candidate if isinstance(candidate, dict) else {}
+            url = candidate.get("url")
+            manual_candidates.add(
+                ("url", normalize_job_url(url))
+                if isinstance(url, str) and url.strip()
+                else ("object", id(candidate) if candidate else id(item))
+            )
+        manual = len(manual_candidates)
     lines = [
         f"DAGLIG JOBBRAPPORT {today.isoformat()}",
         f"Råresultater mottatt: {raw}",
@@ -3020,7 +3082,10 @@ def format_daily_report_summary(result: dict, today) -> str:
         f"Duplikater fjernet: {duplicates}",
         f"Ekskludert før evaluering: {unavailable}",
         f'Evaluerte kandidater: {count_list("evaluated_candidates")}',
+        f"Faglig fullførte vurderinger: {professional_completed}",
+        f"Ufullstendige faglige vurderinger: {professional_incomplete}",
         f"Fullførte vurderinger: {completed}",
+        f"Endelig fullførte vurderinger: {completed}",
         f"Ufullstendige vurderinger: {incomplete}",
         f"Ekskluderte kandidater: {excluded}",
         f"Eksisterende treff i databasen: {existing}",
@@ -3028,6 +3093,7 @@ def format_daily_report_summary(result: dict, today) -> str:
         f"Nye anbefalinger: {new_recommendations}",
         f'Registreringsforslag: {count_list("registration_proposals")}',
         f'Krever videre vurdering: {len(report_further_evaluation(result)) if isinstance(result.get("further_evaluation"), list) and isinstance(recommendations, list) else unavailable}',
+        f"Krever manuell vurdering: {manual}",
         f"Feil i jobbsøk: {len(errors) if errors else 'ingen' if isinstance(errors, list) else unavailable}",
     ]
     lines.extend(f"- {error}" for error in errors or [])
