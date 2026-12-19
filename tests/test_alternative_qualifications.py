@@ -7,7 +7,7 @@ import pytest
 
 from src.services.candidate_profile import build_candidate_profile
 from src.services.job_advertisement import structure_job_advertisement
-from src.services.job_evaluation import evaluate_job_ad
+from src.services.job_evaluation import evaluate_job_ad as _evaluate_job_ad
 
 
 OR_TEXT = "Relevant høyere utdanning eller tilsvarende relevant erfaring."
@@ -17,6 +17,21 @@ DFO_OR_TEXT = (
     "arbeidserfaring kan kompensere for utdanningskravet."
 )
 URL = "https://www.finn.no/job/ad/999000123"
+
+
+def evaluate_job_ad(job_ad, db_path, candidate_profile=None, **kwargs):
+    profile_assessments = (
+        candidate_profile.get("qualification_assessments", [])
+        if isinstance(candidate_profile, dict)
+        else []
+    )
+    return _evaluate_job_ad(
+        job_ad,
+        db_path,
+        candidate_profile=candidate_profile,
+        trusted_qualification_assessments=profile_assessments,
+        **kwargs,
+    )
 
 
 @pytest.fixture
@@ -56,7 +71,12 @@ def assessment(profile, kind, source_text=OR_TEXT, *, url=URL):
         if kind == "education" or item["context"] == "WORK"
     )
     return {
-        "job_url": url, "source_text": source_text,
+        "job_url": url, "advertisement_id": URL,
+        "qualification_evidence_version": (
+            profile["qualification_evidence_version"]
+        ),
+        "user_confirmed": True,
+        "source_text": source_text,
         "alternative_type": kind, "evidence_id": evidence["id"],
         "status": "VERIFIED", "relevance": "VERIFIED",
         "equivalence": "VERIFIED", "source": "synthetic manual review",
@@ -405,9 +425,13 @@ def test_conclusive_negative_is_not_automatic_rejection(jobs_db):
     profile = build_candidate_profile("", [])
     profile["qualification_assessments"] = [
         {
-            "job_url": URL, "source_text": OR_TEXT, "alternative_type": kind,
+            "job_url": URL, "advertisement_id": URL,
+            "qualification_evidence_version": profile[
+                "qualification_evidence_version"
+            ],
+            "user_confirmed": True,
+            "source_text": OR_TEXT, "alternative_type": kind,
             "status": "CONTRADICTED", "scope": "ENTIRE_ALTERNATIVE",
-            "qualification_evidence_version": profile["qualification_evidence_version"],
             "source": "synthetic manual review",
         }
         for kind in ("education", "experience")
@@ -428,9 +452,13 @@ def test_conflicting_manual_assessments_remain_unknown(jobs_db):
     profile = build_candidate_profile("Fullført bachelorgrad i informatikk.", [])
     positive = assessment(profile, "education")
     negative = {
-        "job_url": URL, "source_text": OR_TEXT, "alternative_type": "education",
+        "job_url": URL, "advertisement_id": URL,
+        "qualification_evidence_version": profile[
+            "qualification_evidence_version"
+        ],
+        "user_confirmed": True,
+        "source_text": OR_TEXT, "alternative_type": "education",
         "status": "CONTRADICTED", "scope": "ENTIRE_ALTERNATIVE",
-        "qualification_evidence_version": profile["qualification_evidence_version"],
         "source": "synthetic manual review",
     }
     profile["qualification_assessments"] = [positive, negative]

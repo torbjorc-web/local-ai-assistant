@@ -145,6 +145,7 @@ def evaluate_job_ad(
     scores: dict[str, int] | None = None,
     today=None,
     commute_provider=None,
+    trusted_qualification_assessments: list[dict] | None = None,
 ) -> dict:
     commute_info = None
 
@@ -279,7 +280,15 @@ def evaluate_job_ad(
         )
         requirement_matches.extend(required_conditional_matches)
         group_matches = [
-            match_qualification_group(group, candidate_profile, job_ad.get("url"))
+            match_qualification_group(
+                group,
+                candidate_profile,
+                job_ad.get("url"),
+                trusted_assessments=trusted_qualification_assessments,
+                advertisement_id=(
+                    job_ad.get("advertisement_id") or job_ad.get("url")
+                ),
+            )
             for group in job_ad.get("qualification_groups", [])
         ]
         requirement_matches.extend(group_matches)

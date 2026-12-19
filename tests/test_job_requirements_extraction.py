@@ -354,6 +354,32 @@ def test_consolidated_clearance_outside_qualification_section(source, statement,
     assert (statement in ad["required"]) is mandatory
 
 
+def test_future_clearance_in_finn_posting_is_separate_and_remains_unknown():
+    first = (
+        "Stillingen kan på et senere tidspunkt bli underlagt krav om "
+        "sikkerhetsklarering etter sikkerhetsloven."
+    )
+    second = "Du må derfor være innstilt på å kunne klareres."
+    ad = _ad_with_clearance(
+        "finn",
+        first[:-1] + ". " + second[:-1],
+    )
+
+    conditional_sources = {
+        item["source_text"] for item in ad["conditional_requirements"]
+    }
+
+    assert {first, second} <= conditional_sources
+    assert not any(
+        first in item or second in item
+        for item in ad.get("unparsed_required", [])
+    )
+    assert not any(
+        first in item or second in item
+        for item in ad["required"]
+    )
+
+
 @pytest.mark.parametrize("source", ["nav", "finn"])
 @pytest.mark.parametrize(
     "statement", [
@@ -361,6 +387,7 @@ def test_consolidated_clearance_outside_qualification_section(source, statement,
         "Sikkerhetsklarering er ikke et krav.",
         "Du må ikke kunne bli sikkerhetsklarert.",
         "Det kan ikke bli krav om sikkerhetsklarering.",
+        "Stillingen skal ikke på et senere tidspunkt bli underlagt krav om sikkerhetsklarering.",
     ]
 )
 def test_consolidated_negated_clearance_is_not_mandatory(source, statement):
