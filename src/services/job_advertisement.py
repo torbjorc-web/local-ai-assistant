@@ -56,6 +56,8 @@ def _append_english_experience_requirement(
     result: dict,
     requirement_text: str,
 ) -> None:
+    if re.search(_NEGATED_QUALIFICATION, requirement_text, re.IGNORECASE):
+        return
     experience_match = re.match(
         r"Minimum (\d+) years? of experience as an? (.+)$",
         requirement_text,
@@ -99,6 +101,11 @@ def _append_html_qualification(
     result: dict, item: str, *, allow_competence: bool = False
 ) -> None:
     result["required"].append(item)
+
+    if re.search(_NEGATED_QUALIFICATION, item, re.IGNORECASE) or re.search(
+        r"\b(?:kreves|er\s+(?:nødvendig|påkrevd))\s*[.!]?$", item, re.IGNORECASE
+    ):
+        return
 
     minimum_years = re.fullmatch(
         r"Minimum\s+(\d+|"
@@ -152,6 +159,255 @@ def _append_html_qualification(
         )
 
 
+_REQUIRED_QUALIFICATION = (
+    r"\b(?:må|kreves|krever|krav\s+(?:om|til)|forutsetter|påkrevd"
+    r"|er\s+(?:et\s+(?:absolutt\s+)?krav|obligatorisk)"
+    r"|(?:du|søker(?:en)?)\s+skal\s+(?:ikke\s+(?:bare|kun)\s+)?"
+    r"(?:beherske|kunne|ha)"
+    r"|vi\s+søker\s+deg\s+som\s+har|vi\s+ser\s+etter\s+deg\s+som"
+    r"|er\s+nødvendig)\b"
+    r"|^\s*(?:minimum|minst)\s+(?:\d+|[a-zæøå]+)\s+års?\b"
+)
+_PREFERRED_QUALIFICATION = (
+    r"\b(?:det\s+vil\s+være\s+positivt|det\s+er\s+(?:også\s+)?"
+    r"(?:en\s+fordel|et\s+pluss|ønskelig|positivt)"
+    r"|(?:ønskelige?|ønskede)\s+kvalifikasjoner|ønskelig\s+(?:med|at)"
+    r"|vi\s+ser\s+gjerne|er\s+ønskelig|(?:er|være)\s+en\s+fordel"
+    r"|i\s+tillegg\s+.{0,100}?ønskelig)\b"
+    r"|^\s*gjerne\b"
+)
+_NEGATED_QUALIFICATION = (
+    r"\b(?:ingen\s+(?:erfaring|krav)|ikke\s+(?:(?:et|noe|noen)\s+)?"
+    r"(?:absolutt\s+)?krav|ikke\s+obligatorisk"
+    r"|(?:må|skal|trenger|kreves|krever|forutsetter)\s+ikke"
+    r"(?!\s+(?:bare|kun)\b)"
+    r"|er\s+ikke\s+nødvendig|ikke\s+påkrevd)\b"
+    r"|(?:^|\bmen\s+)ikke\s+(?!(?:bare|kun|nødvendigvis)\b)\S+"
+)
+_UNCERTAIN_QUALIFICATION = (
+    r"\b(?:ikke\s+nødvendigvis|ikke\s+alltid\s+påkrevd"
+    r"|kan\s+være\s+påkrevd|kan\s+kreve\s+sikkerhetsklarering"
+    r"|kan\s+bli\s+krav\s+om\s+sikkerhetsklarering"
+    r"|sikkerhetsklarering\s+kan\s+kreves)\b"
+)
+
+
+def _affirmative_qualification_clauses(item: str) -> list[str]:
+    clauses = re.split(
+        r"(?<=[.!?;])\s+|\s+men\s+"
+        r"|\s+og\s+(?=(?:du|søker(?:en)?|man|det|stillingen|må)\b)",
+        item, flags=re.IGNORECASE,
+    )
+    return [
+        clause for clause in clauses
+        if not re.search(_NEGATED_QUALIFICATION, clause, re.IGNORECASE)
+    ]
+
+
+def _qualification_context(text: str, default: bool | None) -> bool | None:
+    markers = sorted(
+        [(marker.start(), True) for marker in re.finditer(
+            _REQUIRED_QUALIFICATION, text, re.IGNORECASE
+        )]
+        + [(marker.start(), False) for marker in re.finditer(
+            _PREFERRED_QUALIFICATION, text, re.IGNORECASE
+        )]
+    )
+    return markers[-1][1] if markers else default
+
+
+def _qualification_required(item: str, context: bool | None) -> bool | None:
+    affirmative = " ".join(_affirmative_qualification_clauses(item))
+    if not affirmative:
+        return None
+    if re.search(_UNCERTAIN_QUALIFICATION, affirmative, re.IGNORECASE):
+        return None
+    if re.search(_REQUIRED_QUALIFICATION, affirmative, re.IGNORECASE):
+        return True
+    if re.search(_PREFERRED_QUALIFICATION, affirmative, re.IGNORECASE):
+        return False
+    if re.search(r"\bbør\b", affirmative, re.IGNORECASE):
+        return None
+    return context
+
+
+def _qualification_clauses(item: str, context: bool | None):
+    clauses = re.split(
+        r"(?<=[.!?;])\s+|\s+men\s+"
+        r"|\s+og\s+(?=(?:du|søker(?:en)?|man|det|stillingen|må)\b)"
+        r"|\s+og\s+(?=(?:erfaring|kjennskap|kunnskap)\s+"
+        r"(?:med|til|om)\s+[^,;.!?]+?\s+(?:kreves|er\s+(?:nødvendig|påkrevd))\b)",
+        item, flags=re.IGNORECASE,
+    )
+    if len(clauses) == 1 and re.search(
+        _NEGATED_QUALIFICATION, item, re.IGNORECASE
+    ):
+        parts = re.split(
+            r"\s+og\s+(?=[\w.+#/-]+(?:\s+[\w.+#/-]+)*\s+"
+            r"(?:kreves|er\s+(?:nødvendig|påkrevd|obligatorisk"
+            r"|et\s+(?:absolutt\s+)?krav))\b)",
+            item, maxsplit=1, flags=re.IGNORECASE,
+        )
+        if len(parts) == 2 and re.search(
+            _NEGATED_QUALIFICATION, parts[0], re.IGNORECASE
+        ):
+            clauses = parts
+    if len(clauses) > 1 and any(
+        re.search(_NEGATED_QUALIFICATION, clause, re.IGNORECASE)
+        for clause in clauses
+    ) and any(
+        not re.search(_NEGATED_QUALIFICATION, clause, re.IGNORECASE)
+        and _qualification_required(clause, context) is True
+        and not re.search(_UNCERTAIN_QUALIFICATION, clause, re.IGNORECASE)
+        for clause in clauses
+    ):
+        yield item, True
+        for clause in clauses:
+            clause = clause.strip(" ,")
+            if (
+                clause
+                and not re.search(_NEGATED_QUALIFICATION, clause, re.IGNORECASE)
+                and _qualification_required(clause, context) is False
+            ):
+                yield clause, False
+        return
+
+    for clause in clauses:
+        clause = clause.strip(" ,")
+        if not clause:
+            continue
+        if re.search(_UNCERTAIN_QUALIFICATION, clause, re.IGNORECASE):
+            yield clause, None
+        elif re.search(_NEGATED_QUALIFICATION, clause, re.IGNORECASE):
+            affirmative = re.sub(_NEGATED_QUALIFICATION, " ", clause, flags=re.IGNORECASE)
+            if re.search(_REQUIRED_QUALIFICATION, affirmative, re.IGNORECASE) or re.search(
+                r"\bog\s+(?:erfaring|kjennskap|kunnskap)\b", clause, re.IGNORECASE
+            ):
+                yield clause, None
+        else:
+            yield clause, _qualification_required(clause, context)
+
+
+def _html_qualification_items(
+    section: str, *, default: bool | None, carry_context: bool = False
+):
+    if not re.search(r"<ul\b", section, flags=re.IGNORECASE):
+        first_item = re.search(r"<li\b", section, flags=re.IGNORECASE)
+        if first_item:
+            section = section[:first_item.start()] + "<ul>" + section[first_item.start():] + "</ul>"
+    previous_end = 0
+    context_required = default
+    for match in re.finditer(
+        r"<ul[^>]*>(.*?)</ul>", section, flags=re.IGNORECASE | re.DOTALL
+    ):
+        context = " ".join(
+            html.unescape(re.sub(r"<[^>]+>", " ", section[previous_end:match.start()])).split()
+        )
+        previous_end = match.end()
+        context_required = _qualification_context(
+            context, context_required if carry_context else default
+        )
+        for item in re.findall(
+            r"<li[^>]*>(.*?)</li>", match.group(1), flags=re.IGNORECASE | re.DOTALL
+        ):
+            item = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", item)).split())
+            if item:
+                yield from _qualification_clauses(item, context_required)
+
+
+def _extract_observed_list_sections(
+    result: dict, description: str, *, nav: bool
+) -> list[str]:
+    if nav:
+        tasks_heading = r"Arbeidsoppgaver"
+        qualifications_heading = r"Kvalifikasjoner"
+        level = "2"
+    else:
+        tasks_heading = r"Hva\s+skal\s+du\s+lære\s+og\s+jobbe\s+med\?"
+        qualifications_heading = r"Hvem\s+ser\s+vi\s+etter\?"
+        level = "3"
+
+    def sections(heading: str):
+        return re.finditer(
+            rf"<h{level}[^>]*>\s*{heading}\s*</h{level}>"
+            rf"(.*?)(?=<h{level}[^>]*>|$)",
+            description,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+
+    tasks = next(sections(tasks_heading), None)
+    if tasks and not result.get("work_tasks"):
+        task_section = tasks.group(1)
+        if not nav:
+            task_section = re.split(
+                r"<p[^>]*>\s*<strong[^>]*>\s*Slik\s+blir\s+du\s+fulgt\s+opp"
+                r"\s*</strong>\s*</p>",
+                task_section,
+                maxsplit=1,
+                flags=re.IGNORECASE,
+            )[0]
+        task_items = [
+            " ".join(html.unescape(re.sub(r"<[^>]+>", " ", item)).split())
+            for item in re.findall(
+                r"<li[^>]*>(.*?)</li>", task_section,
+                flags=re.IGNORECASE | re.DOTALL,
+            )
+        ]
+        if any(task_items):
+            result["work_tasks"] = [item for item in task_items if item]
+
+    unparsed = []
+    for qualifications in sections(qualifications_heading):
+        for item, required in _html_qualification_items(qualifications.group(1), default=None):
+            if required is False:
+                if item not in result["preferred"]:
+                    result["preferred"].append(item)
+            elif required is True:
+                if item not in result["required"]:
+                    _append_html_qualification(result, item)
+                if re.match(r"erfaring\s+(?:med|fra)\b", item, flags=re.IGNORECASE):
+                    unparsed.append(item)
+                examples = re.search(
+                    r"\bfor\s+eksempel\s+(.+)$", item, flags=re.IGNORECASE
+                )
+                if examples and not re.search(
+                    r"\b(?:ikke|ingen|uten|aldri)\b", item, re.IGNORECASE
+                ):
+                    for skill in re.split(
+                        r"\s*,\s*|\s+og\s+|\s+eller\s+", examples.group(1),
+                        flags=re.IGNORECASE,
+                    ):
+                        skill = skill.strip().rstrip(".")
+                        if re.fullmatch(
+                            r"[A-Za-z][A-Za-z0-9.+#-]*"
+                            r"(?:\s+[A-Za-z][A-Za-z0-9.+#-]*){0,2}",
+                            skill,
+                        ):
+                            entry = {"skill": skill, "required": False}
+                            if entry not in result["requirements"]:
+                                result["requirements"].append(entry)
+            else:
+                unparsed.append(item)
+
+    if not nav and result["required"]:
+        for paragraph in re.findall(
+            r"<p[^>]*>(.*?)</p>", description, flags=re.IGNORECASE | re.DOTALL
+        ):
+            paragraph = " ".join(
+                html.unescape(re.sub(r"<[^>]+>", " ", paragraph)).split()
+            )
+            if re.search(
+                r"\bsikkerhetsklarering\b", paragraph, re.IGNORECASE
+            ) and re.search(
+                r"\bdu\s+må\s+(?:derfor\s+)?være\s+innstilt\s+på"
+                r"\s+å\s+kunne\s+klareres\b",
+                paragraph, re.IGNORECASE,
+            ):
+                unparsed.append(paragraph)
+
+    return unparsed
+
+
 def structure_job_advertisement(text: str) -> dict:
     result = {
         "position": None,
@@ -165,6 +421,7 @@ def structure_job_advertisement(text: str) -> dict:
     }
     finn_bold_qualifications = set()
     finn_experience_requirements = []
+    unclassified_qualifications = []
 
     job_posting = _extract_json_ld_job_posting(text)
 
@@ -199,39 +456,26 @@ def structure_job_advertisement(text: str) -> dict:
                     if any(tasks):
                         result["work_tasks"] = [task for task in tasks if task]
 
-                qualifications_match = re.search(
+                qualifications_matches = re.finditer(
                     r"<h3[^>]*>\s*Kvalifikasjoner\s*</h3>"
                     r"(.*?)"
-                    r"(?:<h3[^>]*>|$)",
+                    r"(?=<h3[^>]*>|$)",
                     description,
                     flags=re.IGNORECASE | re.DOTALL,
                 )
 
-                if qualifications_match:
-                    qualifications = qualifications_match.group(1)
-                    preferred_match = re.search(
-                        r"I\s+tillegg\s+.{0,100}ønskelig"
-                        r"|Det\s+er\s+(?:en\s+fordel|et\s+pluss)",
-                        qualifications,
-                        flags=re.IGNORECASE | re.DOTALL,
-                    )
-                    if preferred_match:
-                        qualifications = qualifications[:preferred_match.start()]
-
-                    for item_match in re.finditer(
-                        r"<li[^>]*>(.*?)</li>",
-                        qualifications,
-                        flags=re.IGNORECASE | re.DOTALL,
+                for qualifications_match in qualifications_matches:
+                    for item, required in _html_qualification_items(
+                        qualifications_match.group(1), default=True, carry_context=True
                     ):
-                        item = re.sub(
-                            r"<[^>]+>",
-                            "",
-                            item_match.group(1),
-                        )
-                        item = html.unescape(item)
-                        item = " ".join(item.split())
-                        if item:
-                            _append_html_qualification(result, item)
+                        if required is True:
+                            if item not in result["required"]:
+                                _append_html_qualification(result, item)
+                        elif required is False:
+                            if item not in result["preferred"]:
+                                result["preferred"].append(item)
+                        else:
+                            unclassified_qualifications.append(item)
 
                 bold_sections = list(re.finditer(
                     r"<p[^>]*>\s*<strong[^>]*>\s*"
@@ -246,6 +490,11 @@ def structure_job_advertisement(text: str) -> dict:
                         if index + 1 < len(bold_sections)
                         else len(description)
                     )
+                    next_heading = re.search(
+                        r"<h[23]\b", description[heading.end():end], re.IGNORECASE
+                    )
+                    if next_heading:
+                        end = heading.end() + next_heading.start()
                     section = description[heading.end():end]
                     if section_name == "arbeidsoppgaver" and not result.get("work_tasks"):
                         tasks = [
@@ -257,59 +506,31 @@ def structure_job_advertisement(text: str) -> dict:
                         ]
                         if any(tasks):
                             result["work_tasks"] = [task for task in tasks if task]
-                    elif section_name == "faglige kvalifikasjoner" and not result["required"]:
-                        preferred_match = re.search(
-                            r"<p[^>]*>[^<]*(?:<em[^>]*>)?\s*"
-                            r"(?:Det\s+er\s+(?:også\s+)?"
-                            r"(?:en\s+fordel|et\s+pluss|ønskelig)"
-                            r"|I\s+tillegg\s+.{0,100}ønskelig"
-                            r"|Ønskede\s+kvalifikasjoner)\b.*?</p>",
-                            section,
-                            flags=re.IGNORECASE | re.DOTALL,
-                        )
-                        required_section = (
-                            section[:preferred_match.start()] if preferred_match else section
-                        )
-                        preferred_section = ""
-                        if preferred_match:
-                            preferred_section = section[preferred_match.end():]
-                            mandatory_match = re.search(
-                                r"<p[^>]*>[^<]*(?:<em[^>]*>)?\s*"
-                                r"Du\s+må\b.*?</p>",
-                                preferred_section,
-                                flags=re.IGNORECASE | re.DOTALL,
-                            )
-                            if mandatory_match:
-                                required_section += preferred_section[mandatory_match.end():]
-                                preferred_section = preferred_section[:mandatory_match.start()]
-                        for item in re.findall(
-                            r"<li[^>]*>(.*?)</li>", required_section,
-                            flags=re.IGNORECASE | re.DOTALL,
+                    elif section_name == "faglige kvalifikasjoner":
+                        for item, required in _html_qualification_items(
+                            section, default=True, carry_context=True
                         ):
-                            item = " ".join(html.unescape(re.sub(r"<[^>]+>", "", item)).split())
-                            if item:
+                            if required is True:
                                 finn_bold_qualifications.add(item)
-                                _append_html_qualification(result, item, allow_competence=True)
+                                if item not in result["required"]:
+                                    _append_html_qualification(result, item, allow_competence=True)
                                 if re.match(
                                     r"(?:(?:God|Solid|Praktisk)\s+)?erfaring\s+"
                                     r"(?:med|fra)\s+(?!eller\s+kjennskap\s+til\b)",
                                     item, flags=re.IGNORECASE,
                                 ):
                                     finn_experience_requirements.append(item)
-                        if preferred_match:
-                            for item in re.findall(
-                                r"<li[^>]*>(.*?)</li>", preferred_section,
-                                flags=re.IGNORECASE | re.DOTALL,
-                            ):
-                                item = " ".join(html.unescape(re.sub(r"<[^>]+>", "", item)).split())
-                                if item:
+                            elif required is False:
+                                if item not in result["preferred"]:
                                     result["preferred"].append(item)
-                                    if re.match(r"SQL-databaser\b", item, re.IGNORECASE) and not re.search(
-                                        r"\b(?:ikke|uten|ingen)\b", item, re.IGNORECASE
-                                    ):
-                                        result["requirements"].append(
-                                            {"skill": "SQL", "required": False}
-                                        )
+                                if re.match(r"SQL-databaser\b", item, re.IGNORECASE) and not re.search(
+                                    r"\b(?:ikke|uten|ingen)\b", item, re.IGNORECASE
+                                ):
+                                    result["requirements"].append(
+                                        {"skill": "SQL", "required": False}
+                                    )
+                            else:
+                                unclassified_qualifications.append(item)
 
                 if result["required"] and any(
                     " ".join(heading.group(1).split()).casefold()
@@ -365,6 +586,15 @@ def structure_job_advertisement(text: str) -> dict:
             valid_through = job_posting.get("validThrough")
             if isinstance(valid_through, str) and valid_through.strip():
                 result["deadline"] = valid_through.strip()
+
+    if job_posting:
+        description = job_posting.get("description")
+        observed_description = html.unescape(description) if isinstance(description, str) else ""
+    else:
+        observed_description = text
+    observed_unparsed = _extract_observed_list_sections(
+        result, observed_description, nav=job_posting is None
+    )
 
     field_map = {
         "Stilling": "position",
@@ -508,6 +738,7 @@ def structure_job_advertisement(text: str) -> dict:
 
     in_qualifications = False
     in_work_tasks = False
+    qualification_context = True
 
     for line in lines:
         if line == "Arbeidsoppgaver:":
@@ -518,6 +749,7 @@ def structure_job_advertisement(text: str) -> dict:
         if line == "Kvalifikasjoner:":
             in_qualifications = True
             in_work_tasks = False
+            qualification_context = True
             continue
 
         if in_work_tasks and line.startswith("- "):
@@ -534,31 +766,39 @@ def structure_job_advertisement(text: str) -> dict:
             continue
 
         if in_qualifications and line.startswith("- "):
-            requirement_text = line[2:].strip()
+            for requirement_text, required in _qualification_clauses(
+                line[2:].strip(), qualification_context
+            ):
+                if required is False:
+                    result["preferred"].append(requirement_text)
+                    continue
+                if required is None:
+                    unclassified_qualifications.append(requirement_text)
+                    continue
 
-            experience_range_match = re.match(
-                r"Minimum (\d+)-(\d+) års erfaring med (.+)$",
-                requirement_text,
-                flags=re.IGNORECASE,
-            )
-
-            if experience_range_match:
-                result["requirements"].append(
-                    {
-                        "skill": _clean_skill(experience_range_match.group(3)),
-                        "minimum_years": int(experience_range_match.group(1)),
-                        "maximum_years": int(experience_range_match.group(2)),
-                        "required": True,
-                    }
+                experience_range_match = re.match(
+                    r"Minimum (\d+)-(\d+) års erfaring med (.+)$",
+                    requirement_text,
+                    flags=re.IGNORECASE,
                 )
 
-            _append_html_qualification(result, requirement_text)
-            _append_english_experience_requirement(
-                result,
-                requirement_text,
-            )
+                if experience_range_match:
+                    result["requirements"].append(
+                        {
+                            "skill": _clean_skill(experience_range_match.group(3)),
+                            "minimum_years": int(experience_range_match.group(1)),
+                            "maximum_years": int(experience_range_match.group(2)),
+                            "required": True,
+                        }
+                    )
+
+                _append_html_qualification(result, requirement_text)
+                _append_english_experience_requirement(result, requirement_text)
 
             continue
+
+        if in_qualifications:
+            qualification_context = _qualification_context(line, qualification_context)
 
         preferred_match = re.match(
             r"Det er ønskelig med (.+)\.$",
@@ -573,17 +813,21 @@ def structure_job_advertisement(text: str) -> dict:
     if not result["required"]:
         in_qualifications = False
         qualification_item = False
+        qualification_context = True
 
         for line in lines:
             if line == 'text "Kvalifikasjoner"':
                 in_qualifications = True
+                qualification_context = True
                 continue
 
             if not in_qualifications:
                 continue
 
             if line == "heading":
-                break
+                in_qualifications = False
+                qualification_item = False
+                continue
 
             if line == "list_item":
                 qualification_item = True
@@ -596,16 +840,63 @@ def structure_job_advertisement(text: str) -> dict:
                 )
 
                 if match:
-                    requirement_text = match.group(1)
-                    _append_html_qualification(result, requirement_text)
-                    _append_english_experience_requirement(
-                        result,
-                        requirement_text,
-                    )
+                    for requirement_text, required in _qualification_clauses(
+                        match.group(1), qualification_context
+                    ):
+                        if required is False:
+                            result["preferred"].append(requirement_text)
+                        elif required is True:
+                            _append_html_qualification(result, requirement_text)
+                            _append_english_experience_requirement(result, requirement_text)
+                        else:
+                            unclassified_qualifications.append(requirement_text)
                     qualification_item = False
+            else:
+                match = re.fullmatch(r'text "(.+)"', line)
+                if match:
+                    qualification_context = _qualification_context(
+                        match.group(1), qualification_context
+                    )
 
-    unparsed = list(finn_experience_requirements)
+    clearance_text = re.sub(
+        r"</?(?:p|li|br|h[1-6])\b[^>]*>", "\n", observed_description,
+        flags=re.IGNORECASE,
+    )
+    clearance_text = html.unescape(re.sub(r"<[^>]+>", " ", clearance_text))
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", clearance_text):
+        sentence = " ".join(sentence.split())
+        snapshot_text = re.fullmatch(r'text "(.+)"', sentence)
+        if snapshot_text:
+            sentence = snapshot_text.group(1)
+        elif sentence.startswith("- "):
+            sentence = sentence[2:].strip()
+        for clause, required in _qualification_clauses(sentence, None):
+            if re.search(
+                r"\b(?:må\s+(?:du\s+)?(?:kunne\s+)?"
+                r"(?:sikkerhetsklareres|bli\s+sikkerhetsklarert|autoriseres)"
+                r"|krever\s+sikkerhetsklarering"
+                r"|forutsetter\s+sikkerhetsklarering|sikkerhetsklarering\s+kreves"
+                r"|kan\s+kreve\s+sikkerhetsklarering"
+                r"|kan\s+bli\s+krav\s+om\s+sikkerhetsklarering"
+                r"|sikkerhetsklarering\s+kan\s+(?:kreves|være\s+påkrevd)"
+                r"|sikkerhetsklarering\s+er\s+(?:nødvendig|påkrevd))\b",
+                clause, flags=re.IGNORECASE,
+            ):
+                if required is True and clause not in result["required"]:
+                    result["required"].append(clause)
+                elif required is None and clause not in unclassified_qualifications:
+                    unclassified_qualifications.append(clause)
+
+    unparsed = list(dict.fromkeys(
+        finn_experience_requirements + observed_unparsed + unclassified_qualifications
+    ))
     for requirement in result["required"]:
+        if re.match(
+            r"(?:(?:God|Solid|Praktisk)\s+)?erfaring\s+"
+            r"(?:med|fra)\s+(?!eller\s+kjennskap\s+til\b)",
+            requirement, flags=re.IGNORECASE,
+        ) and requirement not in unparsed:
+            unparsed.append(requirement)
         if re.fullmatch(
             r"Nyutdannede\s+(?:kan|oppfordres\s+til\s+å)\s+søke[.!]?",
             requirement,

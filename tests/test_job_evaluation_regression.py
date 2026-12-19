@@ -77,9 +77,9 @@ def data_engineer_cv(path):
 
 def test_synthetic_finn_workflow_evaluates_and_preserves_history(isolated_data):
     ads = [
-        ("101", "Dataingeniør", "Data AS", ["Erfaring med Python.", "Nyutdannede kan søke."]),
-        ("102", "Systemforvalter", "System AS", ["Erfaring med SQL.", "Nyutdannede kan søke."]),
-        ("103", "Dataingeniør", "Krav AS", ["Erfaring med SQL.", "Relevant høyere utdanning.", "Nyutdannede kan søke."]),
+        ("101", "Dataingeniør", "Data AS", ["Kjennskap til Python.", "Nyutdannede kan søke."]),
+        ("102", "Systemforvalter", "System AS", ["Kjennskap til SQL.", "Nyutdannede kan søke."]),
+        ("103", "Dataingeniør", "Krav AS", ["Kjennskap til SQL.", "Relevant høyere utdanning.", "Nyutdannede kan søke."]),
         ("104", "Dataingeniør", "Ufullstendig AS", []),
         ("100", "Systemforvalter", "Tidligere AS", ["Erfaring med SQL.", "Nyutdannede kan søke."]),
     ]
@@ -170,10 +170,67 @@ def test_synthetic_nav_description_matches_punctuated_skill(isolated_data):
         {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
         arbeidsplassen_provider=Provider(), db_path=isolated_data, today=TODAY,
     ))
-    assert evaluation["professional_match"] == 30
+    assert evaluation["professional_match"] is None
     assert evaluation["requirement_matches"][0]["skill"] == "Python"
+    assert evaluation["requirement_matches"][0]["status"] == "matched"
+    assert {
+        "skill": "Erfaring med Python.", "status": "unknown", "required": True
+    } in evaluation["requirement_matches"]
     assert evaluation["filter_decisions"]["commute"]["status"] == "unknown"
     assert evaluation["recommendation"] != "SØK"
+
+
+@pytest.mark.parametrize(
+    ("extra", "requirement"),
+    [
+        ("<h2>Øvrig informasjon</h2><p>Du må kunne bli sikkerhetsklarert.</p>",
+         "Du må kunne bli sikkerhetsklarert."),
+        ("<h2>Øvrig informasjon</h2><p>Det kan bli krav om sikkerhetsklarering.</p>",
+         "Det kan bli krav om sikkerhetsklarering."),
+        ("<p>Ønskelige kvalifikasjoner:</p><ul>"
+         "<li>Søkeren skal ha erfaring med Python</li></ul>",
+         "Søkeren skal ha erfaring med Python"),
+    ],
+)
+def test_synthetic_nav_provider_preserves_unresolved_requirements(
+    isolated_data, extra, requirement
+):
+    from src.services.candidate_profile import build_candidate_profile
+
+    base = (
+        "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p>"
+        "<ul><li>Kjennskap til SQL</li><li>Nyutdannede kan søke.</li></ul>"
+    )
+    candidate = {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"}
+    profile = build_candidate_profile("Skills: SQL", ["SQL", "Python"])
+
+    def evaluate(description):
+        class Provider:
+            def fetch_job_ad(self, candidate):
+                return {
+                    "position": "Systemforvalter", "company": "Eksempel AS",
+                    "location": "Drammen", "deadline": "2026-12-22",
+                    "url": candidate["url"], "description": description,
+                    "commute_minutes": 30, "communication": ["Opplæring av brukere"],
+                }
+
+        return asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+            candidate, arbeidsplassen_provider=Provider(), db_path=isolated_data,
+            candidate_profile=profile, today=TODAY,
+        ))
+
+    baseline = evaluate(base)
+    result = evaluate(base + extra)
+
+    assert baseline["job_score"] == 100
+    assert baseline["recommendation"] == "SØK"
+    assert {
+        "skill": requirement, "status": "unknown", "required": True,
+    } in result["requirement_matches"]
+    assert result["mandatory_requirements"]["status"] == "unknown"
+    assert result["professional_match"] is None
+    assert not result["professional_evaluation"]["complete"]
+    assert result["recommendation"] != "SØK"
 
 
 @pytest.mark.parametrize(
@@ -226,14 +283,14 @@ def test_unreadable_ad_has_explicit_unknowns(isolated_data):
 @pytest.mark.parametrize(
     ("qualifications", "commute", "professional_complete", "mandatory_status"),
     [
-        (["Erfaring med Python.", "Erfaring med SQL.", "Erfaring med datamodellering.",
-          "Erfaring med datapipelines.", "Nyutdannede kan søke."], 30, True, "matched"),
-        (["Erfaring med Python.", "Erfaring med SQL.", "Erfaring med datamodellering.",
-          "Erfaring med datapipelines.", "Nyutdannede kan søke."], None, True, "matched"),
-        (["Minimum 3 års erfaring med Python.", "Erfaring med SQL.",
-          "Erfaring med datamodellering.", "Erfaring med datapipelines."], None, True, "unknown"),
-        (["Erfaring med Python.", "Erfaring med SQL.", "Erfaring med datamodellering.",
-          "Erfaring med datapipelines.", "Erfaring med Terraform.",
+        (["Kjennskap til Python.", "Kjennskap til SQL.", "Kjennskap til datamodellering.",
+          "Kjennskap til datapipelines.", "Nyutdannede kan søke."], 30, True, "matched"),
+        (["Kjennskap til Python.", "Kjennskap til SQL.", "Kjennskap til datamodellering.",
+          "Kjennskap til datapipelines.", "Nyutdannede kan søke."], None, True, "matched"),
+        (["Minimum 3 års erfaring med Python.", "Kjennskap til SQL.",
+          "Kjennskap til datamodellering.", "Kjennskap til datapipelines."], None, True, "unknown"),
+        (["Kjennskap til Python.", "Kjennskap til SQL.", "Kjennskap til datamodellering.",
+          "Kjennskap til datapipelines.", "Kjennskap til Terraform.",
           "Nyutdannede kan søke."], None, False, "unknown"),
         ([], None, False, "unknown"),
     ],
@@ -443,14 +500,14 @@ def test_isolated_completeness_workflow_includes_history_and_reposts(isolated_da
         )
 
     skills = [
-        "Erfaring med Python.", "Erfaring med SQL.",
-        "Erfaring med datamodellering.", "Erfaring med datapipelines.",
+        "Kjennskap til Python.", "Kjennskap til SQL.",
+        "Kjennskap til datamodellering.", "Kjennskap til datapipelines.",
     ]
     ads = [
         ("301", "Dataingeniør", "Komplett AS", skills + ["Nyutdannede kan søke."]),
         ("302", "Dataingeniør", "Pendling AS", skills + ["Nyutdannede kan søke."]),
         ("303", "Dataingeniør", "Erfaring AS", ["Minimum 3 års erfaring med Python."] + skills[1:]),
-        ("304", "Dataingeniør", "Krav AS", skills + ["Erfaring med Terraform.", "Nyutdannede kan søke."]),
+        ("304", "Dataingeniør", "Krav AS", skills + ["Kjennskap til Terraform.", "Nyutdannede kan søke."]),
         ("305", "Dataingeniør", "Ufullstendig AS", []),
         ("100", "Systemforvalter", "Tidligere AS", skills),
         ("306", "Dataanalytiker", "Avvist AS", skills),

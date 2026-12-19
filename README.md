@@ -389,8 +389,21 @@ FINN qualification lists and NAV text descriptions are matched against the
 configured CV. FINN JSON-LD descriptions with bold paragraph section labels
 can also provide tasks and qualifications; SQL database experience explicitly
 listed as an advantage is preferred, not mandatory. A recognized mandatory
-security-clearance statement remains unknown until manually assessed.
-Experience requirements in these FINN sections remain unknown for manual
+security-clearance or authorization statement remains unknown until manually assessed.
+Each advertisement evaluation parses the snapshot returned by one page read;
+separate reads are not merged. Discovery deduplicates candidates by normalized URL,
+and job history is checked separately.
+Recognized NAV HTML sections and FINN list-based sections retain mandatory and
+preferred lists separately, including multiple recognized qualification sections.
+Possible security-clearance requirements remain unresolved for manual review.
+Technology examples are not treated as mandatory,
+and unclassified qualifications remain unknown. Explicit qualification wording
+such as "påkrevd" takes precedence over the surrounding list context.
+Recognized negated requirements are not treated as mandatory; ambiguous wording
+remains unresolved.
+When a list item combines a negated statement with a mandatory qualification,
+the original text is retained as an unresolved requirement for manual assessment.
+Experience requirements in these sections remain unknown for manual
 assessment; documenting the corresponding skill alone does not satisfy them.
 Extraction is limited to recognized wording and does not establish that every
 qualification was found.
