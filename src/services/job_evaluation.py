@@ -33,6 +33,7 @@ from src.services.job_filters import (
 from src.services.jobagent_timing import measure
 from src.services.job_matching import (
     match_job_ad_requirements,
+    match_qualification_group,
     summarize_requirement_matches,
 )
 
@@ -232,6 +233,11 @@ def evaluate_job_ad(
             job_ad,
             candidate_profile,
         )
+        group_matches = [
+            match_qualification_group(group, candidate_profile, job_ad.get("url"))
+            for group in job_ad.get("qualification_groups", [])
+        ]
+        requirement_matches.extend(group_matches)
         requirement_matches.extend(
             {"skill": text, "status": "unknown", "required": True}
             for text in job_ad.get("unparsed_required", [])
@@ -245,6 +251,9 @@ def evaluate_job_ad(
                 ]
             },
             candidate_profile,
+        )
+        skill_matches.extend(
+            match for match in group_matches if match["required"] is True
         )
         unknown_skills = [
             match["skill"] for match in skill_matches

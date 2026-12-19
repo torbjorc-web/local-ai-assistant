@@ -3413,6 +3413,7 @@ async def test_job_get_candidate_profile_tool_reads_configured_cv(
         xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
         <w:body>
             <w:p><w:r><w:t>Python and SQL experience.</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Fullført bachelorgrad i informatikk.</w:t></w:r></w:p>
         </w:body>
     </w:document>
     """

@@ -50,6 +50,83 @@ def match_job_ad_requirements(
     ]
 
 
+def combine_qualification_statuses(operator: str, statuses: list[str]) -> str:
+    if operator not in {"OR", "AND"} or not statuses or any(
+        status not in {"VERIFIED", "UNKNOWN", "NOT_MET"} for status in statuses
+    ):
+        raise ValueError("Invalid qualification group operator or status")
+    if operator == "OR":
+        if "VERIFIED" in statuses:
+            return "VERIFIED"
+        return "NOT_MET" if all(status == "NOT_MET" for status in statuses) else "UNKNOWN"
+    if "NOT_MET" in statuses:
+        return "NOT_MET"
+    return "VERIFIED" if all(status == "VERIFIED" for status in statuses) else "UNKNOWN"
+
+
+def match_qualification_group(group: dict, candidate_profile: dict, job_url: str | None) -> dict:
+    statuses = []
+    for alternative in group["alternatives"]:
+        kind = alternative["type"]
+        evidence_key = {
+            "education": "education_evidence",
+            "experience": "experience_evidence",
+        }[kind]
+        evidence = {
+            item["id"]: item for item in candidate_profile.get(evidence_key, [])
+        }
+        outcomes = set()
+        for assessment in candidate_profile.get("qualification_assessments", []):
+            if (
+                not job_url
+                or assessment.get("job_url") != job_url
+                or assessment.get("source_text") != group["source_text"]
+                or assessment.get("alternative_type") != kind
+                or not isinstance(assessment.get("source"), str)
+                or not assessment["source"].strip()
+            ):
+                continue
+            if (
+                assessment.get("status") == "CONTRADICTED"
+                and assessment.get("scope") == "ENTIRE_ALTERNATIVE"
+                and candidate_profile.get("qualification_evidence_version")
+                and assessment.get("qualification_evidence_version")
+                == candidate_profile["qualification_evidence_version"]
+            ):
+                outcomes.add("NOT_MET")
+                continue
+            item = evidence.get(assessment.get("evidence_id"))
+            if (
+                assessment.get("status") != "VERIFIED"
+                or assessment.get("relevance") != "VERIFIED"
+                or (kind == "experience" and alternative.get("equivalence_required")
+                    and assessment.get("equivalence") != "VERIFIED")
+                or not item or item.get("status") != "VERIFIED"
+            ):
+                continue
+            if kind == "education" and item.get("completion_status") != "COMPLETED":
+                continue
+            if kind == "education" and (
+                str(item.get("degree_title", "")).casefold().startswith("cand.mag.")
+                or (
+                    group["source_text"].casefold().startswith("bachelor ")
+                    and str(item.get("degree_title", "")).casefold() != "bachelorgrad"
+                )
+            ) and assessment.get("equivalence") != "VERIFIED":
+                continue
+            if kind == "experience" and item.get("context") != "WORK":
+                continue
+            outcomes.add("VERIFIED")
+        statuses.append(next(iter(outcomes)) if len(outcomes) == 1 else "UNKNOWN")
+    group_status = combine_qualification_statuses(group["operator"], statuses)
+    return {
+        "skill": group["source_text"],
+        "status": "matched" if group_status == "VERIFIED" else "unknown",
+        "required": group["required"],
+        "qualification_status": group_status,
+    }
+
+
 def summarize_requirement_matches(
     matches: list[dict],
 ) -> dict:

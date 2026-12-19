@@ -407,6 +407,26 @@ Experience requirements in these sections remain unknown for manual
 assessment; documenting the corresponding skill alone does not satisfy them.
 Extraction is limited to recognized wording and does not establish that every
 qualification was found.
+Some explicitly worded education-and-experience requirements are retained as
+one OR or AND group. Other formulations remain unparsed and unresolved. The
+internal CV profile records only a narrow set of explicit education and work
+or project statements; it does not infer degree equivalence, relevance, or
+experience duration. A degree name alone does not establish completion.
+
+An internal caller may provide requirement-specific `qualification_assessments`
+in the candidate profile after reviewing the CV and the advertisement. Each
+assessment identifies `job_url`, the group's exact `source_text`,
+`alternative_type`, `evidence_id`, an assessment `source`, `status` and
+`relevance`; compensating experience, cand.mag., and a non-bachelor degree
+assessed against a bachelor requirement additionally need verified `equivalence`.
+Use `VERIFIED` only when the reviewer has confirmed that the evidence satisfies
+the entire alternative. Evidence IDs change if the CV changes. Missing or
+conflicting information remains unknown. These assessments are not persisted
+and cannot be supplied through the `job_evaluate` tool. A CV claim or a
+reviewer's assessment is not independent credential verification.
+A conclusive negative assessment also needs `scope: ENTIRE_ALTERNATIVE` and
+the current profile's `qualification_evidence_version`; externally it remains
+unknown rather than triggering automatic rejection.
 Qualifications that cannot be parsed remain unknown rather than
 being treated as satisfied. Evaluation results include explicit reasons for
 unknown matches, seniority, commuting and energy suitability; an unknown
@@ -415,8 +435,9 @@ eligibility and does not turn an incomplete evaluation into a recommendation.
 Explicitly negated or conflicting CV evidence is treated as unknown, not as a
 confirmed skill; the text-based matcher cannot resolve every possible phrasing.
 The separate professional-completeness count means that at least one identified
-mandatory skill exists and all identified mandatory skills are documented, with no
-unparsed qualifications. It does not certify experience duration, other
+mandatory skill or qualification group exists and all identified mandatory skills
+and groups are documented, with no unparsed qualifications. It does not certify
+experience duration, other
 eligibility conditions, or a recommendation to apply. The professional counts
 cover evaluated candidates and failed advertisement reads, including candidates
 not evaluated further because of history or exclusions. The final-completeness
