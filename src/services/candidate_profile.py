@@ -265,6 +265,50 @@ _EXPERIENCE_STATEMENT = re.compile(
     r"\s+med\s+(?P<area>[\w+#.-]+)\.?",
     re.IGNORECASE,
 )
+_CV_SECTION_HEADINGS = {
+    "utdanning": "EDUCATION",
+    "education": "EDUCATION",
+    "arbeidserfaring": "WORK",
+    "work experience": "WORK",
+    "employment": "WORK",
+    "employment history": "WORK",
+    "utvalgte prosjekter": "PROJECT",
+    "selected projects": "PROJECT",
+    "prosjekter": "PROJECT",
+    "projects": "PROJECT",
+    "kjernekompetanse": "OTHER",
+    "teknisk oversikt": "OTHER",
+    "kompetanse": "OTHER",
+    "skills": "OTHER",
+    "technical skills": "OTHER",
+    "sertifiseringer": "OTHER",
+    "certifications": "OTHER",
+    "kurs": "OTHER",
+    "courses": "OTHER",
+    "referanser": "OTHER",
+    "references": "OTHER",
+    "språk": "OTHER",
+    "languages": "OTHER",
+}
+_CV_DEGREE = re.compile(
+    r"\b(?P<title>cand\.\s*mag\.?(?:-grad)?|bachelor(?:grad)?|"
+    r"master(?:grad)?|b\.?\s*sc\.?|m\.?\s*sc\.?|ph\.?\s*d\.?)"
+    r"(?=$|[\s,;:/(-])",
+    re.IGNORECASE,
+)
+_CV_DATE_RANGE = re.compile(
+    r"(?P<start>(?:\d{1,2}[./]\s*)?\d{4})\s*[-–—]\s*"
+    r"(?P<end>(?:\d{1,2}[./]\s*)?\d{4}|present|now|nå|d\.d\.?)",
+    re.IGNORECASE,
+)
+
+
+def _cv_date_value(value: str) -> str:
+    normalized = re.sub(r"\s+", "", value)
+    match = re.fullmatch(r"(?P<month>\d{1,2})[./](?P<year>\d{4})", normalized)
+    if match:
+        return f"{match.group('year')}-{int(match.group('month')):02d}"
+    return normalized
 
 
 def _qualification_evidence(
@@ -276,9 +320,15 @@ def _qualification_evidence(
     uncertain_education = False
     uncertain_work = False
     uncertain_project = False
+    section = "OTHER"
 
     for line_number, line in enumerate(lines, 1):
         statement = line.strip()
+        heading = re.sub(r"\s+", " ", statement.rstrip(":")).casefold()
+        if heading in _CV_SECTION_HEADINGS:
+            section = _CV_SECTION_HEADINGS[heading]
+            continue
+
         education_match = _EDUCATION_STATEMENT.fullmatch(statement)
         if (
             not education_match
@@ -309,8 +359,45 @@ def _qualification_evidence(
                 ),
                 "source": {"type": "cv", "line": line_number},
             })
+        elif section == "EDUCATION":
+            degree_match = _CV_DEGREE.search(statement)
+            if degree_match:
+                completion = re.search(
+                    r"\b(fullført|påbegynt|avbrutt|completed|graduated|"
+                    r"interrupted|in progress|ongoing|ikke fullført|not completed)\b",
+                    statement,
+                    flags=re.IGNORECASE,
+                )
+                completion_text = completion.group(1).casefold() if completion else ""
+                completion_status = {
+                    "fullført": "COMPLETED",
+                    "completed": "COMPLETED",
+                    "graduated": "COMPLETED",
+                    "påbegynt": "IN_PROGRESS",
+                    "in progress": "IN_PROGRESS",
+                    "ongoing": "IN_PROGRESS",
+                    "avbrutt": "INTERRUPTED",
+                    "interrupted": "INTERRUPTED",
+                }.get(completion_text, "UNKNOWN")
+                contradicted = completion_text in {"ikke fullført", "not completed"}
+                education.append({
+                    "id": f"{cv_id}:education:{line_number}",
+                    "degree_title": degree_match.group("title"),
+                    "education_level": None,
+                    "field": None,
+                    "institution": None,
+                    "completion_status": completion_status,
+                    "status": (
+                        "CONTRADICTED" if contradicted
+                        else "VERIFIED" if completion_text
+                        else "NOT_VERIFIED"
+                    ),
+                    "source": {"type": "cv", "line": line_number},
+                })
 
         experience_match = _EXPERIENCE_STATEMENT.fullmatch(statement)
+        date_range = _CV_DATE_RANGE.search(statement)
+        contact_check_text = _CV_DATE_RANGE.sub(" ", statement)
         if not experience_match and _NEGATED_EVIDENCE.search(statement):
             uncertain_work |= bool(re.search(r"\barbeidserfaring\w*", statement, re.IGNORECASE))
             uncertain_project |= bool(re.search(r"\bprosjekterfaring\w*", statement, re.IGNORECASE))
@@ -329,6 +416,27 @@ def _qualification_evidence(
                     "CONTRADICTED" if experience_match.group("negation")
                     else "VERIFIED"
                 ),
+                "source": {"type": "cv", "line": line_number},
+            })
+        elif (
+            section in {"WORK", "PROJECT"}
+            and statement
+            and not _CONTACT_DETAIL.search(contact_check_text)
+        ):
+            experience.append({
+                "id": f"{cv_id}:experience:{line_number}",
+                "area": statement,
+                "context": section,
+                "start_date": (
+                    _cv_date_value(date_range.group("start"))
+                    if date_range else None
+                ),
+                "end_date": (
+                    _cv_date_value(date_range.group("end"))
+                    if date_range else None
+                ),
+                "documented_duration": None,
+                "status": "VERIFIED",
                 "source": {"type": "cv", "line": line_number},
             })
 

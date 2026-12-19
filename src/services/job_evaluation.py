@@ -100,6 +100,43 @@ def _documented_evidence(
     return evidence
 
 
+def _conditional_requirement_matches(job_ad: dict) -> list[dict]:
+    matches = []
+    position = str(job_ad.get("position") or "").casefold()
+
+    for requirement in job_ad.get("conditional_requirements", []):
+        applies_to = requirement.get("applies_to_role_level")
+        status = "unknown"
+        required = True
+        if applies_to == "seniorrådgiver":
+            senior_role = re.search(r"\bsenior[\s-]*rådgiver\b", position)
+            standard_role = re.search(
+                r"\brådgiver\b",
+                re.sub(r"\bsenior[\s-]*rådgiver\b", "", position),
+            )
+            unclear_role = (
+                not position
+                or bool(re.search(r"\b(?:uavklart|ukjent|ikke oppgitt)\b", position))
+            )
+            if standard_role and not senior_role:
+                status = "not_applicable"
+                required = False
+            elif not senior_role and not unclear_role:
+                required = False
+
+        matches.append({
+            "skill": requirement.get("source_text", requirement.get("skill")),
+            "status": status,
+            "required": required,
+            "conditional_requirement": True,
+            "applies_to_role_level": applies_to,
+            "minimum_years": requirement.get("minimum_years"),
+            "source_text": requirement.get("source_text"),
+        })
+
+    return matches
+
+
 def evaluate_job_ad(
     job_ad: dict,
     db_path,
@@ -229,10 +266,18 @@ def evaluate_job_ad(
         continue_evaluation
         and candidate_profile is not None
     ):
+        conditional_matches = _conditional_requirement_matches(job_ad)
+        if conditional_matches:
+            result["conditional_requirement_matches"] = conditional_matches
+        required_conditional_matches = [
+            match for match in conditional_matches
+            if match["required"] is True
+        ]
         requirement_matches = match_job_ad_requirements(
             job_ad,
             candidate_profile,
         )
+        requirement_matches.extend(required_conditional_matches)
         group_matches = [
             match_qualification_group(group, candidate_profile, job_ad.get("url"))
             for group in job_ad.get("qualification_groups", [])
@@ -254,6 +299,14 @@ def evaluate_job_ad(
         )
         skill_matches.extend(
             match for match in group_matches if match["required"] is True
+        )
+        skill_matches.extend(
+            {
+                "skill": match["skill"],
+                "status": match["status"],
+                "required": match["required"],
+            }
+            for match in required_conditional_matches
         )
         unknown_skills = [
             match["skill"] for match in skill_matches

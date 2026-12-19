@@ -12,6 +12,10 @@ from src.services.job_evaluation import evaluate_job_ad
 
 OR_TEXT = "Relevant høyere utdanning eller tilsvarende relevant erfaring."
 AND_TEXT = "Relevant høyere utdanning og relevant erfaring."
+DFO_OR_TEXT = (
+    "Relevant høyere utdanning, minimum bachelorgrad. Relevant "
+    "arbeidserfaring kan kompensere for utdanningskravet."
+)
 URL = "https://www.finn.no/job/ad/999000123"
 
 
@@ -168,6 +172,7 @@ def test_assessment_is_bound_to_cv_content(jobs_db):
     [
         "Relevant utdanning eller tilsvarende erfaring.",
         "Bachelor innen IT, informatikk eller tilsvarende. Relevant erfaring kan kompensere for manglende formell utdanning.",
+        DFO_OR_TEXT,
     ],
 )
 @pytest.mark.parametrize("source", ["plain", "finn", "nav"])
@@ -185,8 +190,157 @@ def test_qualification_group_preserves_observed_bullet_as_one(text, source):
     group, = ad["qualification_groups"]
     assert group["operator"] == "OR"
     assert group["source_text"] == text
+    if "kompensere" in text:
+        assert group["alternatives"][1]["equivalence_required"] is True
     assert text not in ad.get("unparsed_required", [])
     assert not any(clause in ad.get("unparsed_required", []) for clause in text.split(". ") if clause != text)
+
+
+@pytest.mark.parametrize("position", ["Rådgiver", "Dataingeniør"])
+@pytest.mark.parametrize(
+    "source_text",
+    [
+        "For innplassering som seniorrådgiver må søkeren ha minimum fem års relevant arbeidserfaring.",
+        "Ved innplassering som seniorrådgiver kreves det minst fem års relevant arbeidserfaring.",
+    ],
+)
+def test_senior_placement_experience_is_not_a_global_requirement(
+    position, source_text, jobs_db
+):
+    ad = structure_job_advertisement(
+        "Kvalifikasjoner:\n- Minimum tre års relevant arbeidserfaring.\n"
+        f"- {source_text}\n"
+    )
+
+    conditional, = ad["conditional_requirements"]
+    assert "Minimum tre års relevant arbeidserfaring." in ad["required"]
+    assert "Minimum tre års relevant arbeidserfaring." in ad["unparsed_required"]
+    assert conditional["applies_to_role_level"] == "seniorrådgiver"
+    assert conditional["conditional_requirement"] is True
+    assert conditional["minimum_years"] == 5
+    assert conditional["source_text"] == source_text
+    assert source_text not in ad["required"]
+    assert source_text not in ad.get("unparsed_required", [])
+
+    ad.update({
+        "position": position, "company": "Syntetisk AS",
+        "location": "Drammen", "deadline": "2027-01-15",
+        "url": URL, "commute_minutes": 30,
+    })
+    result = evaluate_job_ad(
+        ad,
+        jobs_db,
+        candidate_profile=build_candidate_profile("", []),
+        today=date(2026, 12, 19),
+    )
+    match, = result["conditional_requirement_matches"]
+    assert match["required"] is False
+    assert match["status"] == (
+        "unknown" if position == "Dataingeniør" else "not_applicable"
+    )
+
+
+@pytest.mark.parametrize(
+    "position",
+    ["Seniorrådgiver", "Rådgiver/Seniorrådgiver", "Uavklart stillingsnivå"],
+)
+def test_senior_placement_is_unknown_until_role_and_experience_are_documented(
+    position, jobs_db
+):
+    source_text = (
+        "For innplassering som seniorrådgiver kreves minst fem års relevant "
+        "arbeidserfaring."
+    )
+    ad = structure_job_advertisement(f"Kvalifikasjoner:\n- {source_text}\n")
+    ad.update({
+        "position": position, "company": "Syntetisk AS",
+        "location": "Drammen", "deadline": "2027-01-15",
+        "url": URL, "commute_minutes": 30,
+    })
+    result = evaluate_job_ad(
+        ad,
+        jobs_db,
+        candidate_profile=build_candidate_profile("", []),
+        scores={
+            "professional_match": 100,
+            "requirements_match": 100,
+            "technology_communication": 100,
+            "commute": 100,
+            "deadline_priority": 100,
+        },
+        today=date(2026, 12, 19),
+    )
+
+    match, = result["conditional_requirement_matches"]
+    assert match["status"] == "unknown"
+    assert match["required"] is True
+    assert result["recommendation"] != "SØK"
+
+
+def test_dfo_compensating_experience_requires_verified_equivalence(jobs_db):
+    profile = build_candidate_profile("Arbeidserfaring med SQL.", [])
+    review = assessment(profile, "experience", DFO_OR_TEXT)
+    review["equivalence"] = "UNKNOWN"
+    profile["qualification_assessments"] = [review]
+    ad = advertisement(DFO_OR_TEXT)
+
+    result = evaluate_job_ad(
+        ad,
+        jobs_db,
+        candidate_profile=profile,
+        today=date(2026, 12, 19),
+    )
+    match, = [
+        item for item in result["requirement_matches"]
+        if item["skill"] == DFO_OR_TEXT
+    ]
+    assert match["qualification_status"] == "UNKNOWN"
+
+    review["equivalence"] = "VERIFIED"
+    result = evaluate_job_ad(
+        ad,
+        jobs_db,
+        candidate_profile=profile,
+        today=date(2026, 12, 19),
+    )
+    match, = [
+        item for item in result["requirement_matches"]
+        if item["skill"] == DFO_OR_TEXT
+    ]
+    assert match["qualification_status"] == "VERIFIED"
+
+
+def test_project_section_cannot_satisfy_dfo_experience_alternative(jobs_db):
+    profile = build_candidate_profile(
+        "Utvalgte prosjekter\nProsjekt Alpha\nUtviklet datapipeline med SQL.",
+        [],
+    )
+    project = next(
+        item for item in profile["experience_evidence"]
+        if item["context"] == "PROJECT"
+    )
+    profile["qualification_assessments"] = [{
+        "job_url": URL,
+        "source_text": DFO_OR_TEXT,
+        "alternative_type": "experience",
+        "evidence_id": project["id"],
+        "status": "VERIFIED",
+        "relevance": "VERIFIED",
+        "equivalence": "VERIFIED",
+        "source": "synthetic manual review",
+    }]
+    result = evaluate_job_ad(
+        advertisement(DFO_OR_TEXT),
+        jobs_db,
+        candidate_profile=profile,
+        today=date(2026, 12, 19),
+    )
+
+    match, = [
+        item for item in result["requirement_matches"]
+        if item["skill"] == DFO_OR_TEXT
+    ]
+    assert match["qualification_status"] == "UNKNOWN"
 
 
 def test_mandatory_group_cannot_override_clearance_or_score_safeguards(jobs_db):
