@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 import zipfile
 from pathlib import Path
@@ -253,6 +254,144 @@ def _is_skill_component(
     )
 
 
+_EDUCATION_STATEMENT = re.compile(
+    r"(?:(?P<completion>fullført|påbegynt|avbrutt|ikke fullført)\s+)?"
+    r"(?P<title>bachelorgrad|mastergrad|cand\.mag\.-grad|tilleggsutdanning)"
+    r"(?:\s+i\s+(?P<field>[\w -]+))?\.?",
+    re.IGNORECASE,
+)
+_EXPERIENCE_STATEMENT = re.compile(
+    r"(?P<negation>ingen\s+)?(?P<context>arbeidserfaring|prosjekterfaring)"
+    r"\s+med\s+(?P<area>[\w+#.-]+)\.?",
+    re.IGNORECASE,
+)
+
+
+def _qualification_evidence(
+    cv_text: str, skills: dict, cv_id: str,
+) -> tuple[list[dict], list[dict]]:
+    education = []
+    experience = []
+    lines = cv_text.splitlines()
+    uncertain_education = False
+    uncertain_work = False
+    uncertain_project = False
+
+    for line_number, line in enumerate(lines, 1):
+        statement = line.strip()
+        education_match = _EDUCATION_STATEMENT.fullmatch(statement)
+        if (
+            not education_match
+            and re.search(r"\b(?:utdanning\w*|bachelor\w*|master\w*|cand\.mag\.?)", statement, re.IGNORECASE)
+            and (
+                _NEGATED_EVIDENCE.search(statement)
+                or re.search(r"\bavbrutt\b", statement, re.IGNORECASE)
+            )
+        ):
+            uncertain_education = True
+        if education_match:
+            completion = (education_match.group("completion") or "").casefold()
+            completion_status = {
+                "fullført": "COMPLETED",
+                "påbegynt": "IN_PROGRESS",
+                "avbrutt": "INTERRUPTED",
+            }.get(completion, "UNKNOWN")
+            education.append({
+                "id": f"{cv_id}:education:{line_number}",
+                "degree_title": education_match.group("title"),
+                "education_level": None,
+                "field": education_match.group("field"),
+                "institution": None,
+                "completion_status": completion_status,
+                "status": (
+                    "CONTRADICTED" if completion == "ikke fullført"
+                    else "VERIFIED" if completion else "NOT_VERIFIED"
+                ),
+                "source": {"type": "cv", "line": line_number},
+            })
+
+        experience_match = _EXPERIENCE_STATEMENT.fullmatch(statement)
+        if not experience_match and _NEGATED_EVIDENCE.search(statement):
+            uncertain_work |= bool(re.search(r"\barbeidserfaring\w*", statement, re.IGNORECASE))
+            uncertain_project |= bool(re.search(r"\bprosjekterfaring\w*", statement, re.IGNORECASE))
+        if experience_match:
+            experience.append({
+                "id": f"{cv_id}:experience:{line_number}",
+                "area": experience_match.group("area").rstrip("."),
+                "context": (
+                    "WORK" if experience_match.group("context").casefold()
+                    == "arbeidserfaring" else "PROJECT"
+                ),
+                "start_date": None,
+                "end_date": None,
+                "documented_duration": None,
+                "status": (
+                    "CONTRADICTED" if experience_match.group("negation")
+                    else "VERIFIED"
+                ),
+                "source": {"type": "cv", "line": line_number},
+            })
+
+    uncertain_education_ids = set()
+    for entry in education:
+        identity = (entry["degree_title"].casefold(), (entry["field"] or "").casefold())
+        peers = [
+            item for item in education
+            if item["degree_title"].casefold() == identity[0]
+            and (
+                not item["field"] or not identity[1]
+                or item["field"].casefold() == identity[1]
+            )
+        ]
+        completions = {
+            item["completion_status"] for item in peers
+            if item["completion_status"] != "UNKNOWN"
+        }
+        if (
+            len(completions) > 1
+            or uncertain_education
+            or ("COMPLETED" in completions and any(
+                item["status"] == "CONTRADICTED" for item in peers
+            ))
+        ):
+            uncertain_education_ids.update(item["id"] for item in peers)
+
+    for item in education:
+        if item["id"] in uncertain_education_ids:
+            item["status"] = "UNKNOWN"
+            item["completion_status"] = "UNKNOWN"
+
+    for entry in experience:
+        peers = [
+            item for item in experience
+            if item["area"].casefold() == entry["area"].casefold()
+            and item["context"] == entry["context"]
+        ]
+        if (
+            {item["status"] for item in peers} >= {"VERIFIED", "CONTRADICTED"}
+            or (entry["context"] == "WORK" and uncertain_work)
+            or (entry["context"] == "PROJECT" and uncertain_project)
+        ):
+            for item in peers:
+                item["status"] = "UNKNOWN"
+
+    for skill, evidence in skills.items():
+        if evidence["status"] != "documented":
+            continue
+        experience.append({
+            "id": f"skill:{skill}",
+            "area": skill,
+            "context": "SKILL",
+            "start_date": None,
+            "end_date": None,
+            "documented_duration": None,
+            "status": "VERIFIED",
+            "source": {"type": "skill_evidence"},
+        })
+
+    return education, experience
+
+
 def build_candidate_profile(
     cv_text: str,
     skills: list[str],
@@ -310,6 +449,11 @@ def build_candidate_profile(
                 ],
             }
 
+    cv_id = hashlib.sha256(cv_text.encode("utf-8")).hexdigest()
+    profile["qualification_evidence_version"] = cv_id
+    profile["education_evidence"], profile["experience_evidence"] = _qualification_evidence(
+        cv_text, profile["skills"], cv_id
+    )
     return profile
 
 def classify_skill_evidence(

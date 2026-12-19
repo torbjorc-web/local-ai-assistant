@@ -1767,6 +1767,7 @@ async def evaluate_arbeidsplassen_candidate(
             "required",
             "requirements",
             "unparsed_required",
+            "qualification_groups",
             "preferred",
             "communication",
             "work_tasks",
@@ -1785,6 +1786,16 @@ async def evaluate_arbeidsplassen_candidate(
                 for item in parsed
                 if item not in existing
             ]
+
+        grouped_texts = {
+            group["source_text"]
+            for group in structured_job_ad.get("qualification_groups", [])
+            if group["required"] is True
+        }
+        job_ad["unparsed_required"] = [
+            item for item in job_ad["unparsed_required"]
+            if item not in grouped_texts
+        ]
 
     has_ad_content = (
         isinstance(description, str)

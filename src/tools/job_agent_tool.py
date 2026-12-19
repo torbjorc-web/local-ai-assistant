@@ -50,10 +50,11 @@ def create_job_get_candidate_profile_tool() -> ToolDefinition:
             ) from None
 
         if skills is not None:
-            return build_candidate_profile(
+            profile = build_candidate_profile(
                 cv_text,
                 skills,
             )
+            return {"skills": profile["skills"]}
 
         candidate_profile = build_candidate_profile(
             cv_text,
@@ -218,6 +219,11 @@ def create_job_evaluate_tool(
         known_fields: dict[str, bool] | None = None,
         scores: dict[str, int] | None = None,
     ) -> dict:
+        if candidate_profile is not None:
+            candidate_profile = {
+                key: value for key, value in candidate_profile.items()
+                if key != "qualification_assessments"
+            }
         return evaluate_job_ad(
             job_ad,
             db_path=db_path,

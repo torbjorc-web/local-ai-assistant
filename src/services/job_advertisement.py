@@ -231,7 +231,38 @@ def _qualification_required(item: str, context: bool | None) -> bool | None:
     return context
 
 
+def _education_experience_group(item: str) -> dict | None:
+    basic = re.fullmatch(
+        r"Relevant\s+(?:høyere\s+)?utdanning\s+(eller|og)\s+"
+        r"(tilsvarende\s+)?(?:relevant\s+)?erfaring\.?",
+        item, re.IGNORECASE,
+    )
+    compensating = re.fullmatch(
+        r"Bachelor\s+innen\s+IT,\s*informatikk\s+eller\s+tilsvarende\.\s+"
+        r"Relevant\s+erfaring\s+kan\s+kompensere\s+for\s+"
+        r"manglende\s+formell\s+utdanning\.?",
+        item, re.IGNORECASE,
+    )
+    if not basic and not compensating:
+        return None
+    operator = "AND" if basic and basic.group(1).casefold() == "og" else "OR"
+    return {
+        "operator": operator,
+        "required": True,
+        "alternatives": [
+            {"type": "education"},
+            {"type": "experience", "equivalence_required": bool(
+                compensating or (basic and basic.group(2))
+            )},
+        ],
+        "source_text": item,
+    }
+
+
 def _qualification_clauses(item: str, context: bool | None):
+    if _education_experience_group(item):
+        yield item, _qualification_required(item, context)
+        return
     clauses = re.split(
         r"(?<=[.!?;])\s+|\s+men\s+"
         r"|\s+og\s+(?=(?:du|søker(?:en)?|man|det|stillingen|må)\b)"
@@ -890,7 +921,14 @@ def structure_job_advertisement(text: str) -> dict:
     unparsed = list(dict.fromkeys(
         finn_experience_requirements + observed_unparsed + unclassified_qualifications
     ))
+    groups = []
     for requirement in result["required"]:
+        group = _education_experience_group(requirement)
+        if group:
+            if group not in groups:
+                groups.append(group)
+            unparsed = [item for item in unparsed if item != requirement]
+            continue
         if re.match(
             r"(?:(?:God|Solid|Praktisk)\s+)?erfaring\s+"
             r"(?:med|fra)\s+(?!eller\s+kjennskap\s+til\b)",
@@ -917,5 +955,7 @@ def structure_job_advertisement(text: str) -> dict:
                 unparsed.append(requirement)
     if unparsed:
         result["unparsed_required"] = unparsed
+    if groups:
+        result["qualification_groups"] = groups
 
     return result
