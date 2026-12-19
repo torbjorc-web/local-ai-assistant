@@ -43,6 +43,50 @@ def test_experience_context_and_unknown_duration(text, context):
     assert all(item["documented_duration"] is None for item in evidence)
 
 
+def test_sectioned_cv_records_keep_education_work_and_project_evidence_distinct():
+    cv_text = (
+        "Kjernekompetanse\n"
+        "Data engineering, Python, SQL\n"
+        "Utvalgte prosjekter\n"
+        "Prosjekt Alpha\n"
+        "Utviklet datapipeline med Python og SQL.\n"
+        "Arbeidserfaring\n"
+        "2018 - 2021\n"
+        "2017 - 2019 | https://example.invalid\n"
+        "Systemutvikler\n"
+        "Forvaltet interne datatjenester.\n"
+        "Utdanning\n"
+        "2012–2015\n"
+        "Cand.mag. i informatikk\n"
+        "Teknisk oversikt\n"
+        "Python, SQL, Linux\n"
+    )
+    profile = build_candidate_profile(cv_text, ["Python", "SQL"])
+
+    education, = profile["education_evidence"]
+    assert education["degree_title"].casefold() == "cand.mag."
+    assert education["completion_status"] == "UNKNOWN"
+    assert education["education_level"] is None
+
+    work = [
+        item for item in profile["experience_evidence"]
+        if item["context"] == "WORK"
+    ]
+    projects = [
+        item for item in profile["experience_evidence"]
+        if item["context"] == "PROJECT"
+    ]
+    assert work
+    assert projects
+    assert all(item["documented_duration"] is None for item in work + projects)
+    dated_work, = [item for item in work if item["start_date"]]
+    assert dated_work["start_date"] == "2018"
+    assert dated_work["end_date"] == "2021"
+    assert not any(
+        "example.invalid" in item["area"] for item in work + projects
+    )
+
+
 def test_negated_experience_is_not_positive_evidence():
     profile = build_candidate_profile("Ingen arbeidserfaring med SQL.", ["SQL"])
 

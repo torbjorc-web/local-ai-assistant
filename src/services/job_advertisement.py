@@ -231,6 +231,32 @@ def _qualification_required(item: str, context: bool | None) -> bool | None:
     return context
 
 
+def _conditional_role_requirement(item: str) -> dict | None:
+    years_pattern = "|".join(
+        re.escape(word) for word in sorted(_NUMBER_WORDS, key=len, reverse=True)
+    )
+    match = re.fullmatch(
+        r"(?:For|Ved)\s+innplassering\s+som\s+(?P<level>seniorrådgiver)\s+"
+        r"(?:kreves(?:\s+det)?|krever|må\s+(?:du|søker(?:en)?)\s+ha)\s+"
+        r"(?:minimum|minst)\s+"
+        rf"(?P<years>\d+|{years_pattern})\s+års?\s+"
+        r"relevant\s+arbeidserfaring[.!]?",
+        item,
+        flags=re.IGNORECASE,
+    )
+    if not match:
+        return None
+
+    years = match.group("years").casefold()
+    return {
+        "skill": "relevant arbeidserfaring",
+        "minimum_years": int(years) if years.isdigit() else _NUMBER_WORDS[years],
+        "required": True,
+        "conditional_requirement": True,
+        "applies_to_role_level": match.group("level").casefold(),
+    }
+
+
 def _education_experience_group(item: str) -> dict | None:
     basic = re.fullmatch(
         r"Relevant\s+(?:høyere\s+)?utdanning\s+(eller|og)\s+"
@@ -243,7 +269,16 @@ def _education_experience_group(item: str) -> dict | None:
         r"manglende\s+formell\s+utdanning\.?",
         item, re.IGNORECASE,
     )
-    if not basic and not compensating:
+    higher_education_compensating = re.fullmatch(
+        r"Relevant\s+(?:høyere\s+)?utdanning"
+        r"(?:,\s*minimum\s+bachelorgrad)?\.\s+"
+        r"(?:Lang\s+(?:og\s+)?)?relevant\s+"
+        r"(?:arbeids)?erfaring\s+kan\s+kompensere\s+for\s+"
+        r"utdanningskravet\.?",
+        item,
+        re.IGNORECASE,
+    )
+    if not basic and not compensating and not higher_education_compensating:
         return None
     operator = "AND" if basic and basic.group(1).casefold() == "og" else "OR"
     return {
@@ -252,7 +287,8 @@ def _education_experience_group(item: str) -> dict | None:
         "alternatives": [
             {"type": "education"},
             {"type": "experience", "equivalence_required": bool(
-                compensating or (basic and basic.group(2))
+                compensating or higher_education_compensating
+                or (basic and basic.group(2))
             )},
         ],
         "source_text": item,
@@ -262,6 +298,10 @@ def _education_experience_group(item: str) -> dict | None:
 def _qualification_clauses(item: str, context: bool | None):
     if _education_experience_group(item):
         yield item, _qualification_required(item, context)
+        return
+    conditional = _conditional_role_requirement(item)
+    if conditional:
+        yield item, None
         return
     clauses = re.split(
         r"(?<=[.!?;])\s+|\s+men\s+"
@@ -307,7 +347,9 @@ def _qualification_clauses(item: str, context: bool | None):
         clause = clause.strip(" ,")
         if not clause:
             continue
-        if re.search(_UNCERTAIN_QUALIFICATION, clause, re.IGNORECASE):
+        if _conditional_role_requirement(clause):
+            yield clause, None
+        elif re.search(_UNCERTAIN_QUALIFICATION, clause, re.IGNORECASE):
             yield clause, None
         elif re.search(_NEGATED_QUALIFICATION, clause, re.IGNORECASE):
             affirmative = re.sub(_NEGATED_QUALIFICATION, " ", clause, flags=re.IGNORECASE)
@@ -918,8 +960,26 @@ def structure_job_advertisement(text: str) -> dict:
                 elif required is None and clause not in unclassified_qualifications:
                     unclassified_qualifications.append(clause)
 
+    conditional_requirements = []
+    conditional_sources = set()
+    remaining_unclassified = []
+    for item in unclassified_qualifications:
+        conditional = _conditional_role_requirement(item)
+        if conditional:
+            conditional["source_text"] = item
+            conditional_sources.add(item)
+            if conditional not in conditional_requirements:
+                conditional_requirements.append(conditional)
+        else:
+            remaining_unclassified.append(item)
+
     unparsed = list(dict.fromkeys(
-        finn_experience_requirements + observed_unparsed + unclassified_qualifications
+        finn_experience_requirements
+        + [
+            item for item in observed_unparsed
+            if item not in conditional_sources
+        ]
+        + remaining_unclassified
     ))
     groups = []
     for requirement in result["required"]:
@@ -957,5 +1017,7 @@ def structure_job_advertisement(text: str) -> dict:
         result["unparsed_required"] = unparsed
     if groups:
         result["qualification_groups"] = groups
+    if conditional_requirements:
+        result["conditional_requirements"] = conditional_requirements
 
     return result

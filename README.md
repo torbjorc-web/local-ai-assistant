@@ -408,10 +408,14 @@ assessment; documenting the corresponding skill alone does not satisfy them.
 Extraction is limited to recognized wording and does not establish that every
 qualification was found.
 Some explicitly worded education-and-experience requirements are retained as
-one OR or AND group. Other formulations remain unparsed and unresolved. The
-internal CV profile records only a narrow set of explicit education and work
-or project statements; it does not infer degree equivalence, relevance, or
-experience duration. A degree name alone does not establish completion.
+one OR or AND group, including an explicit statement that relevant work
+experience can compensate for an education requirement. Other formulations
+remain unparsed and unresolved. Level-specific experience conditions are kept
+separate from general mandatory requirements; unclear applicability remains
+unknown. The internal CV profile can record degree titles and distinguish
+sectioned work and project entries, but does not infer degree equivalence,
+relevance, or experience duration from dates. A degree name alone does not
+establish completion.
 
 An internal caller may provide requirement-specific `qualification_assessments`
 in the candidate profile after reviewing the CV and the advertisement. Each
