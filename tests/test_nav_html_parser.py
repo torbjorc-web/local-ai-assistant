@@ -119,6 +119,17 @@ def test_nav_html_extracts_fields_tasks_qualifications_and_unresolved_deadline()
     )["status"] == "unknown"
 
 
+def test_nav_heading_inside_task_item_preserves_single_task():
+    html = (
+        "<h2>Arbeidsoppgaver</h2><ul>"
+        "<li><h3>Drift</h3>Vedlikeholde dataplattformen</li></ul>"
+    )
+
+    result = structure_job_advertisement(html, nav_fragment=True)
+
+    assert result["work_tasks"] == ["Drift Vedlikeholde dataplattformen"]
+
+
 def test_nav_html_uses_employer_and_location_before_position_label():
     html = (
         "<html><body>"

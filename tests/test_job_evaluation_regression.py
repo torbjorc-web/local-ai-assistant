@@ -9,10 +9,796 @@ from types import SimpleNamespace
 import pytest
 
 from src import job_agent
+from src.services.candidate_profile import build_candidate_profile
 from src.services.commute import CommuteResult
+from src.services.job_advertisement import structure_job_advertisement
 
 
 TODAY = date(2026, 12, 19)
+
+
+@pytest.mark.parametrize(("heading", "content", "professional_complete"), [
+    ("Sikkerhetskrav", "<ul><li>Sikkerhetsklarering</li></ul>", True),
+    ("Andre betingelser", "<ul><li>Sikkerhetsklarering</li></ul>", True),
+    ("Praktisk informasjon", "<p>Du må kunne sikkerhetsklareres.</p>", False),
+    ("Arbeidsoppgaver", "<ul><li>Du må fremlegge politiattest.</li></ul>", True),
+    ("Andre forhold", "<ul><li>Førerkort klasse B</li></ul>", True),
+    ("Praktisk informasjon", "<ul><li>Ingen krav om SQL</li><li>Sikkerhetsklarering</li></ul>", True),
+    ("Sikkerhetsklarering", "", True),
+    ("Andre forhold", "<ul><li>Autorisasjon</li></ul>", True),
+    ("Praktisk informasjon", "<p>Du må kunne jobbe natt.</p>", True),
+    ("Vi tilbyr", "<p>Du må være norsk statsborger.</p>", True),
+    ("Andre forhold", "<ul><li>Gyldig pass</li></ul>", True),
+    ("Ukjent emne", "<ul><li>Informasjon foreligger</li></ul>", True),
+    ("Ukjent emne", "<ul><li><h3>Dokumentasjon</h3>Gyldig pass</li></ul>", True),
+    ("Ukjent emne", "<p>Sted</p><p>Drammen</p>", True),
+    ("Andre betingelser", "<p>Azure er en fordel.</p>", True),
+])
+@pytest.mark.parametrize("section_first", [False, True])
+def test_nav_possible_requirements_in_other_sections_remain_unresolved(
+    isolated_data, heading, content, professional_complete, section_first,
+):
+    qualifications = (
+        "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p>"
+        "<ul><li>SQL</li></ul>"
+    )
+    section = f"<h2>{heading}</h2>{content}"
+    description = section + qualifications if section_first else qualifications + section
+    structured = structure_job_advertisement(description, nav_fragment=True)
+    assert {"skill": "SQL", "required": True} in structured["requirements"]
+    assert any(
+        item["section"] == heading and item["text"]
+        for item in structured["requirements_coverage_uncertain"]
+    )
+
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Junior Data Engineer",
+                "company": "Synthetic AS",
+                "location": "Drammen",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "commute_minutes": 30,
+                "communication": ["Opplæring av brukere"],
+                "description": description,
+            }
+
+    result = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        Provider(), isolated_data,
+        candidate_profile=build_candidate_profile("Skills: SQL", ["SQL"]),
+        today=TODAY,
+    ))
+
+    assert {"skill": "SQL", "required": True, "status": "matched"} in result["requirement_matches"]
+    assert result["requirements_coverage_uncertain"] == structured["requirements_coverage_uncertain"]
+    assert result["mandatory_requirements"]["status"] == "unknown"
+    assert result["professional_evaluation"]["complete"] is professional_complete
+    assert result["requirements_match_known"] is False
+    assert result["assessment_status"]["requirements_match"]["status"] == "unknown"
+    assert "requirements_coverage" in result["recommendation_diagnostic"]["unknown_inputs"]
+    assert result["recommendation"] != "SØK"
+    assert not job_agent._complete_evaluation(result)
+
+
+@pytest.mark.parametrize(("heading", "content"), [
+    ("Sikkerhetskrav", "Sikkerhetsklarering"),
+    ("Andre betingelser", "Sikkerhetsklarering"),
+    ("Andre forhold", "Gyldig pass"),
+])
+def test_nav_coverage_remains_unknown_with_bare_sql_list(isolated_data, heading, content):
+    description = (
+        "<h2>Kvalifikasjoner</h2><ul><li>SQL</li></ul>"
+        f"<h2>{heading}</h2><ul><li>{content}</li></ul>"
+    )
+    structured = structure_job_advertisement(description, nav_fragment=True)
+    assert "SQL" in structured["unparsed_required"]
+    assert structured["requirements_coverage_uncertain"][0]["section"] == heading
+
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Junior Data Engineer",
+                "company": "Synthetic AS",
+                "location": "Drammen",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "commute_minutes": 30,
+                "communication": ["Opplæring av brukere"],
+                "description": description,
+            }
+
+    result = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        Provider(), isolated_data,
+        candidate_profile=build_candidate_profile("Skills: SQL", ["SQL"]),
+        today=TODAY,
+    ))
+
+    assert result["mandatory_requirements"]["status"] == "unknown"
+    assert result["recommendation"] != "SØK"
+    assert not job_agent._complete_evaluation(result)
+
+
+@pytest.mark.parametrize("fragment", [
+    "<h2>Ukjent seksjon</h2>",
+    "<h2>Ukjent seksjon</h2><p>&nbsp; — ...</p>",
+    "<h3>Ukjent seksjon</h3>",
+    "<ul><li>SQL<h3>Ukjent seksjon</h3></li></ul>",
+])
+def test_empty_unknown_nav_section_does_not_block_evaluation(isolated_data, fragment):
+    description = (
+        "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p>"
+        + (fragment if fragment.startswith("<ul>") else "<ul><li>SQL</li></ul>" + fragment)
+    )
+    structured = structure_job_advertisement(description, nav_fragment=True)
+    assert {"skill": "SQL", "required": True} in structured["requirements"]
+    assert not structured.get("requirements_coverage_uncertain")
+    assert not structured.get("unparsed_required")
+
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Junior Data Engineer",
+                "company": "Synthetic AS",
+                "location": "Drammen",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "commute_minutes": 30,
+                "communication": ["Opplæring av brukere"],
+                "description": description,
+            }
+
+    result = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        Provider(), isolated_data,
+        candidate_profile=build_candidate_profile("Skills: SQL", ["SQL"]),
+        today=TODAY,
+    ))
+
+    assert result["mandatory_requirements"]["status"] == "matched"
+    assert result["recommendation"] == "SØK"
+    assert job_agent._complete_evaluation(result)
+
+
+def test_nav_title_and_metadata_do_not_create_unknown_section(isolated_data):
+    description = (
+        "<h1>Junior Data Engineer</h1>"
+        "<p>Arbeidsgiver</p><p>Synthetic AS</p><p>Sted</p><p>Drammen</p>"
+        "<p>Søk senest <span>15. januar</span></p>"
+        "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p>"
+        "<ul><li>SQL</li></ul>"
+    )
+    structured = structure_job_advertisement(description, nav_fragment=True)
+    assert not structured.get("requirements_coverage_uncertain")
+    assert {"skill": "SQL", "required": True} in structured["requirements"]
+
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Junior Data Engineer",
+                "company": "Synthetic AS",
+                "location": "Drammen",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "commute_minutes": 30,
+                "communication": ["Opplæring av brukere"],
+                "description": description,
+            }
+
+    result = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        Provider(), isolated_data,
+        candidate_profile=build_candidate_profile("Skills: SQL", ["SQL"]),
+        today=TODAY,
+    ))
+
+    assert result["mandatory_requirements"]["status"] == "matched"
+    assert result["recommendation"] == "SØK"
+    assert job_agent._complete_evaluation(result)
+
+
+@pytest.mark.parametrize("fragment", [
+    "<ul><li>SQL</li></ul><h3>Ukjent seksjon</h3><ul><li>Gyldig pass</li></ul>",
+    "<ul><li>SQL<h3>Ukjent seksjon</h3><ul><li>Gyldig pass</li></ul></li></ul>",
+    "<ul><li>SQL<h3>Ukjent seksjon</h3><ul><li><h4>Dokumentasjon</h4>Gyldig pass</li></ul></li></ul>",
+])
+def test_unknown_nav_subsection_with_content_is_unresolved(isolated_data, fragment):
+    description = (
+        "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p>" + fragment
+    )
+    structured = structure_job_advertisement(description, nav_fragment=True)
+    assert {"skill": "SQL", "required": True} in structured["requirements"]
+    assert any(
+        item["section"] in {"Ukjent seksjon", "Dokumentasjon"}
+        and "Gyldig pass" in item["text"]
+        for item in structured["requirements_coverage_uncertain"]
+    )
+
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Junior Data Engineer",
+                "company": "Synthetic AS",
+                "location": "Drammen",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "commute_minutes": 30,
+                "communication": ["Opplæring av brukere"],
+                "description": description,
+            }
+
+    result = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        Provider(), isolated_data,
+        candidate_profile=build_candidate_profile("Skills: SQL", ["SQL"]),
+        today=TODAY,
+    ))
+
+    assert result["mandatory_requirements"]["status"] == "unknown"
+    assert result["recommendation"] != "SØK"
+    assert not job_agent._complete_evaluation(result)
+
+
+@pytest.mark.parametrize(("heading", "content"), [
+    ("Om oss", "Vi er et lite teknologiselskap."),
+    ("Vi tilbyr", "Fleksibel arbeidstid og gode kolleger."),
+    ("Arbeidsoppgaver", "Utvikle dataløsninger sammen med teamet."),
+    ("Kontaktinformasjon", "Kontakt rekrutterer for spørsmål."),
+    ("Praktisk informasjon", "Kontoret ligger ved stasjonen."),
+    ("Praktisk informasjon", "Du må kontakte oss via e-post."),
+    ("Vi tilbyr", "Vi tilbyr opplæring og sertifisering."),
+    ("Praktisk informasjon", "Du må kontakte oss. Vi tilbyr kurs i språk."),
+])
+def test_nav_informational_sections_do_not_block_evaluation(
+    isolated_data, heading, content,
+):
+    description = (
+        "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p>"
+        "<ul><li>SQL</li></ul>"
+        f"<h2>{heading}</h2><p>{content}</p>"
+    )
+    structured = structure_job_advertisement(description, nav_fragment=True)
+    assert {"skill": "SQL", "required": True} in structured["requirements"]
+    assert not structured.get("requirements_coverage_uncertain")
+    assert not structured.get("unparsed_required")
+
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Junior Data Engineer",
+                "company": "Synthetic AS",
+                "location": "Drammen",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "commute_minutes": 30,
+                "communication": ["Opplæring av brukere"],
+                "description": description,
+            }
+
+    result = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        Provider(), isolated_data,
+        candidate_profile=build_candidate_profile("Skills: SQL", ["SQL"]),
+        today=TODAY,
+    ))
+
+    assert result["mandatory_requirements"]["status"] == "matched"
+    assert result["professional_evaluation"]["complete"] is True
+    assert result["recommendation"] == "SØK"
+    assert job_agent._complete_evaluation(result)
+
+
+@pytest.mark.parametrize("heading", [
+    "Minimumskrav",
+    "Minimumskrav til stillingen",
+    "Krav til stillingen",
+    "Tilleggskrav til rollen",
+    "Absolutte krav",
+])
+@pytest.mark.parametrize("heading_in_list", [True, False])
+def test_nav_mandatory_heading_context_keeps_clearance_unresolved(isolated_data, heading, heading_in_list):
+    optional_section = (
+        f"<ul><li>Azure<h3>{heading}</h3><ul><li>Sikkerhetsklarering</li></ul></li></ul>"
+        if heading_in_list else
+        f"<ul><li>Azure</li></ul><h3>{heading}</h3><ul><li>Sikkerhetsklarering</li></ul>"
+    )
+    description = (
+        "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p>"
+        "<ul><li>Kjennskap til SQL</li></ul>"
+        "<h2>Ønskelige kvalifikasjoner</h2>" + optional_section
+    )
+    structured = structure_job_advertisement(description, nav_fragment=True)
+    assert "Azure" in structured["preferred"]
+    assert "Sikkerhetsklarering" in structured["required"]
+    assert "Sikkerhetsklarering" in structured["unparsed_required"]
+    assert not any("Sikkerhetsklarering" in item for item in structured["preferred"])
+    assert heading not in structured["required"]
+
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Junior Data Engineer",
+                "company": "Synthetic AS",
+                "location": "Drammen",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "commute_minutes": 30,
+                "communication": ["Opplæring av brukere"],
+                "description": description,
+            }
+
+    result = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        Provider(), isolated_data,
+        candidate_profile=build_candidate_profile("Skills: SQL", ["SQL"]),
+        today=TODAY,
+    ))
+
+    assert {"skill": "SQL", "required": True, "status": "matched"} in result["requirement_matches"]
+    assert {
+        "skill": "Sikkerhetsklarering", "required": True, "status": "unknown",
+    } in result["requirement_matches"]
+    assert result["mandatory_requirements"]["status"] == "unknown"
+    assert result["professional_evaluation"]["complete"] is False
+    assert result["recommendation"] != "SØK"
+    assert not job_agent._complete_evaluation(result)
+
+
+@pytest.mark.parametrize("heading", [
+    "Det er ønskelig med",
+    "Ønskelig med",
+    "Det er også ønskelig med",
+])
+@pytest.mark.parametrize("heading_in_list", [True, False])
+def test_nav_optional_heading_context_does_not_make_azure_mandatory(isolated_data, heading, heading_in_list):
+    qualifications = (
+        f"<ul><li>Kjennskap til SQL<h3>{heading}</h3>Kjennskap til Azure</li></ul>"
+        if heading_in_list else
+        f"<ul><li>Kjennskap til SQL</li></ul><h3>{heading}</h3><ul><li>Kjennskap til Azure</li></ul>"
+    )
+    description = (
+        "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p>" + qualifications
+    )
+    structured = structure_job_advertisement(description, nav_fragment=True)
+    assert "Kjennskap til Azure" in structured["preferred"]
+    assert not any("Azure" in item for item in structured["required"])
+    assert heading not in structured["required"]
+
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Junior Data Engineer",
+                "company": "Synthetic AS",
+                "location": "Drammen",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "commute_minutes": 30,
+                "communication": ["Opplæring av brukere"],
+                "description": description,
+            }
+
+    result = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        Provider(), isolated_data,
+        candidate_profile=build_candidate_profile("Skills: SQL", ["SQL"]),
+        today=TODAY,
+    ))
+
+    assert {"skill": "SQL", "required": True, "status": "matched"} in result["requirement_matches"]
+    assert not any(
+        "Azure" in match["skill"] and match["required"]
+        for match in result["requirement_matches"]
+    )
+    assert result["mandatory_requirements"]["status"] == "matched"
+    assert result["professional_evaluation"]["complete"] is True
+    assert result["recommendation"] == "SØK"
+    assert job_agent._complete_evaluation(result)
+
+
+@pytest.mark.parametrize("heading", ["Andre betingelser", "Vurderes særskilt"])
+@pytest.mark.parametrize("heading_in_list", [True, False])
+def test_ambiguous_nav_heading_does_not_hide_possible_clearance(isolated_data, heading, heading_in_list):
+    optional_section = (
+        f"<ul><li>Azure<h3>{heading}</h3><ul><li>Sikkerhetsklarering</li></ul></li></ul>"
+        if heading_in_list else
+        f"<ul><li>Azure</li></ul><h3>{heading}</h3><ul><li>Sikkerhetsklarering</li></ul>"
+    )
+    description = (
+        "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p>"
+        "<ul><li>Kjennskap til SQL</li></ul>"
+        "<h2>Ønskelige kvalifikasjoner</h2>" + optional_section
+    )
+    structured = structure_job_advertisement(description, nav_fragment=True)
+    assert any("overskriftskontekst" in item for item in structured["unparsed_required"])
+    assert heading not in structured["required"]
+
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Junior Data Engineer",
+                "company": "Synthetic AS",
+                "location": "Drammen",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "commute_minutes": 30,
+                "communication": ["Opplæring av brukere"],
+                "description": description,
+            }
+
+    result = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        Provider(), isolated_data,
+        candidate_profile=build_candidate_profile("Skills: SQL", ["SQL"]),
+        today=TODAY,
+    ))
+
+    assert {"skill": "SQL", "required": True, "status": "matched"} in result["requirement_matches"]
+    assert any(
+        "overskriftskontekst" in match["skill"]
+        and match["required"] is True and match["status"] == "unknown"
+        for match in result["requirement_matches"]
+    )
+    assert result["mandatory_requirements"]["status"] == "unknown"
+    assert result["professional_evaluation"]["complete"] is False
+    assert result["recommendation"] != "SØK"
+    assert not job_agent._complete_evaluation(result)
+
+
+@pytest.mark.parametrize(
+    ("optional", "mandatory", "nested"),
+    [
+        ("Azure er en fordel", "Sikkerhetsklarering", False),
+        ("Azure er ønskelig", "Dokumentert erfaring med Windows Server", False),
+        ("Azure er en fordel", "Sikkerhetsklarering", True),
+    ],
+)
+def test_nav_sibling_list_context_does_not_hide_mandatory_requirement(
+    isolated_data, optional, mandatory, nested,
+):
+    child = f"<ul><li>{mandatory}</li></ul>"
+    if nested:
+        child = f"<ul><li>Kjennskap til SQL{child}</li></ul>"
+    description = (
+        "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p>"
+        f"<ul><li>Kjennskap til SQL<ul><li>{optional}</li></ul>"
+        f"{child}</li></ul>"
+    )
+    structured = structure_job_advertisement(description, nav_fragment=True)
+    assert optional in structured["preferred"]
+    assert mandatory in structured["required"]
+    assert mandatory not in structured["preferred"]
+
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Junior Data Engineer",
+                "company": "Synthetic AS",
+                "location": "Drammen",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "commute_minutes": 30,
+                "communication": ["Opplæring av brukere"],
+                "description": description,
+            }
+
+    result = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        Provider(), isolated_data,
+        candidate_profile=build_candidate_profile("Skills: SQL", ["SQL"]),
+        today=TODAY,
+    ))
+
+    assert any(
+        match["skill"] == mandatory and match["required"] is True
+        and match["status"] == "unknown"
+        for match in result["requirement_matches"]
+    )
+    assert result["mandatory_requirements"]["status"] == "unknown"
+    assert result["recommendation"] != "SØK"
+    assert not job_agent._complete_evaluation(result)
+
+
+@pytest.mark.parametrize("items", [
+    "<li>Kjennskap til SQL</li><li>Sikkerhetsklarering",
+    "<li>Kjennskap til SQL<li>Sikkerhetsklarering</ul>",
+    "<li>Kjennskap til SQL</li><li>Du må kunne sikkerhetsklareres",
+    "<li>Kjennskap til SQL</li></ul><p>Sikkerhetsklarering",
+    "<li>Kjennskap til SQL</li></ul><h3>Sikkerhetsklarering",
+])
+def test_incomplete_nav_list_cannot_produce_a_completed_recommendation(
+    isolated_data, items,
+):
+    description = (
+        "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p><ul>" + items
+    )
+
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Junior Data Engineer",
+                "company": "Synthetic AS",
+                "location": "Drammen",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "commute_minutes": 30,
+                "communication": ["Opplæring av brukere"],
+                "description": description,
+            }
+
+    result = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        Provider(), isolated_data,
+        candidate_profile=build_candidate_profile("Skills: SQL", ["SQL"]),
+        today=TODAY,
+    ))
+
+    assert result["mandatory_requirements"]["status"] != "matched"
+    assert result["recommendation"] != "SØK"
+    assert not job_agent._complete_evaluation(result)
+    assert any(
+        match["required"] is True and match["status"] == "unknown"
+        for match in result["requirement_matches"]
+    )
+
+
+@pytest.mark.parametrize("clearance", [
+    "Du må kunne sikkerhetsklareres",
+    "<ul><li>Du må kunne sikkerhetsklareres</li></ul>",
+])
+def test_optional_heading_preserves_mandatory_clearance_end_to_end(isolated_data, clearance):
+    description = (
+        "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p><ul>"
+        "<li>Kjennskap til SQL<h3>Ønskelig</h3>Azure. "
+        f"{clearance}</li></ul>"
+    )
+    structured = structure_job_advertisement(description, nav_fragment=True)
+    assert any("Azure" in item for item in structured["preferred"])
+    assert not any("Azure" in item for item in structured["required"])
+
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Junior Data Engineer",
+                "company": "Synthetic AS",
+                "location": "Drammen",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "commute_minutes": 30,
+                "communication": ["Opplæring av brukere"],
+                "description": description,
+            }
+
+    result = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        Provider(), isolated_data,
+        candidate_profile=build_candidate_profile("Skills: SQL", ["SQL"]),
+        today=TODAY,
+    ))
+
+    assert any(
+        "sikkerhetsklareres" in match["skill"] and match["required"] is True
+        and match["status"] == "unknown"
+        for match in result["requirement_matches"]
+    )
+    assert result["mandatory_requirements"]["status"] == "unknown"
+    assert result["recommendation"] != "SØK"
+    assert not job_agent._complete_evaluation(result)
+
+
+def test_mandatory_heading_in_optional_section_cannot_hide_clearance(isolated_data):
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Junior Data Engineer",
+                "company": "Synthetic AS",
+                "location": "Drammen",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "commute_minutes": 30,
+                "communication": ["Opplæring av brukere"],
+                "description": (
+                    "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p>"
+                    "<ul><li>Kjennskap til SQL</li></ul>"
+                    "<h2>Ønskelige kvalifikasjoner</h2><ul><li>Azure"
+                    "<h3>Krav</h3><ul><li>Sikkerhetsklarering</li>"
+                    "</ul></li></ul>"
+                ),
+            }
+
+    result = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        Provider(), isolated_data,
+        candidate_profile=build_candidate_profile("Skills: SQL", ["SQL"]),
+        today=TODAY,
+    ))
+
+    assert {
+        "skill": "Sikkerhetsklarering", "required": True, "status": "unknown",
+    } in result["requirement_matches"]
+    assert result["mandatory_requirements"]["status"] == "unknown"
+    assert result["recommendation"] != "SØK"
+    assert not job_agent._complete_evaluation(result)
+
+
+def test_nested_nav_list_keeps_clearance_separate_and_unresolved(isolated_data):
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Junior Data Engineer",
+                "company": "Synthetic AS",
+                "location": "Drammen",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "commute_minutes": 30,
+                "communication": ["Opplæring av brukere"],
+                "description": (
+                    "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p>"
+                    "<ul><li>Kjennskap til SQL, som for eksempel:<ul>"
+                    "<li>Du må kunne sikkerhetsklareres</li>"
+                    "<li>SQL Server</li></ul></li></ul>"
+                ),
+            }
+
+    profile = build_candidate_profile("Skills: SQL", ["SQL"])
+    result = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        Provider(), isolated_data, candidate_profile=profile, today=TODAY,
+    ))
+
+    assert {
+        "skill": "Du må kunne sikkerhetsklareres",
+        "status": "unknown",
+        "required": True,
+    } in result["requirement_matches"]
+    assert {"skill": "SQL", "status": "matched", "required": True} in result["requirement_matches"]
+    assert result["mandatory_requirements"]["status"] == "unknown"
+    assert result["recommendation"] != "SØK"
+    assert not job_agent._complete_evaluation(result)
+
+
+def test_nav_heading_inside_list_preserves_requirements_and_context(isolated_data):
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Junior Data Engineer",
+                "company": "Synthetic AS",
+                "location": "Drammen",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "commute_minutes": 30,
+                "description": (
+                    "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p><ul>"
+                    "<li><h3>Erfaring</h3>Du må kunne sikkerhetsklareres</li>"
+                    "<li>Kjennskap til SQL</li></ul>"
+                ),
+            }
+
+    profile = build_candidate_profile("Skills: SQL", ["SQL"])
+    result = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        Provider(), isolated_data, candidate_profile=profile, today=TODAY,
+    ))
+
+    assert any(
+        "sikkerhetsklareres" in match["skill"]
+        and match["required"] is True
+        and match["status"] == "unknown"
+        for match in result["requirement_matches"]
+    )
+    assert {"skill": "SQL", "status": "matched", "required": True} in result["requirement_matches"]
+    assert result["verified"] is True
+    assert result["mandatory_requirements"]["status"] == "unknown"
+    assert result["recommendation"] != "SØK"
+    assert not job_agent._complete_evaluation(result)
+
+
+def test_arbeidsplassen_html_fragment_keeps_mandatory_and_skill_requirements(
+    isolated_data,
+):
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Systemforvalter",
+                "company": "Eksempel AS",
+                "location": "Drammen",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "description": (
+                    "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p>"
+                    "<ul><li>Kjennskap til SQL</li>"
+                    "<li>Kjennskap til Python</li>"
+                    "<li>Nyutdannede kan søke.</li></ul>"
+                    "<h2>Ønskelige kvalifikasjoner</h2><ul>"
+                    "<li>Må dokumentere erfaring med Windows Server</li>"
+                    "<li>Azure er en fordel</li></ul>"
+                ),
+            }
+
+    profile = build_candidate_profile(
+        "Skills: SQL, Python", ["SQL", "Python", "Windows Server", "Azure"]
+    )
+    result = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        Provider(), isolated_data, candidate_profile=profile, today=TODAY,
+    ))
+
+    assert {
+        "skill": "Må dokumentere erfaring med Windows Server",
+        "status": "unknown", "required": True,
+    } in result["requirement_matches"]
+    assert {"skill": "SQL", "status": "matched", "required": True} in result["requirement_matches"]
+    assert {"skill": "Python", "status": "matched", "required": True} in result["requirement_matches"]
+    assert not any(
+        match["skill"] == "Nyutdannede kan søke."
+        for match in result["requirement_matches"]
+    )
+    assert result["seniority"]["status"] == "junior"
+    assert result["mandatory_requirements"]["status"] == "unknown"
+    assert result["professional_evaluation"]["complete"] is False
+    assert result["recommendation"] != "SØK"
+
+
+def test_arbeidsplassen_html_fragment_accepts_new_graduates_without_intro(isolated_data):
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Dataanalytiker",
+                "company": "Eksempel AS",
+                "location": "Oslo",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "description": (
+                    "<h2>Kvalifikasjoner</h2><ul>"
+                    "<li>Nyutdannede kan søke.</li></ul>"
+                ),
+            }
+
+    profile = build_candidate_profile("Skills: SQL", ["SQL"])
+    result = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        Provider(), isolated_data, candidate_profile=profile, today=TODAY,
+    ))
+
+    assert not any(
+        match["skill"] == "Nyutdannede kan søke."
+        for match in result["requirement_matches"]
+    )
+    assert result["seniority"]["status"] == "junior"
+
+
+def test_arbeidsplassen_html_fragment_keeps_conditional_clearance(isolated_data):
+    class Provider:
+        def fetch_job_ad(self, candidate):
+            return {
+                "position": "Systemforvalter",
+                "company": "Eksempel AS",
+                "location": "Drammen",
+                "deadline": "2027-01-15",
+                "url": candidate["url"],
+                "description": (
+                    "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p>"
+                    "<ul><li>Kjennskap til SQL</li></ul>"
+                    "<h2>Øvrig informasjon</h2><p>"
+                    "Stillingen kan på et senere tidspunkt bli underlagt krav om "
+                    "sikkerhetsklarering.</p>"
+                ),
+            }
+
+    profile = build_candidate_profile("Skills: SQL", ["SQL"])
+    result = asyncio.run(job_agent.evaluate_arbeidsplassen_candidate(
+        {"url": "https://arbeidsplassen.nav.no/stillinger/stilling/synthetic"},
+        Provider(), isolated_data, candidate_profile=profile, today=TODAY,
+    ))
+
+    assert any(
+        match.get("conditional_requirement")
+        and "sikkerhetsklarering" in match["skill"]
+        and match["status"] == "unknown"
+        for match in result["requirement_matches"]
+    )
+    assert result["recommendation"] != "SØK"
 
 
 @pytest.fixture

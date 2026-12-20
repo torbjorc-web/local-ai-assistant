@@ -30,7 +30,7 @@ async def ego_read_page(
     }
 
 
-def register_ego_browser_tools(registry: ToolRegistry) -> None:
+def register_ego_browser_tools(registry: ToolRegistry, *, handler=ego_read_page) -> None:
     registry.register(
         ToolDefinition(
             name=EGO_READ_PAGE_TOOL_NAME,
@@ -59,7 +59,7 @@ def register_ego_browser_tools(registry: ToolRegistry) -> None:
                     },
                 },
             },
-            handler=ego_read_page,
+            handler=handler,
             read_only=True,
         )
     )

@@ -31,6 +31,13 @@ jobs:
       - name: Build image for container tests
         run: docker build -t local-ai-assistant-assistant .
 
-      - name: Run tests
+      - name: Run JobAgent network guard tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}/tests
         run: |
-          python -m pytest -v
+          basetemp="$(mktemp -d "${RUNNER_TEMP}/jobagent-network-guard.XXXXXXXX")"
+          python -m pytest -v -p jobagent_network_guard --basetemp="$basetemp" tests/test_jobagent_network_guard.py
+
+      - name: Run remaining tests
+        run: |
+          python -m pytest -v --ignore=tests/test_jobagent_network_guard.py

@@ -92,7 +92,7 @@ def deadline_decision(value, today: date | datetime) -> dict:
 
 
 def seniority_decision(job_ad: dict) -> dict:
-    title = str(job_ad.get("position") or "").casefold()
+    title = str(job_ad.get("position") or "").strip().casefold()
     required = job_ad.get("required")
     texts = [
         item.casefold()
@@ -106,6 +106,27 @@ def seniority_decision(job_ad: dict) -> dict:
         for text in texts
     )
     mixed_adviser = "rådgiver/seniorrådgiver" in title
+    compound_role = r"[^\W\d_]+"
+    senior_prefix = r"senior(?!itet(?:s|\b)|er\b)"
+    junior_prefix = r"junior(?!itet(?:s|\b)|er\b)"
+    mixed_senior_junior = bool(re.match(
+        rf"^(?:{senior_prefix}(?:{compound_role})?"
+        rf"(?:\s*/\s*|\s+(?:og|eller)\s+)"
+        rf"{junior_prefix}(?:{compound_role})?"
+        rf"|{junior_prefix}(?:{compound_role})?"
+        rf"(?:\s*/\s*|\s+(?:og|eller)\s+)"
+        rf"{senior_prefix}(?:{compound_role})?)\b",
+        title,
+    ))
+    senior_title = bool(re.match(
+        rf"^{senior_prefix}(?:[\s-]+\S|{compound_role}\b)",
+        title,
+    ))
+    junior_title = bool(re.match(
+        rf"^(?:{junior_prefix}(?:[\s-]+\S|{compound_role}\b)"
+        r"|nyutdannet[\s-]+\S)",
+        title,
+    ))
 
     extensive_years = any(
         isinstance(item, dict)
@@ -133,6 +154,16 @@ def seniority_decision(job_ad: dict) -> dict:
         for text in texts
     )
 
+    if mixed_senior_junior:
+        if junior_open and not (extensive_years or senior_requirement or strategic_management):
+            return {
+                "status": "junior",
+                "reason": "Blandet senior- og juniorstilling åpner for nyutdannede.",
+            }
+        return {
+            "status": "unknown",
+            "reason": "Blandet senior- og juniorstilling krever individuell vurdering.",
+        }
     if mixed_adviser and junior_open and (
         extensive_years
         or strategic_management
@@ -145,6 +176,8 @@ def seniority_decision(job_ad: dict) -> dict:
             "status": "unknown",
             "reason": "Annonsen har motstridende opplysninger om ansiennitet.",
         }
+    if senior_title and not mixed_adviser:
+        return {"status": "senior", "reason": "Stillingstittelen angir seniornivå."}
     if (extensive_years or senior_requirement or strategic_management) and not (
         mixed_adviser and junior_open
     ):
@@ -152,6 +185,8 @@ def seniority_decision(job_ad: dict) -> dict:
             "status": "senior",
             "reason": "Krav eller lederansvar tilsier et seniornivå.",
         }
+    if junior_title:
+        return {"status": "junior", "reason": "Stillingstittelen angir juniornivå."}
     if junior_open:
         return {"status": "junior", "reason": "Annonsen åpner for nyutdannede."}
     if any(re.search(r"\b(?:to|tre|fire|[2-4])\s+års?\s+relevant\s+erfaring\b", text) for text in texts):
