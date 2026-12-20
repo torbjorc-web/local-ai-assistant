@@ -68,6 +68,145 @@ def assert_exclusion(result, category, expected_status):
     assert isinstance(entry.get("reason"), str) and entry["reason"].strip()
 
 
+def test_mixed_senior_junior_title_preserves_junior_option(jobs_db):
+    result = evaluate(
+        jobs_db,
+        position="Senior / Junior Data Engineer",
+        required=["Nyutdannede kan søke."],
+        requirements=[{"skill": "SQL", "minimum_years": 5, "required": True}],
+    )
+
+    seniority = decision(result, "seniority")
+    assert seniority["status"] in {"junior", "unknown"}
+    assert "junior" in seniority["reason"].casefold()
+    assert result["continue_evaluation"] is True
+    assert result["requirement_matches"][0]["status"] == "unknown"
+    assert result["recommendation"] != "SØK"
+
+
+def test_mixed_senior_junior_title_allows_qualified_junior(jobs_db):
+    result = evaluate(
+        jobs_db,
+        position="Senior / Junior Data Engineer",
+        required=["Nyutdannede kan søke."],
+    )
+
+    assert decision(result, "seniority")["status"] == "junior"
+    assert result["mandatory_requirements"]["status"] == "matched"
+    assert result["recommendation"] == "SØK"
+
+
+@pytest.mark.parametrize("title", [
+    "Senior / Junior Data Engineer",
+    "Junior / Senior Data Engineer",
+    "Senior og junior utvikler",
+])
+def test_mixed_senior_junior_title_without_graduate_text_is_not_excluded(title):
+    decision = seniority_decision({"position": title, "required": []})
+    assert decision["status"] == "unknown"
+    assert "junior" in decision["reason"].casefold()
+
+
+def test_compound_senior_title_takes_precedence_over_graduate_text(jobs_db):
+    result = evaluate(
+        jobs_db,
+        position="Seniorutvikler",
+        required=["Nyutdannede kan søke."],
+        requirements=[{"skill": "SQL", "minimum_years": 5, "required": True}],
+    )
+
+    assert_exclusion(result, "seniority", "senior")
+    assert result["requirement_matches"][0]["status"] == "unknown"
+    assert result["mandatory_requirements"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("title", [
+    "Senior / Juniorutvikler",
+    "Senior eller juniorutvikler",
+    "Juniorutvikler / Seniorutvikler",
+])
+def test_mixed_compound_title_keeps_junior_alternative(jobs_db, title):
+    result = evaluate(
+        jobs_db,
+        position=title,
+        requirements=[{"skill": "SQL", "minimum_years": 5, "required": True}],
+    )
+
+    assert decision(result, "seniority")["status"] in {"junior", "unknown"}
+    assert "junior" in decision(result, "seniority")["reason"].casefold()
+    assert result["continue_evaluation"] is True
+    assert result["requirement_matches"][0]["status"] == "unknown"
+    assert result["recommendation"] != "SØK"
+
+
+def test_senior_programmer_title_takes_precedence_over_graduate_text(jobs_db):
+    result = evaluate(
+        jobs_db,
+        position="Seniorprogrammerer",
+        requirements=[{"skill": "SQL", "minimum_years": 5, "required": True}],
+    )
+
+    assert_exclusion(result, "seniority", "senior")
+    assert result["requirement_matches"][0]["status"] == "unknown"
+    assert result["mandatory_requirements"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("title", [
+    "Seniorprosjektleder",
+    "Seniorplattformarkitekt",
+])
+def test_general_compound_senior_title_takes_precedence_over_graduate_text(jobs_db, title):
+    result = evaluate(
+        jobs_db,
+        position=title,
+        requirements=[{"skill": "SQL", "minimum_years": 5, "required": True}],
+    )
+
+    assert_exclusion(result, "seniority", "senior")
+    assert result["requirement_matches"][0]["status"] == "unknown"
+    assert result["mandatory_requirements"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("title", [
+    "Senior / Juniorplattformutvikler",
+    "Juniorplattformutvikler / Seniorplattformutvikler",
+    "Senior og juniorprosjektleder",
+])
+def test_general_mixed_compound_title_preserves_junior_alternative(jobs_db, title):
+    result = evaluate(
+        jobs_db,
+        position=title,
+        requirements=[{"skill": "SQL", "minimum_years": 5, "required": True}],
+    )
+
+    assert decision(result, "seniority")["status"] in {"junior", "unknown"}
+    assert "junior" in decision(result, "seniority")["reason"].casefold()
+    assert result["continue_evaluation"] is True
+    assert result["requirement_matches"][0]["status"] == "unknown"
+    assert result["recommendation"] != "SØK"
+
+
+@pytest.mark.parametrize("title", ["Juniorprosjektleder", "Juniorplattformutvikler"])
+def test_general_compound_junior_title_is_recognized_without_graduate_text(title):
+    assert seniority_decision({"position": title, "required": []})["status"] == "junior"
+
+
+def test_general_mixed_compound_title_without_graduate_text_is_not_excluded():
+    result = seniority_decision({
+        "position": "Senior / Juniorplattformutvikler", "required": [],
+    })
+    assert result["status"] == "unknown"
+    assert "junior" in result["reason"].casefold()
+
+
+@pytest.mark.parametrize("title", [
+    "Senioritet og lønn",
+    "Assistent til seniorprosjektleder",
+])
+def test_seniority_words_or_other_people_do_not_define_job_level(title):
+    assert seniority_decision({"position": title, "required": []})["status"] == "unknown"
+
+
 @pytest.mark.parametrize(
     ("title", "required", "description", "expected"),
     [

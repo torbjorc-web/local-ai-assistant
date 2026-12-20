@@ -106,8 +106,27 @@ def seniority_decision(job_ad: dict) -> dict:
         for text in texts
     )
     mixed_adviser = "rådgiver/seniorrådgiver" in title
-    senior_title = bool(re.match(r"^senior(?:[\s-]+\S|rådgiver\b)", title))
-    junior_title = bool(re.match(r"^(?:junior|nyutdannet)[\s-]+\S", title))
+    compound_role = r"[^\W\d_]+"
+    senior_prefix = r"senior(?!itet(?:s|\b)|er\b)"
+    junior_prefix = r"junior(?!itet(?:s|\b)|er\b)"
+    mixed_senior_junior = bool(re.match(
+        rf"^(?:{senior_prefix}(?:{compound_role})?"
+        rf"(?:\s*/\s*|\s+(?:og|eller)\s+)"
+        rf"{junior_prefix}(?:{compound_role})?"
+        rf"|{junior_prefix}(?:{compound_role})?"
+        rf"(?:\s*/\s*|\s+(?:og|eller)\s+)"
+        rf"{senior_prefix}(?:{compound_role})?)\b",
+        title,
+    ))
+    senior_title = bool(re.match(
+        rf"^{senior_prefix}(?:[\s-]+\S|{compound_role}\b)",
+        title,
+    ))
+    junior_title = bool(re.match(
+        rf"^(?:{junior_prefix}(?:[\s-]+\S|{compound_role}\b)"
+        r"|nyutdannet[\s-]+\S)",
+        title,
+    ))
 
     extensive_years = any(
         isinstance(item, dict)
@@ -135,6 +154,16 @@ def seniority_decision(job_ad: dict) -> dict:
         for text in texts
     )
 
+    if mixed_senior_junior:
+        if junior_open and not (extensive_years or senior_requirement or strategic_management):
+            return {
+                "status": "junior",
+                "reason": "Blandet senior- og juniorstilling åpner for nyutdannede.",
+            }
+        return {
+            "status": "unknown",
+            "reason": "Blandet senior- og juniorstilling krever individuell vurdering.",
+        }
     if mixed_adviser and junior_open and (
         extensive_years
         or strategic_management

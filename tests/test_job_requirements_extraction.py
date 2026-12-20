@@ -99,6 +99,177 @@ def test_nav_list_sections_extract_tasks_and_classify_qualifications(nav_list_de
     assert not any(item["skill"] == "Java" for item in result["requirements"])
 
 
+def test_nested_nav_list_inherits_optional_context_but_keeps_explicit_mandatory():
+    result = structure_job_advertisement(
+        "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p><ul>"
+        "<li>Kjennskap til SQL</li><li>Det er ønskelig med:<ul>"
+        "<li>Azure</li><li>Du må kunne sikkerhetsklareres</li>"
+        "</ul></li></ul>",
+        nav_fragment=True,
+    )
+
+    assert "Azure" in result["preferred"]
+    assert "Azure" not in result["required"]
+    assert "Du må kunne sikkerhetsklareres" in result["required"]
+    assert "Du må kunne sikkerhetsklareres" in result["unparsed_required"]
+
+
+def test_optional_nested_item_does_not_make_parent_requirement_optional():
+    result = structure_job_advertisement(
+        "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p><ul>"
+        "<li>Kjennskap til SQL<ul><li>Azure er en fordel</li></ul></li>"
+        "</ul>",
+        nav_fragment=True,
+    )
+
+    assert {"skill": "SQL", "required": True} in result["requirements"]
+    assert "Azure er en fordel" in result["preferred"]
+
+
+def test_optional_nested_item_does_not_become_required_by_parent():
+    result = structure_job_advertisement(
+        "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p><ul>"
+        "<li>Du må ha kjennskap til SQL<ul>"
+        "<li>Azure er en fordel</li></ul></li></ul>",
+        nav_fragment=True,
+    )
+
+    assert "Du må ha kjennskap til SQL" in result["required"]
+    assert not any(
+        item["skill"] == "Azure" and item["required"]
+        for item in result["requirements"]
+    )
+    assert not any("Azure" in item for item in result["required"])
+    assert "Azure er en fordel" in result["preferred"]
+
+
+@pytest.mark.parametrize("heading_in_list", [True, False])
+def test_nav_heading_can_itself_contain_a_mandatory_requirement(heading_in_list):
+    qualifications = (
+        "<ul><li><h3>Du må kunne sikkerhetsklareres</h3></li>"
+        "<li>Kjennskap til SQL</li></ul>"
+        if heading_in_list else
+        "<h3>Du må kunne sikkerhetsklareres</h3><ul><li>Kjennskap til SQL</li></ul>"
+    )
+    result = structure_job_advertisement(
+        "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p>"
+        + qualifications,
+        nav_fragment=True,
+    )
+
+    assert "Du må kunne sikkerhetsklareres" in result["unparsed_required"]
+    assert {"skill": "SQL", "required": True} in result["requirements"]
+
+
+def test_nav_sibling_subheadings_between_lists_set_separate_contexts():
+    result = structure_job_advertisement(
+        "<h2>Ønskelige kvalifikasjoner</h2><ul><li>Azure</li></ul>"
+        "<h3>Minimumskrav</h3><ul><li>Sikkerhetsklarering</li></ul>"
+        "<h3>Det er ønskelig med</h3><ul><li>Python</li></ul>",
+        nav_fragment=True,
+    )
+
+    assert "Azure" in result["preferred"]
+    assert "Python" in result["preferred"]
+    assert "Sikkerhetsklarering" in result["required"]
+    assert "Sikkerhetsklarering" in result["unparsed_required"]
+
+
+def test_incomplete_nav_qualification_heading_is_unresolved():
+    result = structure_job_advertisement(
+        "<h2>Kvalifikasjoner", nav_fragment=True,
+    )
+
+    assert any("Ufullstendig HTML" in item for item in result["unparsed_required"])
+
+
+@pytest.mark.parametrize("heading", ["Ønskelig", "Ønskelige kvalifikasjoner"])
+def test_nav_optional_heading_inside_item_sets_context_without_becoming_a_requirement(heading):
+    result = structure_job_advertisement(
+        "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p><ul>"
+        f"<li>Kjennskap til SQL<h3>{heading}</h3>Azure"
+        "<ul><li>Python</li><li>Du må kunne sikkerhetsklareres</li></ul>"
+        "</li></ul>",
+        nav_fragment=True,
+    )
+
+    assert {"skill": "SQL", "required": True} in result["requirements"]
+    assert heading not in result["required"]
+    assert "Azure" in result["preferred"]
+    assert "Python" in result["preferred"]
+    assert not any("Azure" in item or "Python" in item for item in result["required"])
+    assert "Du må kunne sikkerhetsklareres" in result["unparsed_required"]
+
+
+@pytest.mark.parametrize("heading", ["Krav", "Obligatoriske kvalifikasjoner", "Påkrevd"])
+def test_nav_mandatory_heading_inside_optional_item_sets_context(heading):
+    result = structure_job_advertisement(
+        "<h2>Ønskelige kvalifikasjoner</h2><ul>"
+        f"<li>Azure<h3>{heading}</h3>"
+        "<ul><li>Sikkerhetsklarering</li></ul></li></ul>",
+        nav_fragment=True,
+    )
+
+    assert "Azure" in result["preferred"]
+    assert heading not in result["required"]
+    assert "Sikkerhetsklarering" in result["unparsed_required"]
+    assert not any("Sikkerhetsklarering" in item for item in result["preferred"])
+
+
+def test_nearest_nav_heading_controls_context_without_affecting_siblings():
+    result = structure_job_advertisement(
+        "<h2>Ønskelige kvalifikasjoner</h2><ul><li>Azure"
+        "<h3>Minimumskrav</h3><ul><li>Sikkerhetsklarering</li></ul>"
+        "<h3>Det er ønskelig med</h3><ul><li>Python</li></ul></li>"
+        "<li>Kubernetes</li></ul>",
+        nav_fragment=True,
+    )
+
+    assert "Sikkerhetsklarering" in result["required"]
+    assert "Sikkerhetsklarering" in result["unparsed_required"]
+    assert all(item in result["preferred"] for item in ("Azure", "Python", "Kubernetes"))
+    assert not any(
+        item in requirement
+        for item in ("Azure", "Python", "Kubernetes")
+        for requirement in result["required"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("items", "mandatory", "optional"),
+    [
+        ("<li>Azure er en fordel</li><li>Sikkerhetsklarering</li>",
+         "Sikkerhetsklarering", "Azure er en fordel"),
+        ("<li>Det er ønskelig med:<ul><li>Azure</li>"
+         "<li>Du må kunne sikkerhetsklareres</li></ul></li>",
+         "Du må kunne sikkerhetsklareres", "Azure"),
+        ("<li>Kjennskap til SQL<ul><li>Azure er en fordel</li></ul>"
+         "<ul><li>Sikkerhetsklarering</li></ul></li>",
+         "Sikkerhetsklarering", "Azure er en fordel"),
+        ("<li>Kjennskap til SQL<ul><li>Azure er ønskelig</li></ul>"
+         "<ul><li>Kjennskap til SQL<ul><li>Sikkerhetsklarering</li>"
+         "</ul></li></ul></li>",
+         "Sikkerhetsklarering", "Azure er ønskelig"),
+        ("<li>Kjennskap til SQL<ul><li>Azure er en fordel</li>"
+         "<li>Sikkerhetsklarering</li></ul></li>",
+         "Sikkerhetsklarering", "Azure er en fordel"),
+        ("<li><h3>Ønskelig</h3>Azure</li><li>Sikkerhetsklarering</li>",
+         "Sikkerhetsklarering", "Azure"),
+    ],
+)
+def test_nav_qualification_context_is_scoped_to_its_list_item(items, mandatory, optional):
+    result = structure_job_advertisement(
+        "<h2>Kvalifikasjoner</h2><p>Vi søker deg som har:</p>"
+        f"<ul>{items}</ul>",
+        nav_fragment=True,
+    )
+
+    assert mandatory in result["required"]
+    assert not any(mandatory in item for item in result["preferred"])
+    assert optional in result["preferred"]
+    assert not any(optional in item for item in result["required"])
+
+
 def test_nav_negated_examples_do_not_create_skill_requirements(nav_list_description):
     result = structure_job_advertisement(
         nav_list_description.replace(

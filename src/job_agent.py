@@ -1773,6 +1773,7 @@ async def evaluate_arbeidsplassen_candidate(
             "required",
             "requirements",
             "unparsed_required",
+            "requirements_coverage_uncertain",
             "qualification_groups",
             "conditional_requirements",
             "preferred",

@@ -237,6 +237,11 @@ def evaluate_job_ad(
             )
         },
     }
+    coverage_uncertain = job_ad.get("requirements_coverage_uncertain", [])
+    if not isinstance(coverage_uncertain, list):
+        raise ValueError("requirements_coverage_uncertain must be a list.")
+    if coverage_uncertain:
+        result["requirements_coverage_uncertain"] = coverage_uncertain
 
     result["technology_communication"] = (
         calculate_technology_communication_match(job_ad)
@@ -353,9 +358,9 @@ def evaluate_job_ad(
             )
         )
         result["requirements_match_known"] = (
-            bool(mandatory_matches) and is_requirements_match_known(
-                requirement_match
-            )
+            not coverage_uncertain
+            and bool(mandatory_matches)
+            and is_requirements_match_known(requirement_match)
         )
 
         result["requirement_matches"] = requirement_matches
@@ -449,6 +454,7 @@ def evaluate_job_ad(
         unresolved_professional = (
             (["work_tasks"] if unknown_responsibilities else [])
             + (["mandatory_requirements"] if unknown_mandatory else [])
+            + (["requirements_coverage"] if coverage_uncertain else [])
         )
         if unresolved_professional and result.get("recommendation") != "STYR UNNA":
             result["job_score"] = None
@@ -549,7 +555,7 @@ def evaluate_job_ad(
         match for match in result.get("requirement_matches", [])
         if match.get("required") is True
     ]
-    mandatory_known = bool(mandatory) and all(
+    mandatory_known = not coverage_uncertain and bool(mandatory) and all(
         match.get("status") == "matched" for match in mandatory
     )
     result["mandatory_requirements"] = {
@@ -561,6 +567,8 @@ def evaluate_job_ad(
             if not assess_qualifications
             else "Kravene ble ikke vurdert fordi kandidatprofilen mangler."
             if candidate_profile is None
+            else "Kravdekningen er uavklart."
+            if coverage_uncertain
             else "Obligatoriske krav mangler eller er ikke dokumentert."
         ),
         "matches": mandatory,
@@ -576,10 +584,14 @@ def evaluate_job_ad(
             ),
         },
         "requirements_match": {
-            "status": "known" if result["requirements_match"] is not None else "unknown",
+            "status": (
+                "known"
+                if result["requirements_match"] is not None and not coverage_uncertain
+                else "unknown"
+            ),
             "reason": (
                 "Identifiserte obligatoriske krav er dokumentert."
-                if result["requirements_match"] is not None
+                if result["requirements_match"] is not None and not coverage_uncertain
                 else "Obligatoriske krav er ikke tilstrekkelig avklart."
             ),
         },

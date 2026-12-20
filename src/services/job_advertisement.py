@@ -69,9 +69,13 @@ class _NavJobAdvertisementHTMLParser(HTMLParser):
         self.visible_parts = []
         self.work_tasks = []
         self.qualification_sections = []
+        self.other_sections = []
+        self.current_other_section = None
+        self.other_section_list_owner = None
         self.personal_attribute_sections = []
         self.current_section = None
         self.current_qualification = None
+        self.qualification_heading_level = None
         self.current_personal_attributes = None
         self.heading_tag = None
         self.heading_parts = []
@@ -93,18 +97,32 @@ class _NavJobAdvertisementHTMLParser(HTMLParser):
         if self.in_related_listings:
             return
 
+        if self.current_other_section is not None and tag in {"p", "dt", "dd", "li"}:
+            self.current_other_section["parts"].append("\n")
         if tag in self._HEADING_TAGS:
+            if not self.list_stack or self.list_stack[-1]["section"] == "qualifications":
+                self.current_other_section = None
+                self.other_section_list_owner = None
             self.heading_tag = tag
             self.heading_parts = []
+            if self.list_stack and self.list_stack[-1]["section"] == "qualifications":
+                self.list_stack[-1]["parts"].append("\n")
+                self.list_stack[-1]["direct_parts"].append("\n")
         elif tag in {"p", "dt", "dd"}:
-            self.block_stack.append({"tag": tag, "parts": []})
+            self.block_stack.append({
+                "tag": tag, "parts": [], "section": self.current_section,
+            })
         elif tag in {"ul", "ol"}:
             context = ""
-            if not self.list_stack and self.current_section == "qualifications":
+            if self.list_stack and self.current_section == "qualifications":
+                parent = self.list_stack[-1]
+                context = " ".join([parent["context"], *parent["direct_parts"]])
+            elif not self.list_stack and self.current_section == "qualifications":
                 context = " ".join(self.current_qualification["pending_context"])
                 self.current_qualification["pending_context"] = []
             self.list_context_stack.append(context)
         elif tag == "li":
+            self.visible_parts.append("\n")
             context = self.list_context_stack[-1] if self.list_context_stack else ""
             if (
                 not self.list_context_stack
@@ -117,8 +135,11 @@ class _NavJobAdvertisementHTMLParser(HTMLParser):
                 self.current_qualification["pending_context"] = []
             self.list_stack.append({
                 "parts": [],
+                "direct_parts": [],
+                "children": [],
                 "section": self.current_section,
                 "context": context,
+                "qualification_section": self.current_qualification,
                 "personal_section": self.current_personal_attributes,
             })
 
@@ -131,8 +152,39 @@ class _NavJobAdvertisementHTMLParser(HTMLParser):
                     break
             return
 
+        if self.current_other_section is not None and tag in {"p", "dt", "dd", "li"}:
+            self.current_other_section["parts"].append("\n")
         if tag in self._HEADING_TAGS and self.heading_tag == tag:
-            self._set_heading(" ".join(self.heading_parts))
+            if self.list_stack:
+                if self.list_stack[-1]["section"] == "qualifications":
+                    list_item = self.list_stack[-1]
+                    heading = " ".join(self.heading_parts).strip(" :")
+                    heading_context = _qualification_heading_context(heading)
+                    if heading_context is not None:
+                        parent = (
+                            self.list_stack[-2] if len(self.list_stack) > 1 else None
+                        )
+                        self._record_list_item(list_item, parent)
+                        list_item["parts"].clear()
+                        list_item["direct_parts"].clear()
+                        list_item["children"].clear()
+                        list_item["context"] += (
+                            " vi søker deg som har" if heading_context
+                            else " det er ønskelig"
+                        )
+                    elif heading and (
+                        _qualification_required(heading, None) is not None
+                        or _conditional_role_requirement(heading)
+                        or _conditional_security_requirement(heading)
+                    ):
+                        for parts in (list_item["parts"], list_item["direct_parts"]):
+                            parts.extend([heading, "\n"])
+                    elif heading:
+                        self._start_other_section(
+                            heading, qualification_subheading=True, owner=list_item
+                        )
+            else:
+                self._set_heading(" ".join(self.heading_parts), tag)
             self.heading_tag = None
             self.heading_parts = []
             self.visible_parts.append("\n")
@@ -140,21 +192,12 @@ class _NavJobAdvertisementHTMLParser(HTMLParser):
 
         if tag == "li" and self.list_stack:
             list_item = self.list_stack.pop()
+            if self.other_section_list_owner is list_item:
+                self.current_other_section = None
+                self.other_section_list_owner = None
             self.visible_parts.append("\n")
-            item = " ".join(list_item["parts"]).strip()
-            if not item:
-                return
-            if self.list_stack:
-                self.list_stack[-1]["parts"].append(item)
-                return
-            if list_item["section"] == "tasks":
-                self.work_tasks.append(item)
-            elif list_item["section"] == "qualifications":
-                self.current_qualification["items"].append(
-                    (item, list_item["context"])
-                )
-            elif list_item["section"] == "personal_attributes":
-                list_item["personal_section"]["items"].append(item)
+            parent = self.list_stack[-1] if self.list_stack else None
+            self._record_list_item(list_item, parent)
             return
 
         if tag in {"ul", "ol"} and self.list_context_stack:
@@ -194,10 +237,15 @@ class _NavJobAdvertisementHTMLParser(HTMLParser):
         self.visible_parts.append(text)
         if self.heading_tag:
             self.heading_parts.append(text)
+        elif self.current_other_section is not None:
+            self.current_other_section["parts"].append(text)
         if self.block_stack:
             self.block_stack[-1]["parts"].append(text)
-        if self.list_stack:
+        if self.list_stack and not (
+            self.heading_tag and self.list_stack[-1]["section"] == "qualifications"
+        ):
             self.list_stack[-1]["parts"].append(text)
+            self.list_stack[-1]["direct_parts"].append(text)
         elif (
             self.current_section == "qualifications"
             and not self.heading_tag
@@ -205,9 +253,57 @@ class _NavJobAdvertisementHTMLParser(HTMLParser):
         ):
             self.current_qualification["pending_context"].append(text)
 
-    def _set_heading(self, heading):
+    def _record_list_item(self, list_item, parent):
+        items = [
+            item.strip()
+            for item in " ".join(list_item["parts"]).split("\n")
+            if item.strip()
+        ]
+        if list_item["section"] == "qualifications" and list_item["children"]:
+            direct_items = [
+                item.strip()
+                for item in " ".join(list_item["direct_parts"]).split("\n")
+                if item.strip()
+            ]
+            default = _qualification_context(
+                list_item["qualification_section"]["heading"], None
+            )
+            context = _qualification_context(list_item["context"], default)
+            direct_statuses = {
+                _qualification_required(item, context) for item in direct_items
+            }
+            if any(
+                _qualification_required(
+                    child, _qualification_context(child_context, default)
+                ) not in direct_statuses
+                for child, child_context in list_item["children"]
+            ):
+                items = direct_items
+        for item in items:
+            if parent:
+                parent["parts"].append(item)
+                if list_item["section"] != "qualifications":
+                    continue
+                parent["children"].append((item, list_item["context"]))
+            if list_item["section"] == "tasks":
+                self.work_tasks.append(item)
+            elif list_item["section"] == "qualifications":
+                list_item["qualification_section"]["items"].append(
+                    (item, list_item["context"])
+                )
+            elif list_item["section"] == "personal_attributes":
+                list_item["personal_section"]["items"].append(item)
+
+    def _set_heading(self, heading, tag):
         heading = " ".join(heading.split()).strip(" :")
         normalized = heading.casefold()
+        level = int(tag[1])
+        is_qualification_subheading = (
+            self.current_section == "qualifications"
+            and self.qualification_heading_level is not None
+            and level > self.qualification_heading_level
+        )
+        unknown_qualification_subheading = False
         if normalized == "lignende annonser":
             self.in_related_listings = True
             self.current_section = None
@@ -230,19 +326,59 @@ class _NavJobAdvertisementHTMLParser(HTMLParser):
             self.personal_attribute_sections.append(
                 self.current_personal_attributes
             )
-        elif re.search(r"kvalifikasjon|kompetanse", normalized):
+        elif (
+            re.search(r"kvalifikasjon|kompetanse", normalized)
+            or _qualification_heading_context(heading) is not None
+        ):
             self.current_section = "qualifications"
             self.current_personal_attributes = None
+            if not is_qualification_subheading:
+                self.qualification_heading_level = level
             self.current_qualification = {
                 "heading": heading,
                 "items": [],
                 "pending_context": [],
             }
             self.qualification_sections.append(self.current_qualification)
+        elif is_qualification_subheading:
+            if (
+                _qualification_required(heading, None) is not None
+                or _conditional_role_requirement(heading)
+                or _conditional_security_requirement(heading)
+            ):
+                self.current_qualification["items"].append((heading, ""))
+            elif heading:
+                unknown_qualification_subheading = True
         else:
             self.current_section = None
             self.current_qualification = None
             self.current_personal_attributes = None
+
+        if unknown_qualification_subheading:
+            self._start_other_section(heading, qualification_subheading=True)
+        elif self.current_section in (None, "tasks") and not self.in_related_listings:
+            self._start_other_section(
+                heading,
+                document_title=(
+                    tag == "h1" and not self.other_sections
+                    and not self.qualification_sections
+                ),
+            )
+        else:
+            self.current_other_section = None
+
+    def _start_other_section(
+        self, heading, *, qualification_subheading=False, owner=None,
+        document_title=False,
+    ):
+        self.current_other_section = {
+            "section": heading,
+            "parts": [],
+            "qualification_subheading": qualification_subheading,
+            "document_title": document_title,
+        }
+        self.other_sections.append(self.current_other_section)
+        self.other_section_list_owner = owner
 
     def _value_after(self, labels):
         for index, value in enumerate(self.blocks[:-1]):
@@ -252,6 +388,39 @@ class _NavJobAdvertisementHTMLParser(HTMLParser):
 
     def result(self):
         visible_text = " ".join(self.visible_parts)
+        uncertain_sections = []
+        uncertain_qualification_headings = []
+        for section in self.other_sections:
+            heading = section["section"]
+            text = " ".join(section["parts"]).strip()
+            if _nav_section_may_contain_requirements(
+                heading, text, allow_title_metadata=section["document_title"]
+            ) or (
+                _nav_section_may_contain_requirements(
+                    "", heading, unknown_is_uncertain=False
+                )
+                and (not text or _affirmative_qualification_clauses(text))
+            ):
+                uncertain_sections.append({"section": heading, "text": text or heading})
+                if section["qualification_subheading"]:
+                    uncertain_qualification_headings.append(heading)
+        incomplete_qualifications = (
+            any(item["section"] == "qualifications" for item in self.list_stack)
+            or any(block["section"] == "qualifications" for block in self.block_stack)
+            or bool(
+                self.list_context_stack and self.current_section == "qualifications"
+            )
+            or bool(
+                self.heading_tag
+                and (
+                    self.current_section == "qualifications"
+                    or re.search(
+                        r"kvalifikasjon|kompetanse",
+                        " ".join(self.heading_parts), re.IGNORECASE,
+                    )
+                )
+            )
+        )
         deadline = self._value_after({"søknadsfrist"})
         if deadline is None:
             match = re.search(
@@ -268,6 +437,8 @@ class _NavJobAdvertisementHTMLParser(HTMLParser):
             not self.work_tasks
             and not self.qualification_sections
             and not self.personal_attribute_sections
+            and not incomplete_qualifications
+            and not uncertain_sections
         ):
             return None
 
@@ -294,14 +465,18 @@ class _NavJobAdvertisementHTMLParser(HTMLParser):
             "deadline": deadline,
             "work_tasks": self.work_tasks,
             "qualification_sections": self.qualification_sections,
+            "uncertain_qualification_headings": uncertain_qualification_headings,
+            "requirements_coverage_uncertain": uncertain_sections,
             "personal_attribute_sections": self.personal_attribute_sections,
             "visible_text": visible_text,
+            "incomplete_qualifications": incomplete_qualifications,
         }
 
 
 def _extract_nav_html_advertisement(text: str, *, allow_fragment: bool = False) -> dict | None:
     parser = _NavJobAdvertisementHTMLParser()
     parser.feed(text)
+    parser.close()
     result = parser.result()
     if not result or (
         not allow_fragment and (not result["position"] or not result["company"])
@@ -464,7 +639,29 @@ def _affirmative_qualification_clauses(item: str) -> list[str]:
     ]
 
 
+def _qualification_heading_context(heading: str) -> bool | None:
+    if re.fullmatch(
+        r"(?:(?:(?:minimums|tilleggs|hoved|grunn)?krav"
+        r"|(?:absolutte?|obligatoriske?|nødvendige)\s+krav)"
+        r"(?:\s+(?:til|for)\s+"
+        r"(?:stillingen|rollen|søker(?:en)?|kandidaten|kvalifikasjoner))?"
+        r"|påkrevd|obligatorisk(?:e)?(?:\s+kvalifikasjoner)?)",
+        heading, re.IGNORECASE,
+    ):
+        return True
+    if re.fullmatch(
+        r"(?:(?:det\s+er(?:\s+også)?\s+)?ønskelig(?:e)?|ønskede)"
+        r"(?:\s+(?:med|at|kvalifikasjoner))?",
+        heading, re.IGNORECASE,
+    ):
+        return False
+    return None
+
+
 def _qualification_context(text: str, default: bool | None) -> bool | None:
+    heading_context = _qualification_heading_context(text.strip(" :"))
+    if heading_context is not None:
+        return heading_context
     markers = sorted(
         [(marker.start(), True) for marker in re.finditer(
             _REQUIRED_QUALIFICATION, text, re.IGNORECASE
@@ -489,6 +686,85 @@ def _qualification_required(item: str, context: bool | None) -> bool | None:
     if re.search(r"\bbør\b", affirmative, re.IGNORECASE):
         return None
     return context
+
+
+def _nav_section_may_contain_requirements(
+    heading: str, text: str, *, unknown_is_uncertain: bool = True,
+    allow_title_metadata: bool = False,
+) -> bool:
+    if not any(character.isalnum() for character in text):
+        return False
+    informational_heading = re.fullmatch(
+        r"om\s+oss|vi\s+tilbyr|arbeidsoppgaver|arbeidsoppgåver|"
+        r"kontaktinformasjon|praktisk\s+informasjon",
+        heading, re.IGNORECASE,
+    )
+    metadata_items = [line.strip() for line in text.splitlines() if line.strip()]
+    metadata_labels = {"stillingstittel", "stilling", "arbeidsgiver", "sted", "søknadsfrist"}
+    metadata_only = bool(metadata_items)
+    index = 0
+    while metadata_only and index < len(metadata_items):
+        if re.fullmatch(
+            r"søk\s+senest\s+(?:(?:mandag|tirsdag|onsdag|torsdag|fredag|"
+            r"lørdag|søndag)\s+)?(?:\d{4}-\d{2}-\d{2}|\d{1,2}\.\s*"
+            r"(?:\d{1,2}\.\s*\d{2,4}|[a-zæøå]+(?:\s+\d{4})?))\.?",
+            metadata_items[index], re.IGNORECASE,
+        ):
+            index += 1
+        elif (
+            metadata_items[index].casefold().rstrip(":") in metadata_labels
+            and index + 1 < len(metadata_items)
+        ):
+            index += 2
+        else:
+            metadata_only = False
+    if (
+        unknown_is_uncertain and not informational_heading
+        and not (allow_title_metadata and metadata_only)
+    ):
+        return True
+    clauses = [
+        clause
+        for line in text.splitlines()
+        for clause in _affirmative_qualification_clauses(line)
+        if clause.strip() and _qualification_required(clause, None) is not False
+    ]
+    if not clauses:
+        return False
+    return bool(
+        re.search(r"krav|betingelse|forutsetning", heading, re.IGNORECASE)
+    ) or any(
+        re.search(
+            r"\b(?:sikkerhetsklarering|sikkerhetsklareres|sikkerhetsklarert|"
+            r"klareres|politiattest)\b",
+            clause, re.IGNORECASE,
+        )
+        or (
+            re.search(
+                r"\b(?:erfaring|utdanning|kompetanse|sertifisering|"
+                r"førerkort|statsborgerskap|språk|autorisasjon|sertifikat|"
+                r"arbeidstillatelse|godkjenning|fagbrev|vitnemål)\b",
+                clause, re.IGNORECASE,
+            )
+            and (
+                not informational_heading
+                or _qualification_required(clause, None) is True
+            )
+        )
+        or (
+            not informational_heading
+            and _qualification_required(clause, None) is True
+        )
+        or (
+            _qualification_required(clause, None) is True
+            and re.search(
+                r"\b(?:må|skal)\s+(?:kunne|ha|være|beherske|dokumentere|"
+                r"fremlegge|oppfylle|bestå|arbeide|jobbe)\b",
+                clause, re.IGNORECASE,
+            )
+        )
+        for clause in clauses
+    )
 
 
 def _conditional_role_requirement(item: str) -> dict | None:
@@ -1104,6 +1380,18 @@ def structure_job_advertisement(text: str, *, nav_fragment: bool = False) -> dic
             )
 
     if nav_advertisement is not None:
+        if nav_advertisement["requirements_coverage_uncertain"]:
+            result["requirements_coverage_uncertain"] = (
+                nav_advertisement["requirements_coverage_uncertain"]
+            )
+        if nav_advertisement["incomplete_qualifications"]:
+            unclassified_qualifications.append(
+                "Ufullstendig HTML i kvalifikasjoner krever manuell vurdering."
+            )
+        for heading in nav_advertisement["uncertain_qualification_headings"]:
+            unclassified_qualifications.append(
+                f"Uavklart overskriftskontekst: {heading}"
+            )
         for field in ("position", "company", "location", "deadline"):
             if nav_advertisement[field]:
                 result[field] = nav_advertisement[field]

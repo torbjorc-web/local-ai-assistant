@@ -470,7 +470,17 @@ the original text is retained as an unresolved requirement for manual assessment
 Experience requirements in these sections remain unknown for manual
 assessment; documenting the corresponding skill alone does not satisfy them.
 Extraction is limited to recognized wording and does not establish that every
-qualification was found.
+qualification was found. Nested NAV list items are also assessed separately,
+so an explicit mandatory requirement is not satisfied by its parent item.
+An unfinished NAV qualification list, paragraph or heading is reported as
+unresolved and cannot by itself produce a completed evaluation.
+An unrecognized NAV qualification subheading is also reported as unresolved
+unless it explicitly states a qualification.
+Unknown NAV sections with substantive content leave requirements coverage
+unresolved, with the section and its text retained for manual assessment.
+Known informational sections do not do so automatically. Empty unknown
+sections do not block evaluation unless the heading itself signals a requirement.
+The evaluation of identified skills remains separate from coverage uncertainty.
 Some explicitly worded education-and-experience requirements are retained as
 one OR or AND group, including an explicit statement that relevant work
 experience can compensate for an education requirement. Other formulations
@@ -501,10 +511,10 @@ unknown matches, seniority, commuting and energy suitability; an unknown
 commute is not verified. The report's completed count still requires verified
 eligibility and does not turn an incomplete evaluation into a recommendation.
 An explicit senior job title is classified as senior and not prioritized by
-the current filter; mixed adviser-level titles are handled separately. When
-seniority is the only exclusion, qualification evidence is still assessed
-independently. The job title does not establish that the candidate lacks
-experience or that an experience requirement is satisfied.
+the current filter; mixed adviser-level and senior/junior titles are handled
+separately. When seniority is the only exclusion, qualification evidence is
+still assessed independently. The job title does not establish that the
+candidate lacks experience or that an experience requirement is satisfied.
 Explicitly negated or conflicting CV evidence is treated as unknown, not as a
 confirmed skill; the text-based matcher cannot resolve every possible phrasing.
 The separate professional-completeness count means that at least one identified
