@@ -4,6 +4,12 @@ import re
 from html.parser import HTMLParser
 
 
+_NEW_GRADUATES = re.compile(
+    r"Nyutdannede\s+(?:kan|oppfordres\s+til\s+å)\s+søke[.!]?",
+    re.IGNORECASE,
+)
+
+
 def _find_job_postings(value):
     if isinstance(value, list):
         for item in value:
@@ -71,6 +77,7 @@ class _NavJobAdvertisementHTMLParser(HTMLParser):
         self.heading_parts = []
         self.block_stack = []
         self.list_stack = []
+        self.list_context_stack = []
         self.ignored_stack = []
         self.in_related_listings = False
 
@@ -91,9 +98,19 @@ class _NavJobAdvertisementHTMLParser(HTMLParser):
             self.heading_parts = []
         elif tag in {"p", "dt", "dd"}:
             self.block_stack.append({"tag": tag, "parts": []})
-        elif tag == "li":
+        elif tag in {"ul", "ol"}:
             context = ""
             if not self.list_stack and self.current_section == "qualifications":
+                context = " ".join(self.current_qualification["pending_context"])
+                self.current_qualification["pending_context"] = []
+            self.list_context_stack.append(context)
+        elif tag == "li":
+            context = self.list_context_stack[-1] if self.list_context_stack else ""
+            if (
+                not self.list_context_stack
+                and not self.list_stack
+                and self.current_section == "qualifications"
+            ):
                 context = " ".join(
                     self.current_qualification["pending_context"]
                 )
@@ -118,10 +135,12 @@ class _NavJobAdvertisementHTMLParser(HTMLParser):
             self._set_heading(" ".join(self.heading_parts))
             self.heading_tag = None
             self.heading_parts = []
+            self.visible_parts.append("\n")
             return
 
         if tag == "li" and self.list_stack:
             list_item = self.list_stack.pop()
+            self.visible_parts.append("\n")
             item = " ".join(list_item["parts"]).strip()
             if not item:
                 return
@@ -138,7 +157,12 @@ class _NavJobAdvertisementHTMLParser(HTMLParser):
                 list_item["personal_section"]["items"].append(item)
             return
 
+        if tag in {"ul", "ol"} and self.list_context_stack:
+            self.list_context_stack.pop()
+            return
+
         if tag in {"p", "dt", "dd"}:
+            self.visible_parts.append("\n")
             for index in range(len(self.block_stack) - 1, -1, -1):
                 if self.block_stack[index]["tag"] == tag:
                     block = self.block_stack.pop(index)
@@ -275,11 +299,13 @@ class _NavJobAdvertisementHTMLParser(HTMLParser):
         }
 
 
-def _extract_nav_html_advertisement(text: str) -> dict | None:
+def _extract_nav_html_advertisement(text: str, *, allow_fragment: bool = False) -> dict | None:
     parser = _NavJobAdvertisementHTMLParser()
     parser.feed(text)
     result = parser.result()
-    if not result or not result["position"] or not result["company"]:
+    if not result or (
+        not allow_fragment and (not result["position"] or not result["company"])
+    ):
         return None
     return result
 
@@ -646,6 +672,26 @@ def _html_qualification_items(
                 yield from _qualification_clauses(item, context_required)
 
 
+def _append_example_skills(result: dict, item: str) -> None:
+    examples = re.search(r"\bfor\s+eksempel\s+(.+)$", item, flags=re.IGNORECASE)
+    if examples and not re.search(
+        r"\b(?:ikke|ingen|uten|aldri)\b", item, re.IGNORECASE
+    ):
+        for skill in re.split(
+            r"\s*,\s*|\s+og\s+|\s+eller\s+", examples.group(1),
+            flags=re.IGNORECASE,
+        ):
+            skill = skill.strip().rstrip(".")
+            if re.fullmatch(
+                r"[A-Za-z][A-Za-z0-9.+#-]*"
+                r"(?:\s+[A-Za-z][A-Za-z0-9.+#-]*){0,2}",
+                skill,
+            ):
+                entry = {"skill": skill, "required": False}
+                if entry not in result["requirements"]:
+                    result["requirements"].append(entry)
+
+
 def _extract_observed_list_sections(
     result: dict, description: str, *, nav: bool
 ) -> list[str]:
@@ -698,25 +744,7 @@ def _extract_observed_list_sections(
                     _append_html_qualification(result, item)
                 if re.match(r"erfaring\s+(?:med|fra)\b", item, flags=re.IGNORECASE):
                     unparsed.append(item)
-                examples = re.search(
-                    r"\bfor\s+eksempel\s+(.+)$", item, flags=re.IGNORECASE
-                )
-                if examples and not re.search(
-                    r"\b(?:ikke|ingen|uten|aldri)\b", item, re.IGNORECASE
-                ):
-                    for skill in re.split(
-                        r"\s*,\s*|\s+og\s+|\s+eller\s+", examples.group(1),
-                        flags=re.IGNORECASE,
-                    ):
-                        skill = skill.strip().rstrip(".")
-                        if re.fullmatch(
-                            r"[A-Za-z][A-Za-z0-9.+#-]*"
-                            r"(?:\s+[A-Za-z][A-Za-z0-9.+#-]*){0,2}",
-                            skill,
-                        ):
-                            entry = {"skill": skill, "required": False}
-                            if entry not in result["requirements"]:
-                                result["requirements"].append(entry)
+                _append_example_skills(result, item)
             else:
                 unparsed.append(item)
 
@@ -739,7 +767,7 @@ def _extract_observed_list_sections(
     return unparsed
 
 
-def structure_job_advertisement(text: str) -> dict:
+def structure_job_advertisement(text: str, *, nav_fragment: bool = False) -> dict:
     result = {
         "position": None,
         "company": None,
@@ -756,7 +784,8 @@ def structure_job_advertisement(text: str) -> dict:
 
     job_posting = _extract_json_ld_job_posting(text)
     nav_advertisement = (
-        _extract_nav_html_advertisement(text) if job_posting is None else None
+        _extract_nav_html_advertisement(text, allow_fragment=nav_fragment)
+        if job_posting is None else None
     )
 
     if job_posting:
@@ -1095,6 +1124,9 @@ def structure_job_advertisement(text: str) -> dict:
                             result["preferred"].append(requirement_text)
                     elif required is True:
                         _append_html_qualification(result, requirement_text)
+                        _append_example_skills(result, requirement_text)
+                    elif _NEW_GRADUATES.fullmatch(requirement_text):
+                        _append_html_qualification(result, requirement_text)
                     else:
                         unclassified_qualifications.append(requirement_text)
 
@@ -1337,11 +1369,7 @@ def structure_job_advertisement(text: str) -> dict:
             requirement, flags=re.IGNORECASE,
         ) and requirement not in unparsed:
             unparsed.append(requirement)
-        if re.fullmatch(
-            r"Nyutdannede\s+(?:kan|oppfordres\s+til\s+å)\s+søke[.!]?",
-            requirement,
-            flags=re.IGNORECASE,
-        ):
+        if _NEW_GRADUATES.fullmatch(requirement):
             continue
         parsed = {"required": [], "requirements": []}
         _append_html_qualification(

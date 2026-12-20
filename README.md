@@ -378,6 +378,70 @@ Set `verified_discovery_domains` in `data/job_search.toml` to explicitly allow
 employer domains and their subdomains. Without it, unknown domains are rejected;
 supported FINN and NAV sources remain available.
 
+JobAgent uses its existing browser, NAV and search clients by default. Set
+`JOBAGENT_READONLY_NETWORK_ENABLED=true` explicitly to select the experimental
+read-only JobAgent clients described below. The value is case-insensitive and
+surrounding whitespace is ignored. An unset, empty or other value leaves the
+existing clients in use; unrecognized values produce a warning. The setting
+does not affect other agents.
+
+The opt-in advertisement reader fetches static HTML without launching
+a browser or executing page scripts. It permits HTTPS GET/HEAD only for FINN
+job advertisements, FINN job searches with a single `q` parameter, and NAV job
+advertisement UUID paths. Unknown hosts, other paths and advertisement query
+strings are rejected, including on redirects. DNS IPv4 answers must all be public;
+IPv6 is not used. The connection uses a validated IP address with TLS verification for the
+original host. Cookies, credentials, proxy settings and browser storage are not
+used. Sites requiring JavaScript and other employer domains cannot currently
+be read, even when discovery allows them.
+
+When enabled, the JobAgent tool registry also uses this reader for `ego_read_page`; the
+general-purpose Ego Bridge is unchanged and still executes page scripts for
+other agents. The opt-in JobAgent NAV feed client permits GET only on the
+allowlisted HTTPS feed and public-token endpoints, validates and pins public
+IPv4 addresses, and rejects redirects. It does not use a configured private
+feed token; if required, it obtains the public feed token anonymously.
+
+The opt-in JobAgent SearXNG client permits only GET `/search` on `localhost:8080`,
+`127.0.0.1:8080`, or `searxng:8080`, with the supported search parameters.
+The Docker hostname must resolve exclusively to private IPv4 addresses; the
+connection uses a validated address. HTTP does not authenticate the service, and
+this client policy does not constrain the SearXNG server's own outbound
+requests. Optional Entur commuting lookups also use a separate network path.
+These restrictions do not establish read-only access for an entire JobAgent run.
+
+### Offline isolation tests
+
+`compose.jobagent-offline.yml` is a test-only setup, not a live dry-run
+configuration. SearXNG has `network_mode: none`; the test container shares that
+network namespace and can reach only its loopback services. The only configured
+search engine returns synthetic results. Entur and email are disabled, the
+profile is synthetic, and no production database or secrets are mounted.
+SearXNG may try to update its rule lists on startup; the offline network prevents
+those attempts from reaching external services.
+
+The Compose file pins two locally available image IDs. It does not pull or
+build them; a different machine must first supply and review those exact images.
+Before starting the test containers, use a unique Compose project name, create
+them with `--pull never`, and inspect their effective network modes, image IDs,
+read-only mounts, capabilities, environment and port bindings. Verify that the
+test container shares the network namespace of the `network_mode: none`
+SearXNG container. Do not execute negative network tests if that check fails.
+The tests in `tests/test_jobagent_offline_isolation.py` verify the actual
+container namespace and simulated search; the other JobAgent regressions can
+run inside the test container with `tests/jobagent_network_guard.py`.
+
+After the inspection, the isolation tests can be run with:
+
+```shell
+docker compose -p jobagent-offline-safety-92e89b1d -f compose.jobagent-offline.yml start
+docker compose -p jobagent-offline-safety-92e89b1d -f compose.jobagent-offline.yml exec -T tests python -m pytest -p no:cacheprovider --basetemp=/tmp/jobagent-offline-check -q tests/test_jobagent_offline_isolation.py
+```
+
+This offline setup does not establish a safe path to real search engines.
+A future live dry-run needs a separately enforced and verified outbound policy;
+do not attach these containers to a network to bypass the restriction.
+
 Direct FINN searches and discovered FINN result-page fallbacks share a limit of
 24 page requests per daily run, with up to four slots reserved for distinct
 fallback pages. NAV candidates with unknown commuting suitability proceed to
@@ -436,6 +500,11 @@ being treated as satisfied. Evaluation results include explicit reasons for
 unknown matches, seniority, commuting and energy suitability; an unknown
 commute is not verified. The report's completed count still requires verified
 eligibility and does not turn an incomplete evaluation into a recommendation.
+An explicit senior job title is classified as senior and not prioritized by
+the current filter; mixed adviser-level titles are handled separately. When
+seniority is the only exclusion, qualification evidence is still assessed
+independently. The job title does not establish that the candidate lacks
+experience or that an experience requirement is satisfied.
 Explicitly negated or conflicting CV evidence is treated as unknown, not as a
 confirmed skill; the text-based matcher cannot resolve every possible phrasing.
 The separate professional-completeness count means that at least one identified

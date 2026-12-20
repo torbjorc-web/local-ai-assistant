@@ -207,6 +207,12 @@ def evaluate_job_ad(
     continue_evaluation = (
         not duplicate and history_status != "incomplete" and not exclusion_reasons
     )
+    assess_qualifications = continue_evaluation or (
+        not duplicate
+        and history_status != "incomplete"
+        and bool(exclusion_reasons)
+        and all(reason["code"] == "seniority" for reason in exclusion_reasons)
+    )
     if existing_job is None and history_status == "possible_repost":
         existing_job = {
             "match_type": "possible_repost",
@@ -249,7 +255,7 @@ def evaluate_job_ad(
         )
 
     if (
-        continue_evaluation
+        assess_qualifications
         and candidate_profile is None
         and "JOB_AGENT_CV_PATH" in os.environ
     ):
@@ -264,7 +270,7 @@ def evaluate_job_ad(
         )
 
     if (
-        continue_evaluation
+        assess_qualifications
         and candidate_profile is not None
     ):
         conditional_matches = _conditional_requirement_matches(job_ad)
@@ -465,6 +471,13 @@ def evaluate_job_ad(
                 "unknown_inputs": unknown_filters,
             }
 
+        if not continue_evaluation:
+            result["recommendation"] = None
+            result["recommendation_diagnostic"] = {
+                "status": "excluded",
+                "reason": "seniority_not_prioritized",
+            }
+
         result["professional_match_known"] = (
             bool(mandatory_matches) and is_professional_match_known(
                 requirement_match
@@ -524,7 +537,7 @@ def evaluate_job_ad(
         "complete": False,
         "reason": (
             "Kompetansen ble ikke vurdert på grunn av historikk eller filtre."
-            if not continue_evaluation
+            if not assess_qualifications
             else "Kompetansen ble ikke vurdert fordi kandidatprofilen mangler."
         ),
         "evidence": [],
@@ -545,7 +558,7 @@ def evaluate_job_ad(
             "Alle identifiserte obligatoriske krav er dokumentert."
             if mandatory_known
             else "Kravene ble ikke vurdert på grunn av historikk eller filtre."
-            if not continue_evaluation
+            if not assess_qualifications
             else "Kravene ble ikke vurdert fordi kandidatprofilen mangler."
             if candidate_profile is None
             else "Obligatoriske krav mangler eller er ikke dokumentert."

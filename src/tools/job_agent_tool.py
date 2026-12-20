@@ -16,6 +16,9 @@ from src.services.candidate_profile import (
     read_cv_text,
 )
 from src.tools.registry import ToolDefinition
+from src.services.ego_browser import EgoBrowserService
+from src.services.job_network import create_job_search_service, readonly_network_enabled
+from src.services.job_readonly_reader import ReadOnlyJobPageReader
 from src.web_search import WebSearchService
 
 
@@ -100,16 +103,13 @@ def create_job_verify_advertisement_tool(
     page_reader=None,
 ) -> ToolDefinition:
     from src.job_agent import structure_job_page
-    from src.services import EgoBrowserService
 
     async def job_verify_advertisement(
         url: str,
     ) -> dict:
-        reader = (
-            page_reader
-            if page_reader is not None
-            else EgoBrowserService()
-        )
+        reader = page_reader
+        if reader is None:
+            reader = ReadOnlyJobPageReader() if readonly_network_enabled() else EgoBrowserService()
 
         try:
             page = await reader.read_page(url)
@@ -166,11 +166,13 @@ def create_job_find_advertisement_tool(
 ) -> ToolDefinition:
     from src.job_agent import find_job_advertisement
 
-    service = (
-        search_service
-        if search_service is not None
-        else WebSearchService(max_results=10)
-    )
+    service = search_service
+    if service is None:
+        service = (
+            create_job_search_service(max_results=10)
+            if readonly_network_enabled()
+            else WebSearchService(max_results=10)
+        )
 
     async def job_find_advertisement(
         position: str,

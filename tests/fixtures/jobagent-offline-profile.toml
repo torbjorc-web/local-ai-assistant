@@ -1,0 +1,13 @@
+preferred_roles = [
+  "data engineer",
+  "dataanalyse",
+  "systemforvalter",
+  "applikasjonsforvalter",
+  "Power BI",
+  "Microsoft 365",
+  "Azure",
+  "product data specialist",
+]
+preferred_locations = ["Drammen", "Asker", "Oslo"]
+excluded_locations = ["Østfold"]
+max_commute_minutes = 65

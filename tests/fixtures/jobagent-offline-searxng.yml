@@ -1,0 +1,16 @@
+use_default_settings:
+  engines:
+    keep_only: []
+
+search:
+  formats: [json]
+
+server:
+  secret_key: "offline-synthetic-test-only-not-a-secret"
+  limiter: false
+
+engines:
+  - name: synthetic jobs
+    engine: jobagent_offline_test
+    shortcut: synthetic
+    disabled: false

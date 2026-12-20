@@ -1,0 +1,82 @@
+name: jobagent-offline-safety-92e89b1d
+
+services:
+  searxng:
+    image: sha256:7d1e975e820c560e7779ed6b6e60d813027211b43114f2cc2b41ce4b065f5f23
+    network_mode: none
+    user: "977:977"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,mode=1777
+      - /etc/searxng:rw,nosuid,nodev,noexec,uid=977,gid=977
+      - /var/cache/searxng:rw,nosuid,nodev,noexec,uid=977,gid=977
+    entrypoint: ["/usr/local/searxng/.venv/bin/granian"]
+    command: ["searx.webapp:app"]
+    environment:
+      SEARXNG_SETTINGS_PATH: /test/settings.yml
+      GRANIAN_HOST: 127.0.0.1
+      GRANIAN_PORT: "8080"
+    volumes:
+      - type: bind
+        source: ./tests/fixtures/jobagent-offline-searxng.yml
+        target: /test/settings.yml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./tests/fixtures/jobagent_offline_test.py
+        target: /usr/local/searxng/searx/engines/jobagent_offline_test.py
+        read_only: true
+        bind:
+          create_host_path: false
+
+  tests:
+    image: sha256:5f0c5fdce2be9eec2eefff98436589e222c6e86485acca42999765509391ba13
+    network_mode: service:searxng
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,mode=1777
+    working_dir: /app
+    command: ["sleep", "infinity"]
+    environment:
+      HOME: /tmp
+      PYTHONPATH: /app
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+      JOBAGENT_OFFLINE_TEST_CONTAINER: "1"
+      JOB_AGENT_DB_PATH: /tmp/synthetic-jobs.db
+      JOB_AGENT_COMMUTE_ENABLED: "false"
+      JOB_REPORT_EMAIL_ENABLED: "false"
+      SEARXNG_URL: http://127.0.0.1:8080
+    volumes:
+      - type: bind
+        source: ./src
+        target: /app/src
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./tests
+        target: /app/tests
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./compose.jobagent-offline.yml
+        target: /app/compose.jobagent-offline.yml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./tests/fixtures/jobagent-offline-profile.toml
+        target: /app/data/job_search.toml
+        read_only: true
+        bind:
+          create_host_path: false

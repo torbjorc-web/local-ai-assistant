@@ -19,6 +19,12 @@ from src.services.ego_browser import (
     EgoBrowserResponseError,
     EgoBrowserService,
 )
+from src.services.job_readonly_reader import ReadOnlyJobPageReader
+from src.services.job_network import (
+    create_job_search_service,
+    open_nav_request,
+    readonly_network_enabled,
+)
 from src.services.job_database import connect_read_only, find_job_by_url, normalize_job_url
 from src.services.job_filters import (
     deadline_decision,
@@ -1751,7 +1757,7 @@ async def evaluate_arbeidsplassen_candidate(
     if isinstance(description, str) and description.strip():
         with measure("advertisement_parsing"):
             structured_job_ad = structure_job_advertisement(
-                description,
+                description, nav_fragment=True,
             )
 
         for field in (
@@ -1768,6 +1774,7 @@ async def evaluate_arbeidsplassen_candidate(
             "requirements",
             "unparsed_required",
             "qualification_groups",
+            "conditional_requirements",
             "preferred",
             "communication",
             "work_tasks",
@@ -1900,18 +1907,21 @@ def create_job_agent_runtime(
     db_path=None,
     arbeidsplassen_provider=None,
 ) -> JobAgentRuntime:
+    readonly_network = readonly_network_enabled()
     if search_service is None:
-        search_service = WebSearchService()
+        search_service = create_job_search_service() if readonly_network else WebSearchService()
 
     if page_reader is None:
-        page_reader = EgoBrowserService()
+        page_reader = ReadOnlyJobPageReader() if readonly_network else EgoBrowserService()
 
     if db_path is None:
         db_path = os.environ["JOB_AGENT_DB_PATH"]
 
     if arbeidsplassen_provider is None:
         arbeidsplassen_provider = (
-            ArbeidsplassenJobProvider()
+            ArbeidsplassenJobProvider(opener=open_nav_request, token="")
+            if readonly_network
+            else ArbeidsplassenJobProvider()
         )
 
     if not callable(getattr(page_reader, "read_page", None)):
@@ -2480,6 +2490,7 @@ async def run_daily_job_workflow(
                     )
                 )
         except (
+            EgoBrowserError,
             RuntimeError,
             OSError,
             JSONDecodeError,

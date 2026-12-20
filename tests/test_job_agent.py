@@ -4166,21 +4166,22 @@ def test_job_agent_registry_includes_verify_advertisement(tmp_path):
     assert "job_verify_advertisement" in registry.names()
 
 
+@pytest.mark.parametrize("enabled", [False, True])
 def test_job_find_advertisement_tool_uses_more_search_results_by_default(
-    monkeypatch,
+    monkeypatch, enabled,
 ):
     import src.tools.job_agent_tool as module
 
+    monkeypatch.setenv("JOBAGENT_READONLY_NETWORK_ENABLED", str(enabled).lower())
     observed = {}
 
-    class FakeWebSearchService:
-        def __init__(self, max_results=5):
-            observed["max_results"] = max_results
+    def fake_job_search_service(max_results=5):
+        observed["max_results"] = max_results
 
     monkeypatch.setattr(
         module,
-        "WebSearchService",
-        FakeWebSearchService,
+        "create_job_search_service" if enabled else "WebSearchService",
+        fake_job_search_service,
     )
 
     module.create_job_find_advertisement_tool(
@@ -9550,6 +9551,7 @@ def test_create_job_agent_runtime_preserves_injected_page_reader():
 def test_create_job_agent_runtime_uses_configured_dependencies(monkeypatch):
     import src.job_agent as module
 
+    monkeypatch.setenv("JOBAGENT_READONLY_NETWORK_ENABLED", "true")
     class FakeSearchService:
         pass
 
@@ -9566,12 +9568,12 @@ def test_create_job_agent_runtime_uses_configured_dependencies(monkeypatch):
     )
     monkeypatch.setattr(
         module,
-        "WebSearchService",
+        "create_job_search_service",
         lambda: search_service,
     )
     monkeypatch.setattr(
         module,
-        "EgoBrowserService",
+        "ReadOnlyJobPageReader",
         lambda: page_reader,
     )
 
@@ -11540,13 +11542,16 @@ async def test_workflow_only_persists_candidates_at_known_weight_threshold(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("reader_failure", ["runtime", "policy"])
 async def test_daily_job_workflow_continues_when_finn_result_page_read_fails(
     tmp_path,
+    reader_failure,
 ):
     import sqlite3
     from datetime import date
 
     from src.job_agent import run_daily_job_workflow
+    from src.services.job_readonly_reader import JobPageReadError
     from src.web_search import WebSearchResult
 
     db_path = tmp_path / "jobs.db"
@@ -11598,7 +11603,8 @@ async def test_daily_job_workflow_continues_when_finn_result_page_read_fails(
 
     async def failing_finn_reader(**kwargs):
         read_urls.append(kwargs["page_url"])
-        raise RuntimeError(
+        error_type = RuntimeError if reader_failure == "runtime" else JobPageReadError
+        raise error_type(
             "FINN result page unavailable"
         )
 

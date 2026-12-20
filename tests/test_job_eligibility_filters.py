@@ -7,7 +7,9 @@ import pytest
 
 from src.job_agent import calculate_deadline_priority, run_daily_job_workflow
 from src.services.commute import CommuteResult
+from src.services.candidate_profile import build_candidate_profile
 from src.services.job_evaluation import evaluate_job_ad
+from src.services.job_filters import seniority_decision
 
 
 TODAY = date(2026, 12, 18)
@@ -67,6 +69,80 @@ def assert_exclusion(result, category, expected_status):
 
 
 @pytest.mark.parametrize(
+    ("title", "required", "description", "expected"),
+    [
+        ("Senior Data Engineer", [], "", "senior"),
+        ("Senior BI Developer", [], "", "senior"),
+        ("Senior Systemforvalter", [], "", "senior"),
+        ("Senior Data Engineer", ["Nyutdannede kan søke."], "", "senior"),
+        ("Senior BI Developer", ["To års relevant erfaring."], "", "senior"),
+        ("Junior Data Engineer", [], "", "junior"),
+        ("Nyutdannet utvikler", [], "", "junior"),
+        ("Data Engineer", [], "", "unknown"),
+        ("Rådgiver/seniorrådgiver", [], "", "unknown"),
+        ("Data Engineer", [], "Samarbeid med en senior utvikler.", "unknown"),
+        ("Assistent til seniorutvikler", [], "", "unknown"),
+        ("Data Engineer", ["Minst fem års erfaring med SQL."], "", "unknown"),
+    ],
+)
+def test_seniority_uses_job_title_not_other_people_or_body_text(
+    title, required, description, expected
+):
+    assert seniority_decision({
+        "position": title, "required": required, "description": description,
+    })["status"] == expected
+
+
+@pytest.mark.parametrize(
+    ("cv_text", "expected_skill"),
+    [("Arbeidserfaring med SQL.", "matched"), ("Ingen dokumentert SQL.", "unknown")],
+)
+def test_senior_title_does_not_replace_candidate_qualification_assessment(
+    jobs_db, cv_text, expected_skill
+):
+    profile = build_candidate_profile(cv_text, ["SQL"])
+    result = evaluate_job_ad(
+        advertisement(
+            position="Senior Data Engineer",
+            required=[],
+            requirements=[
+                {"skill": "SQL", "required": True},
+                {"skill": "SQL", "minimum_years": 5, "required": True},
+            ],
+        ),
+        db_path=jobs_db, candidate_profile=profile, today=TODAY,
+    )
+
+    assert decision(result, "seniority")["status"] == "senior"
+    assert result["continue_evaluation"] is False
+    assert result["recommendation"] not in {"SØK", "VURDER"}
+    assert [item["status"] for item in result["requirement_matches"]] == [
+        expected_skill, "unknown",
+    ]
+    assert result["mandatory_requirements"]["status"] == "unknown"
+    assert result["assessment_status"]["energy_match"]["status"] == "unknown"
+
+
+def test_senior_title_does_not_negate_documented_candidate_skill(jobs_db):
+    profile = build_candidate_profile("Arbeidserfaring med SQL.", ["SQL"])
+    result = evaluate_job_ad(
+        advertisement(
+            position="Senior BI Developer",
+            required=[],
+            requirements=[{"skill": "SQL", "required": True}],
+            commute_minutes=None,
+        ),
+        db_path=jobs_db, candidate_profile=profile, today=TODAY,
+    )
+
+    assert decision(result, "seniority")["status"] == "senior"
+    assert result["mandatory_requirements"]["status"] == "matched"
+    assert result["professional_evaluation"]["complete"] is True
+    assert result["filter_decisions"]["commute"]["status"] == "unknown"
+    assert result["recommendation"] is None
+
+
+@pytest.mark.parametrize(
     "title",
     ["Senior utvikler", "Principal engineer", "Lead architect"],
 )
@@ -111,15 +187,14 @@ def test_mixed_adviser_title_accepting_juniors_is_not_excluded(jobs_db):
     assert decision(result, "seniority").get("status") != "senior"
 
 
-def test_senior_title_with_explicit_junior_entry_is_not_excluded(jobs_db):
+def test_senior_title_with_explicit_junior_entry_is_not_prioritized(jobs_db):
     result = evaluate(
         jobs_db,
         position="Senior utvikler",
         required=["Nyutdannede kan søke."],
     )
 
-    assert result.get("recommendation") in {"SØK", "VURDER"}
-    assert decision(result, "seniority").get("status") != "senior"
+    assert_exclusion(result, "seniority", "senior")
 
 
 def test_mixed_level_conflicting_requirements_need_review(jobs_db):

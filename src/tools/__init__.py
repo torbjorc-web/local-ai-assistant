@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from src.services.job_network import create_job_search_service, readonly_network_enabled
+from src.services.job_readonly_reader import ReadOnlyJobPageReader
 from src.tools.job_agent_tool import (
     JOB_ADD_CANDIDATE_TOOL_NAME,
     JOB_EVALUATE_TOOL_NAME,
@@ -102,6 +104,21 @@ def create_job_agent_tool_registry(
     search_service=None,
 ) -> ToolRegistry:
     registry = ToolRegistry()
+    readonly_network = readonly_network_enabled()
+    if search_service is None and readonly_network:
+        search_service = create_job_search_service(max_results=10)
+
+    async def job_read_page(url, full_page=False, task_name="Local AI browser read"):
+        page = await ReadOnlyJobPageReader().read_page(
+            url, full_page=full_page, task_name=task_name
+        )
+        return {
+            "task_space_id": page.task_space_id,
+            "page": page.page,
+            "title": page.title,
+            "url": page.url,
+            "snapshot": page.snapshot,
+        }
 
     registry.register(
         create_job_evaluate_tool(
@@ -153,7 +170,10 @@ def create_job_agent_tool_registry(
         )
     )
 
-    register_ego_browser_tools(registry)
+    if readonly_network:
+        register_ego_browser_tools(registry, handler=job_read_page)
+    else:
+        register_ego_browser_tools(registry)
 
     return registry
 
