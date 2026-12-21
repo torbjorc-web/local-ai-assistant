@@ -4,6 +4,7 @@ import os
 import secrets
 import threading
 import time
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
@@ -33,9 +34,63 @@ def _session_key(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def _validate_secret_group() -> None:
+    group = os.getenv("AUTH_SECRETS_GID")
+    if group is None:
+        return
+    try:
+        if not group.isascii() or not group.isdecimal() or len(group) > 10:
+            raise ValueError("Invalid secret-reader group")
+        gid = int(group)
+        if not 1 <= gid < 4294967295 or gid == 65534 or gid not in os.getgroups():
+            raise ValueError("Secret-reader group is unavailable")
+    except (AttributeError, OSError, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication is not configured.",
+        ) from None
+
+
+def _credential_setting(name: str) -> str | None:
+    value = os.getenv(name)
+    file_name = os.getenv(f"{name}_FILE")
+    if file_name is None:
+        return value
+    if value is not None or not file_name.strip():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication is not configured.",
+        )
+    _validate_secret_group()
+    try:
+        path = Path(file_name)
+        if not path.is_file():
+            raise ValueError("Secret is not a regular file")
+        with path.open(encoding="utf-8") as secret_file:
+            value = secret_file.read(4099)
+    except (OSError, UnicodeError, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication is not configured.",
+        ) from None
+    value = value.removesuffix("\n").removesuffix("\r")
+    if (
+        not value
+        or len(value) > 4096
+        or value != value.strip()
+        or any(ord(character) < 32 or ord(character) == 127 for character in value)
+        or (name == "AUTH_USERNAME" and len(value) > 256)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication is not configured.",
+        )
+    return value
+
+
 def _configured_credentials() -> tuple[str, bytes, bytes]:
-    username = os.getenv("AUTH_USERNAME")
-    encoded = os.getenv("AUTH_PASSWORD_HASH")
+    username = _credential_setting("AUTH_USERNAME")
+    encoded = _credential_setting("AUTH_PASSWORD_HASH")
     if not username or not encoded:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

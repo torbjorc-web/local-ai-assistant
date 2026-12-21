@@ -169,7 +169,7 @@ Set either environment variable to use a different service address.
 
 ### User sessions
 
-The optional authentication endpoints use one configured user. Set
+The API requires a session for sensitive endpoints and uses one configured user. Set
 `AUTH_USERNAME` and `AUTH_PASSWORD_HASH` in the server environment before
 starting the API. Generate a scrypt hash without putting the password in the
 command history (PowerShell):
@@ -180,7 +180,23 @@ $env:AUTH_PASSWORD_HASH = python -c "import getpass, hashlib, secrets; s=secrets
 ```
 
 Keep the hash and environment configuration private; do not commit them.
-Without valid configuration login is unavailable. `POST /auth/login` accepts
+Without valid configuration login and sensitive API operations are unavailable.
+As an alternative, set `AUTH_USERNAME_FILE` and `AUTH_PASSWORD_HASH_FILE` to
+explicit UTF-8 files. A setting and its corresponding `_FILE` variable cannot
+both be present, even if one is empty. Missing, unreadable, malformed, or
+oversized files fail closed without falling back to environment values. Files
+may end with one newline. Do not store the plaintext password in either file.
+
+Set `AUTH_TRUSTED_ORIGINS` to a comma-separated list of exact HTTP(S) origins,
+without paths or wildcards. All state-changing requests, including login and
+logout, require one matching `Origin` header; non-browser API clients must
+send it explicitly. Missing or invalid configuration fails closed. For example,
+the direct local-development origin is `http://127.0.0.1:8000`. Configure any
+different browser-facing origin explicitly. Origin checks are not client
+authentication; do not trust unreviewed proxy headers or assume localhost
+binding provides authentication.
+
+The web interface provides a login form. `POST /auth/login` accepts
 `username` and `password`, `GET /auth/session` checks the session, and
 `POST /auth/logout` revokes it. Sessions last one hour and live only in the
 server process: restarting it or using multiple workers invalidates or
@@ -192,9 +208,11 @@ Login is blocked for 15 minutes after five failed attempts within 15 minutes.
 The limit is global within each server process; one client can therefore block
 other users, and separate processes do not share the limit. A restart resets it.
 
-This is an initial session mechanism, not complete access control: most
-endpoints do not require a session. Job approval endpoints additionally require
-the authenticated session and `JOB_APPROVAL_API_KEY`.
+The login page, health, login and logout endpoints, and web application
+JavaScript and CSS remain public. The session endpoint requires a valid session.
+Job approval endpoints additionally require `JOB_APPROVAL_API_KEY`, and are
+unavailable when `JOB_AGENT_ENABLED=false`. The session mechanism does not
+provide multi-user authorization or production hardening.
 
 The approval API has no built-in user interface. A trusted client must call
 `POST /job-approvals/{proposal_id}/confirmation` only after the user explicitly
@@ -218,6 +236,44 @@ Configure `TESSERACT_COMMAND` if it is installed elsewhere. OCR languages are
 controlled by `OCR_LANGUAGES`; the default is `nor+eng`.
 
 ## Docker Compose
+
+`compose.multicom.yaml` is a standalone preparation-only configuration. It
+binds the API to the container's own loopback interface and publishes no ports.
+Localhost binding is not authentication. The file requires explicit paths in
+`MULTICOM_AUTH_USERNAME_SECRET_FILE` and
+`MULTICOM_AUTH_PASSWORD_HASH_SECRET_FILE`, and a dedicated supplementary group
+ID in `MULTICOM_AUTH_SECRETS_GID`. The paths must point to approved files outside
+the repository. Compose mounts the secrets read-only at `/run/secrets`; it does
+not put their contents in environment variables. Resolved Compose output still
+contains the host file paths.
+
+The service runs as UID/GID `65534:65534` and configures the supplied
+supplementary group. On login, `AUTH_SECRETS_GID` is checked for an actual group
+membership; it must be numeric, nonzero, and not `65534`. Host file permissions,
+ownership, user-namespace mapping, and access through the read-only mounts must
+still be verified with synthetic files before provisioning real credentials.
+File-backed Compose secrets use host bind mounts, so Compose's secret `uid`,
+`gid`, and `mode` options must not be relied on to change host file ownership.
+Use a private host directory and a dedicated group with no untrusted members.
+Do not start this configuration until secure provisioning and the other startup
+risks have been reviewed. Its only trusted origin is `http://127.0.0.1:8000`;
+any later access through another origin requires an explicitly reviewed change.
+
+The assistant uses the external Docker bridge network `multicom-ai-net`, to
+which the existing Ollama container is connected. Ollama retains its existing
+`bridge` connection and host loopback binding at `127.0.0.1:11434`. Set
+`MULTICOM_OLLAMA_HOST` explicitly to `http://ollama:11434` to use Docker DNS.
+No new assistant ports are published, and JobAgent remains disabled. Other
+containers attached to either network may reach Ollama, and the dedicated
+bridge does not by itself restrict outbound connectivity. Reverify network
+membership and the endpoint before use. Assistant data is temporary and stored
+in `/app/data` on tmpfs.
+JobAgent, project roots, migrated files, and the scheduled runner are not
+configured. Approval endpoints are unavailable when JobAgent is disabled.
+The build context is limited to the Dockerfile, requirements, source, web and
+scripts; it also excludes common credentials, databases, private documents and
+local state. Path-based exclusions cannot identify every sensitive file.
+Review the context before building.
 
 Compose runs three services on one Docker network:
 
@@ -373,6 +429,14 @@ Tesseract OCR can be used as a fallback. Uploaded files are limited to 25 MB.
 | `exit` | Exit the assistant |
 
 ## JobAgent discovery
+
+Ordinary API and chatbot initialization skips JobAgent when `JOB_AGENT_DB_PATH`
+is absent. Set `JOB_AGENT_ENABLED=false` to disable its API/chatbot runtime and
+tools even when a database path is configured; the default is `true`. When
+enabled, empty database paths are rejected; invalid enable values are always
+rejected. The readiness endpoint returns 503 when JobAgent is disabled or
+unconfigured. This setting disables the job-approval endpoints but does not
+disable the separate scheduled runner.
 
 Set `verified_discovery_domains` in `data/job_search.toml` to explicitly allow
 employer domains and their subdomains. Without it, unknown domains are rejected;
@@ -667,7 +731,7 @@ using Python 3.13 and the dependencies in `requirements.txt`.
   retrieval run locally.
 - In Web mode, the search query is sent to the configured SearXNG instance.
   SearXNG may forward that query to its configured search engines.
-- The project does not provide authentication or multi-user access control.
+- The project provides single-user session authentication, not multi-user access control.
 - Compose publishes its service ports on the host. Do not expose this setup to
   an untrusted network without adding appropriate access controls.
 - Do not commit `.env` files, API keys, private documents, local databases, or
@@ -677,8 +741,7 @@ using Python 3.13 and the dependencies in `requirements.txt`.
 
 Current limitations include SQLite-backed vector storage, in-process vector
 comparison, OCR quality variation, and limited extraction for complex PDF
-layouts. The application is intended for local development and does not
-include authentication or production hardening.
+layouts. The application is intended for local development and does not include production hardening.
 
 Completed engineering work includes local LLM inference, persistent memory,
 hybrid retrieval, document RAG, OCR fallback, Docker Compose, the pytest suite,

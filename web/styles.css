@@ -67,8 +67,31 @@ body {
 
 
 button,
+input,
 textarea {
     font: inherit;
+}
+
+[hidden] {
+    display: none !important;
+}
+
+.login-screen {
+    width: min(100% - 48px, 360px);
+    margin: 10vh auto;
+}
+
+.login-screen form {
+    display: grid;
+    gap: 12px;
+}
+
+.login-screen input {
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text);
 }
 
 

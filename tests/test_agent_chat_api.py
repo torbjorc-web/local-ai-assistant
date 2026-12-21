@@ -17,8 +17,12 @@ from src.api import app, get_chatbot
 
 
 @pytest.fixture
-def client():
-    return TestClient(app)
+def client(authenticated_session):
+    return TestClient(
+        app,
+        cookies={"session": authenticated_session},
+        headers={"Origin": "http://testserver"},
+    )
 
 
 def test_agent_chat_route_returns_agent_result(client, monkeypatch):
@@ -171,6 +175,7 @@ def test_job_approval_api_requires_explicit_approval(
     from src.api import app
     from src.job_approval import JobApprovalQueue
 
+    monkeypatch.setenv("AUTH_TRUSTED_ORIGINS", "http://testserver")
     db_path = tmp_path / "jobs.db"
     queue_path = tmp_path / "approvals.db"
 
@@ -232,7 +237,7 @@ def test_job_approval_api_requires_explicit_approval(
     app.state.job_approval_queue = queue
 
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers={"Origin": "http://testserver"}) as client:
             headers = {
                 "X-Job-Approval-Key": "test-api-key",
             }
@@ -1240,7 +1245,7 @@ def test_job_approval_confirmation_is_single_use_under_concurrent_requests(
     start_together = Barrier(2)
 
     def submit_approval(_):
-        request_client = TestClient(app)
+        request_client = TestClient(app, headers={"Origin": "http://testserver"})
         start_together.wait()
         response = request_client.post(
             f"/job-approvals/{proposal_id}/approve",

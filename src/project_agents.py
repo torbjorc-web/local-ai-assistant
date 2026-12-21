@@ -14,7 +14,7 @@ PROJECT_AGENT_ROOT_ENV = {
 
 def get_project_agent_root(
     agent_id: str,
-) -> Path:
+) -> Path | None:
     try:
         env_name = PROJECT_AGENT_ROOT_ENV[agent_id]
     except KeyError as exc:
@@ -22,11 +22,19 @@ def get_project_agent_root(
             f"Unknown project agent: {agent_id}"
         ) from exc
 
-    try:
-        root = os.environ[env_name]
-    except KeyError as exc:
-        raise ValueError(
-            f"Project root is not configured: {agent_id}"
-        ) from exc
+    root = os.environ.get(env_name)
+    if root is None:
+        return None
 
-    return Path(root)
+    if not root.strip():
+        raise ValueError(
+            f"{env_name} must not be empty or whitespace"
+        )
+
+    path = Path(root)
+    if not path.is_dir():
+        raise ValueError(
+            f"{env_name} must be an existing directory: {root}"
+        )
+
+    return path

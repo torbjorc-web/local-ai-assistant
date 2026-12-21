@@ -34,6 +34,11 @@ def test_chatbot_preserves_injected_job_agent_runtime(
 ):
     from src.chatbot import Chatbot
 
+    monkeypatch.delenv("JOB_AGENT_DB_PATH", raising=False)
+    monkeypatch.setattr(chatbot_module, "Memory", lambda: object())
+    monkeypatch.setattr(chatbot_module, "DocumentRAG", lambda: object())
+    (tmp_path / "timeplan").mkdir()
+    (tmp_path / "lokal-booking-drammen").mkdir()
     monkeypatch.setenv(
         "TIMEPLAN_PROJECT_ROOT",
         str(tmp_path / "timeplan"),
@@ -152,6 +157,8 @@ async def test_agent_chat_uses_configured_agent_model(
         "create_default_tool_registry",
         lambda *, project_root=None: object(),
     )
+    (tmp_path / "timeplan").mkdir()
+    (tmp_path / "lokal-booking-drammen").mkdir()
     monkeypatch.setenv(
         "TIMEPLAN_PROJECT_ROOT",
         str(tmp_path / "timeplan"),
@@ -209,6 +216,8 @@ def test_chatbot_passes_project_root_to_tool_registry(
         "create_default_tool_registry",
         fake_create_default_tool_registry,
     )
+    (tmp_path / "timeplan").mkdir()
+    (tmp_path / "lokal-booking-drammen").mkdir()
     monkeypatch.setenv(
         "TIMEPLAN_PROJECT_ROOT",
         str(tmp_path / "timeplan"),
@@ -411,6 +420,7 @@ async def test_timeplan_agent_adds_project_system_instruction():
         )
 
     chatbot.agent_loop = SimpleNamespace(run=fake_run)
+    chatbot.project_agent_loops = {"timeplan": chatbot.agent_loop}
     chatbot._apply_temporal_consistency = lambda content: content
     chatbot._save_assistant_message = lambda _content: None
 
@@ -567,6 +577,7 @@ async def test_lokal_booking_agent_adds_project_system_instruction():
         )
 
     chatbot.agent_loop = SimpleNamespace(run=fake_run)
+    chatbot.project_agent_loops = {"lokal-booking-drammen": chatbot.agent_loop}
     chatbot._apply_temporal_consistency = lambda content: content
     chatbot._save_assistant_message = lambda _content: None
 
@@ -708,6 +719,7 @@ async def test_agent_chat_passes_agent_id_to_begin_chat_turn():
         )
 
     chatbot.agent_loop = SimpleNamespace(run=fake_run)
+    chatbot.project_agent_loops = {"timeplan": chatbot.agent_loop}
     chatbot._apply_temporal_consistency = lambda content: content
     chatbot._save_assistant_message = lambda _content: None
 
@@ -3004,6 +3016,7 @@ async def test_agent_chat_routes_job_agent_without_project_loop():
     chatbot = object.__new__(Chatbot)
 
     chatbot.agent_loop = FakeAgentLoop()
+    chatbot.job_agent_loop = FakeAgentLoop()
     chatbot.project_agent_loops = {}
 
     chatbot._begin_chat_turn = (
@@ -4374,6 +4387,7 @@ def test_chatbot_creates_separate_job_agent_loop(
     created_loops = []
 
     db_path = tmp_path / "jobs.db"
+    monkeypatch.setenv("JOB_AGENT_DB_PATH", str(db_path))
 
     class FakeAgentLoop:
         def __init__(self, **kwargs):
@@ -4878,6 +4892,7 @@ def test_oda_mcp_connect_errors_return_stage_specific_json(
     expected_status,
     detail_keyword,
     monkeypatch,
+    authenticated_session,
 ):
     from fastapi.testclient import TestClient
     from httpx2 import ConnectError
@@ -4952,7 +4967,11 @@ def test_oda_mcp_connect_errors_return_stage_specific_json(
     chatbot._save_assistant_message = lambda content: None
     monkeypatch.setitem(app.dependency_overrides, get_chatbot, lambda: chatbot)
 
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(
+        app, raise_server_exceptions=False,
+        cookies={"session": authenticated_session},
+        headers={"Origin": "http://testserver"},
+    ) as client:
         response = client.post(
             "/agent/chat",
             json={
@@ -4989,7 +5008,7 @@ def test_oda_mcp_connect_errors_return_stage_specific_json(
     ],
 )
 def test_oda_grouped_connect_errors_are_handled_without_hiding_other_errors(
-    failure_stage, tool_path, mixed, monkeypatch,
+    failure_stage, tool_path, mixed, monkeypatch, authenticated_session,
 ):
     import anyio
     from fastapi.testclient import TestClient
@@ -5106,7 +5125,11 @@ def test_oda_grouped_connect_errors_are_handled_without_hiding_other_errors(
     monkeypatch.setitem(app.dependency_overrides, get_chatbot, lambda: chatbot)
 
     request = {"message": "Finn synthetic milk hos Oda", "agent_id": "oda"}
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(
+        app, raise_server_exceptions=False,
+        cookies={"session": authenticated_session},
+        headers={"Origin": "http://testserver"},
+    ) as client:
         response = client.post("/agent/chat", json=request)
 
     assert response.status_code == (500 if mixed else 502)
@@ -5129,13 +5152,16 @@ def test_oda_grouped_connect_errors_are_handled_without_hiding_other_errors(
                 return any(contains_unexpected(child) for child in exc.exceptions)
             return exc.__cause__ is not None and contains_unexpected(exc.__cause__)
 
-        with TestClient(app) as client:
+        with TestClient(
+            app, cookies={"session": authenticated_session},
+            headers={"Origin": "http://testserver"},
+        ) as client:
             with pytest.raises(ExceptionGroup) as exc_info:
                 client.post("/agent/chat", json=request)
         assert contains_unexpected(exc_info.value)
 
 
-def test_oda_forbidden_tool_call_returns_controlled_api_response(monkeypatch):
+def test_oda_forbidden_tool_call_returns_controlled_api_response(monkeypatch, authenticated_session):
     import anyio
     from fastapi.testclient import TestClient
 
@@ -5195,7 +5221,10 @@ def test_oda_forbidden_tool_call_returns_controlled_api_response(monkeypatch):
     ]
     monkeypatch.setitem(app.dependency_overrides, get_chatbot, lambda: chatbot)
 
-    with TestClient(app) as client:
+    with TestClient(
+        app, cookies={"session": authenticated_session},
+        headers={"Origin": "http://testserver"},
+    ) as client:
         response = client.post(
             "/agent/chat",
             json={"message": "Finn melk hos Oda", "agent_id": "oda"},

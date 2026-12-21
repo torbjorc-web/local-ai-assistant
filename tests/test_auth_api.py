@@ -9,8 +9,13 @@ from src.api import app
 from src import auth
 
 
+def auth_client(*, base_url="http://testserver"):
+    return TestClient(app, base_url=base_url, headers={"Origin": base_url})
+
+
 @pytest.fixture
 def auth_setup(monkeypatch, tmp_path):
+    monkeypatch.setenv("AUTH_TRUSTED_ORIGINS", "http://testserver,https://testserver")
     monkeypatch.setattr(auth, "_login_failures", [], raising=False)
     monkeypatch.setattr(auth, "_login_blocked_until", 0.0, raising=False)
     salt = bytes.fromhex("0123456789abcdef0123456789abcdef")
@@ -24,6 +29,12 @@ def auth_setup(monkeypatch, tmp_path):
     )
     db_path = tmp_path / "jobs.db"
     monkeypatch.setenv("JOB_AGENT_DB_PATH", str(db_path))
+    return db_path
+
+
+@pytest.fixture
+def auth_database(auth_setup):
+    db_path = auth_setup
     with sqlite3.connect(db_path) as connection:
         connection.execute("CREATE TABLE jobs (JobID INTEGER PRIMARY KEY)")
         connection.execute("INSERT INTO jobs (JobID) VALUES (42)")
@@ -31,7 +42,7 @@ def auth_setup(monkeypatch, tmp_path):
 
 
 def test_login_creates_server_session(auth_setup, caplog):
-    with TestClient(app, base_url="https://testserver") as client:
+    with auth_client(base_url="https://testserver") as client:
         response = client.post(
             "/auth/login",
             json={"username": "test-user", "password": "test-password"},
@@ -49,7 +60,7 @@ def test_login_creates_server_session(auth_setup, caplog):
 
 
 def test_login_rejects_invalid_credentials(auth_setup):
-    with TestClient(app) as client:
+    with auth_client() as client:
         for username, password in [
             ("test-user", "wrong-password"),
             ("unknown-user", "test-password"),
@@ -64,7 +75,7 @@ def test_login_rejects_invalid_credentials(auth_setup):
 
 
 def test_logout_revokes_existing_session(auth_setup):
-    with TestClient(app) as client:
+    with auth_client() as client:
         response = client.post(
             "/auth/login",
             json={"username": "test-user", "password": "test-password"},
@@ -75,13 +86,13 @@ def test_logout_revokes_existing_session(auth_setup):
         assert client.post("/auth/logout").status_code == 204
         assert client.get("/auth/session").status_code == 401
 
-    with TestClient(app) as replay_client:
+    with auth_client() as replay_client:
         replay_client.cookies.set("session", session_id)
         assert replay_client.get("/auth/session").status_code == 401
 
 
 def test_expired_session_is_rejected(auth_setup, monkeypatch):
-    with TestClient(app) as client:
+    with auth_client() as client:
         response = client.post(
             "/auth/login",
             json={"username": "test-user", "password": "test-password"},
@@ -94,15 +105,15 @@ def test_expired_session_is_rejected(auth_setup, monkeypatch):
         assert client.get("/auth/session").status_code == 401
 
 
-def test_authentication_does_not_change_jobs_database(auth_setup, monkeypatch):
+def test_authentication_does_not_change_jobs_database(auth_database, monkeypatch):
     original_connect = sqlite3.connect
 
     def isolated_connect(database, *args, **kwargs):
-        assert str(database) == str(auth_setup)
+        assert str(database) == str(auth_database)
         return original_connect(database, *args, **kwargs)
 
     monkeypatch.setattr(sqlite3, "connect", isolated_connect)
-    with TestClient(app) as client:
+    with auth_client() as client:
         assert client.post(
             "/auth/login",
             json={"username": "test-user", "password": "wrong-password"},
@@ -114,7 +125,7 @@ def test_authentication_does_not_change_jobs_database(auth_setup, monkeypatch):
         assert client.get("/auth/session").status_code == 200
         assert client.post("/auth/logout").status_code == 204
 
-    with sqlite3.connect(auth_setup) as connection:
+    with sqlite3.connect(auth_database) as connection:
         assert connection.execute("SELECT JobID FROM jobs").fetchall() == [(42,)]
 
 
@@ -125,15 +136,15 @@ def login_clock(monkeypatch):
     return clock
 
 
-def test_login_rate_limit_blocks_and_expires(auth_setup, login_clock, monkeypatch):
+def test_login_rate_limit_blocks_and_expires(auth_database, login_clock, monkeypatch):
     original_connect = sqlite3.connect
 
     def isolated_connect(database, *args, **kwargs):
-        assert str(database) == str(auth_setup)
+        assert str(database) == str(auth_database)
         return original_connect(database, *args, **kwargs)
 
     monkeypatch.setattr(sqlite3, "connect", isolated_connect)
-    with TestClient(app) as client:
+    with auth_client() as client:
         errors = []
         for username in ["test-user", "unknown-user", "test-user", "test-user", "test-user"]:
             response = client.post(
@@ -172,12 +183,12 @@ def test_login_rate_limit_blocks_and_expires(auth_setup, login_clock, monkeypatc
         assert response.status_code == 200
         assert client.get("/auth/session").status_code == 200
 
-    with sqlite3.connect(auth_setup) as connection:
+    with sqlite3.connect(auth_database) as connection:
         assert connection.execute("SELECT JobID FROM jobs").fetchall() == [(42,)]
 
 
 def test_login_rate_limit_success_resets_failures(auth_setup, login_clock):
-    with TestClient(app) as client:
+    with auth_client() as client:
         for _ in range(4):
             assert client.post(
                 "/auth/login",
@@ -199,7 +210,7 @@ def test_login_rate_limit_success_resets_failures(auth_setup, login_clock):
 
 
 def test_login_rate_limit_discards_old_failures(auth_setup, login_clock):
-    with TestClient(app) as client:
+    with auth_client() as client:
         for _ in range(4):
             assert client.post(
                 "/auth/login",
@@ -219,7 +230,7 @@ def test_login_rate_limit_discards_old_failures(auth_setup, login_clock):
 
 def test_login_rate_limit_serializes_concurrent_attempts(auth_setup, login_clock):
     def attempt(_):
-        with TestClient(app) as client:
+        with auth_client() as client:
             return client.post(
                 "/auth/login",
                 json={"username": "test-user", "password": "wrong-password"},

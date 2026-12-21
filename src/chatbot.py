@@ -37,6 +37,8 @@ from src.config import (
     MODEL,
     SEMANTIC_WEIGHT,
     SYSTEM_PROMPT,
+    job_agent_configured,
+    job_agent_enabled,
 )
 from src.project_agents import get_project_agent_root
 from src.oda_tools import create_live_oda_tool_runtime
@@ -965,12 +967,19 @@ PROJECT_AGENT_INSTRUCTIONS = {
 }
 
 
+class AgentUnavailableError(ValueError):
+    pass
+
+
 class Chatbot:
     def __init__(
         self,
         project_root: Path | None = None,
         job_agent_runtime=None,
     ):
+        if not job_agent_enabled() and job_agent_runtime is not None:
+            raise ValueError("JOB_AGENT_ENABLED is false; runtime injection is not allowed")
+        job_agent_is_configured = job_agent_configured()
         self.job_agent_runtime = job_agent_runtime
         self.memory = Memory()
         self.embedding_service = EmbeddingService()
@@ -997,11 +1006,8 @@ class Chatbot:
         )
         self.job_agent_loop = None
 
-        try:
+        if job_agent_is_configured:
             job_database_path = get_job_database_path()
-        except ValueError:
-            pass
-        else:
             self.job_agent_loop = AgentLoop(
                 model=AGENT_MODEL,
                 registry=create_job_agent_tool_registry(
@@ -1018,6 +1024,8 @@ class Chatbot:
             project_agent_root = (
                 get_project_agent_root(agent_id)
             )
+            if project_agent_root is None:
+                continue
 
             self.project_agent_loops[agent_id] = (
                 AgentLoop(
@@ -1525,6 +1533,19 @@ class Chatbot:
         *,
         agent_id: str | None = None,
     ) -> AgentLoopResult:
+        if agent_id == "job-agent":
+            agent_loop = self.job_agent_loop
+            if not job_agent_enabled() or agent_loop is None:
+                raise AgentUnavailableError("JobAgent is unavailable.")
+        elif agent_id in {"timeplan", "lokal-booking-drammen"}:
+            agent_loop = self.project_agent_loops.get(agent_id)
+            if agent_loop is None:
+                raise AgentUnavailableError(f"Agent {agent_id} is unavailable.")
+        elif agent_id is None:
+            agent_loop = self.agent_loop
+        elif agent_id != "oda":
+            raise ValueError(f"Unknown agent: {agent_id}")
+
         messages_with_context = (
             self._begin_chat_turn(
                 user_input,
@@ -1813,8 +1834,6 @@ class Chatbot:
                         allowed_tools=allowed_tools,
                     )
         else:
-            agent_loop = self.agent_loop
-
             normalized_input = user_input.casefold()
             is_cv_based_open_search = (
                 agent_id == "job-agent"
@@ -1832,26 +1851,6 @@ class Chatbot:
                     )
                 )
             )
-
-            if agent_id == "job-agent":
-                job_agent_loop = getattr(
-                    self,
-                    "job_agent_loop",
-                    None,
-                )
-
-                if job_agent_loop is not None:
-                    agent_loop = job_agent_loop
-
-            elif agent_id is not None:
-                agent_loop = getattr(
-                    self,
-                    "project_agent_loops",
-                    {},
-                ).get(
-                    agent_id,
-                    self.agent_loop,
-                )
 
             allowed_tools = None
 
