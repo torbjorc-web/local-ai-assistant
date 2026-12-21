@@ -3,6 +3,7 @@ import os
 import secrets
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from fastapi import (
     Depends,
@@ -15,8 +16,10 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, StrictBool
 
 from src.agent_loop import (
@@ -34,8 +37,10 @@ from src.config import (
     MAX_UPLOAD_SIZE,
     PROJECT_ROOT,
     SUPPORTED_DOCUMENT_EXTENSIONS,
+    job_agent_configured,
+    job_agent_enabled,
 )
-from src.chatbot import Chatbot
+from src.chatbot import AgentUnavailableError, Chatbot
 from src.job_agent import (
     create_job_agent_runtime,
     get_job_database_path,
@@ -101,6 +106,71 @@ app = FastAPI(
     version="0.1.0",
 )
 
+
+@app.exception_handler(RequestValidationError)
+async def redact_login_validation_errors(request: Request, error: RequestValidationError):
+    if request.url.path == "/auth/login":
+        return JSONResponse(
+            status_code=422,
+            content={"detail": "Invalid login request."},
+        )
+    return await request_validation_exception_handler(request, error)
+
+
+def _valid_origin(value: str) -> bool:
+    try:
+        parsed = urlsplit(value)
+        return (
+            parsed.scheme in {"http", "https"}
+            and bool(parsed.hostname)
+            and parsed.username is None
+            and parsed.password is None
+            and not parsed.path
+            and not parsed.query
+            and not parsed.fragment
+            and value == f"{parsed.scheme}://{parsed.netloc}"
+            and not any(character.isspace() or character in "*\\" for character in value)
+            and not parsed.netloc.endswith(":")
+            and (parsed.port is None or 1 <= parsed.port <= 65535)
+        )
+    except ValueError:
+        return False
+
+
+@app.middleware("http")
+async def require_session(request: Request, call_next):
+    path = request.url.path
+    public_paths = {
+        "/",
+        "/health",
+        "/auth/login",
+        "/auth/session",
+        "/auth/logout",
+        "/web-assets/app.js",
+        "/web-assets/styles.css",
+    }
+    if path not in public_paths:
+        try:
+            get_authenticated_session(request)
+        except HTTPException as error:
+            return JSONResponse(status_code=error.status_code, content={"detail": error.detail})
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        configured = os.getenv("AUTH_TRUSTED_ORIGINS", "")
+        origins = [origin.strip() for origin in configured.split(",")]
+        if not origins or any(not _valid_origin(origin) for origin in origins):
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={"detail": "Trusted origins are not configured."},
+            )
+        supplied = request.headers.getlist("origin")
+        if len(supplied) != 1 or supplied[0] not in origins:
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": "Origin is not permitted."},
+            )
+    return await call_next(request)
+
+
 app.include_router(auth_router)
 
 app.mount(
@@ -121,7 +191,9 @@ def get_chatbot(
     A new Chatbot instance is created for each request.
     Persistent state is loaded from SQLite.
     """
-    if job_agent_runtime is None:
+    if not job_agent_enabled() and job_agent_runtime is not None:
+        raise ValueError("JOB_AGENT_ENABLED is false; runtime injection is not allowed")
+    if job_agent_runtime is None and job_agent_configured():
         job_agent_runtime = create_job_agent_runtime()
 
     return Chatbot(
@@ -160,6 +232,11 @@ def _require_job_approval_authentication(
 
 
 def _get_job_approval_queue() -> JobApprovalQueue:
+    if not job_agent_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Job approval queue is unavailable.",
+        )
     queue = getattr(app.state, "job_approval_queue", None)
     if queue is not None:
         return queue
@@ -187,6 +264,11 @@ def _get_job_approval_queue() -> JobApprovalQueue:
 
 @app.get("/job-agent/readiness")
 async def job_agent_readiness():
+    if not job_agent_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="JobAgent runtime is unavailable.",
+        )
     runtime = create_job_agent_runtime()
     if runtime is None:
         raise HTTPException(
@@ -460,6 +542,11 @@ async def agent_chat(
                 request.message,
                 agent_id=request.agent_id,
             )
+    except AgentUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
     except AgentModelError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

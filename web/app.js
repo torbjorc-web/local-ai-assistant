@@ -1,3 +1,77 @@
+const loginScreen = document.getElementById("login-screen");
+const loginForm = document.getElementById("login-form");
+const loginStatus = document.getElementById("login-status");
+const loginUsername = document.getElementById("login-username");
+const loginPassword = document.getElementById("login-password");
+const app = document.getElementById("app");
+const logoutButton = document.getElementById("logout-button");
+const originalFetch = window.fetch.bind(window);
+
+function showLogin(message) {
+    app.hidden = true;
+    loginScreen.hidden = false;
+    loginForm.hidden = false;
+    loginPassword.value = "";
+    loginStatus.textContent = message;
+}
+
+window.fetch = async (...args) => {
+    const response = await originalFetch(...args);
+    if (response.status === 401 && !String(args[0]).startsWith("/auth/")) {
+        showLogin("Økten er utløpt. Logg inn på nytt.");
+    }
+    return response;
+};
+
+function showApp() {
+    loginPassword.value = "";
+    loginScreen.hidden = true;
+    app.hidden = false;
+    updateConversationInfo();
+    checkHealth();
+    loadConversations();
+    loadMemories();
+    loadDocuments();
+}
+
+loginForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    loginStatus.textContent = "Logger inn...";
+    try {
+        const response = await fetch("/auth/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                username: loginUsername.value,
+                password: loginPassword.value,
+            }),
+        });
+        if (response.ok) {
+            showApp();
+        } else if (response.status === 429) {
+            showLogin("For mange innloggingsforsøk. Prøv igjen senere.");
+        } else if (response.status === 503) {
+            showLogin("Innlogging er ikke konfigurert på serveren.");
+        } else {
+            showLogin("Innlogging mislyktes. Kontroller brukernavn og passord.");
+        }
+    } catch (error) {
+        showLogin("Kunne ikke kontakte serveren.");
+    }
+});
+
+logoutButton.addEventListener("click", async () => {
+    try {
+        const response = await fetch("/auth/logout", { method: "POST" });
+        if (!response.ok) {
+            throw new Error("Logout failed");
+        }
+        window.location.reload();
+    } catch (error) {
+        statusElement.textContent = "Kunne ikke logge ut.";
+    }
+});
+
 const form = document.getElementById(
     "chat-form"
 );
@@ -2256,8 +2330,19 @@ indexDocumentsButton.addEventListener(
 );
 
 
-updateConversationInfo();
-checkHealth();
-loadConversations();
-loadMemories();
-loadDocuments();
+async function initializeSession() {
+    try {
+        const response = await fetch("/auth/session");
+        if (response.ok) {
+            showApp();
+        } else if (response.status === 401) {
+            showLogin("Logg inn for å fortsette.");
+        } else {
+            showLogin("Kunne ikke kontrollere innloggingen.");
+        }
+    } catch (error) {
+        showLogin("Kunne ikke kontakte serveren.");
+    }
+}
+
+initializeSession();

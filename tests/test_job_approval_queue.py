@@ -458,6 +458,7 @@ def _api_session(monkeypatch):
         {auth._session_key(session): ("user", auth._now() + 3600)},
     )
     monkeypatch.setenv("JOB_APPROVAL_API_KEY", "test-api-key")
+    monkeypatch.setenv("AUTH_TRUSTED_ORIGINS", "http://testserver")
     return session, auth._session_key(session)
 
 
@@ -479,7 +480,7 @@ def test_api_uses_configured_queue_path_and_requires_repost_acknowledgement(
         db_path=db_path, queue_path=configured
     ).propose({**CANDIDATE, "requires_additional_confirmation": True})
 
-    client = TestClient(app)
+    client = TestClient(app, headers={"Origin": "http://testserver"})
     client.cookies.set("session", session)
     headers = {"X-Job-Approval-Key": "test-api-key"}
     url = f"/job-approvals/{proposal['proposal_id']}/confirmation"
@@ -511,7 +512,7 @@ def test_api_reports_unavailable_when_queue_storage_is_corrupted(
     monkeypatch.setattr(app.state, "job_approval_queue", None, raising=False)
     session, _ = _api_session(monkeypatch)
 
-    client = TestClient(app)
+    client = TestClient(app, headers={"Origin": "http://testserver"})
     client.cookies.set("session", session)
     response = client.post(
         "/job-approvals/F-x/confirmation",

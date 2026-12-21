@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import pytest
 
 from src.project_agents import get_project_agent_root
@@ -11,32 +9,36 @@ from src.tools.project_file_tool import (
 
 def test_timeplan_agent_uses_configured_project_root(
     monkeypatch,
+    tmp_path,
 ):
+    project_root = tmp_path / "timeplan"
+    project_root.mkdir()
     monkeypatch.setenv(
         "TIMEPLAN_PROJECT_ROOT",
-        "/projects/timeplan",
+        str(project_root),
     )
 
     root = get_project_agent_root("timeplan")
 
-    assert root == Path("/projects/timeplan")
+    assert root == project_root
 
 
 def test_booking_agent_uses_configured_project_root(
     monkeypatch,
+    tmp_path,
 ):
+    project_root = tmp_path / "lokal-booking-drammen"
+    project_root.mkdir()
     monkeypatch.setenv(
         "LOKAL_BOOKING_DRAMMEN_PROJECT_ROOT",
-        "/projects/lokal-booking-drammen",
+        str(project_root),
     )
 
     root = get_project_agent_root(
         "lokal-booking-drammen"
     )
 
-    assert root == Path(
-        "/projects/lokal-booking-drammen"
-    )
+    assert root == project_root
 
 
 def test_unknown_agent_id_is_rejected():
@@ -49,7 +51,7 @@ def test_unknown_agent_id_is_rejected():
         )
 
 
-def test_project_agent_rejects_missing_project_root(
+def test_project_agent_skips_missing_project_root(
     monkeypatch,
 ):
     monkeypatch.delenv(
@@ -57,11 +59,7 @@ def test_project_agent_rejects_missing_project_root(
         raising=False,
     )
 
-    with pytest.raises(
-        ValueError,
-        match="Project root is not configured",
-    ):
-        get_project_agent_root("timeplan")
+    assert get_project_agent_root("timeplan") is None
 
 
 @pytest.mark.anyio

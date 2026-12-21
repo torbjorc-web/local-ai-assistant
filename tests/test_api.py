@@ -111,9 +111,10 @@ def test_get_chatbot_passes_job_agent_runtime(monkeypatch):
     assert captured["job_agent_runtime"] is runtime
 
 
-def test_get_chatbot_creates_default_job_agent_runtime(monkeypatch):
+def test_get_chatbot_creates_default_job_agent_runtime(monkeypatch, tmp_path):
     import src.api as api
 
+    monkeypatch.setenv("JOB_AGENT_DB_PATH", str(tmp_path / "jobs.db"))
     runtime = object()
     captured = {}
 
@@ -144,7 +145,9 @@ def test_get_chatbot_creates_default_job_agent_runtime(monkeypatch):
     assert captured["job_agent_runtime"] is runtime
 
 
-def test_job_agent_readiness_endpoint(monkeypatch):
+def test_job_agent_readiness_endpoint(monkeypatch, tmp_path, authenticated_session):
+    monkeypatch.setenv("JOB_AGENT_DB_PATH", str(tmp_path / "jobs.db"))
+
     class FakeRuntime:
         async def readiness(self):
             return {
@@ -155,7 +158,7 @@ def test_job_agent_readiness_endpoint(monkeypatch):
             }
 
     monkeypatch.setattr(api_module, "create_job_agent_runtime", FakeRuntime)
-    response = TestClient(app).get("/job-agent/readiness")
+    response = TestClient(app, cookies={"session": authenticated_session}).get("/job-agent/readiness")
 
     assert response.status_code == 200
     assert response.json() == {
@@ -166,9 +169,10 @@ def test_job_agent_readiness_endpoint(monkeypatch):
     }
 
 
-def test_job_agent_readiness_endpoint_returns_503_when_runtime_is_unavailable(monkeypatch):
+def test_job_agent_readiness_endpoint_returns_503_when_runtime_is_unavailable(monkeypatch, tmp_path, authenticated_session):
+    monkeypatch.setenv("JOB_AGENT_DB_PATH", str(tmp_path / "jobs.db"))
     monkeypatch.setattr(api_module, "create_job_agent_runtime", lambda: None)
-    response = TestClient(app).get("/job-agent/readiness")
+    response = TestClient(app, cookies={"session": authenticated_session}).get("/job-agent/readiness")
 
     assert response.status_code == 503
     assert response.json() == {"detail": "JobAgent runtime is unavailable."}
@@ -194,7 +198,7 @@ def _isolate_job_readiness(monkeypatch, tmp_path):
     monkeypatch.setattr(api_module, "create_job_agent_runtime", FakeRuntime)
 
 
-def test_job_readiness_does_not_instantiate_chatbot(monkeypatch, tmp_path):
+def test_job_readiness_does_not_instantiate_chatbot(monkeypatch, tmp_path, authenticated_session):
     _isolate_job_readiness(monkeypatch, tmp_path)
     constructed = []
 
@@ -205,7 +209,7 @@ def test_job_readiness_does_not_instantiate_chatbot(monkeypatch, tmp_path):
 
     monkeypatch.setattr(api_module, "Chatbot", FakeChatbot)
 
-    response = TestClient(app).get("/job-agent/readiness")
+    response = TestClient(app, cookies={"session": authenticated_session}).get("/job-agent/readiness")
 
     assert response.status_code == 200
     assert response.json() == {
@@ -217,17 +221,17 @@ def test_job_readiness_does_not_instantiate_chatbot(monkeypatch, tmp_path):
     assert constructed == []
 
 
-def test_job_readiness_does_not_create_missing_databases(monkeypatch, tmp_path):
+def test_job_readiness_does_not_create_missing_databases(monkeypatch, tmp_path, authenticated_session):
     _isolate_job_readiness(monkeypatch, tmp_path)
 
-    response = TestClient(app).get("/job-agent/readiness")
+    response = TestClient(app, cookies={"session": authenticated_session}).get("/job-agent/readiness")
 
     assert response.status_code == 200
     assert not (tmp_path / "data" / "assistant.db").exists()
     assert not (tmp_path / "jobs.db").exists()
 
 
-def test_job_readiness_reports_missing_database_without_creating_it(monkeypatch, tmp_path):
+def test_job_readiness_reports_missing_database_without_creating_it(monkeypatch, tmp_path, authenticated_session):
     from types import SimpleNamespace
 
     from src.job_agent import create_job_agent_runtime
@@ -252,7 +256,7 @@ def test_job_readiness_reports_missing_database_without_creating_it(monkeypatch,
     )
     monkeypatch.setattr(api_module, "create_job_agent_runtime", lambda: runtime)
 
-    response = TestClient(app).get("/job-agent/readiness")
+    response = TestClient(app, cookies={"session": authenticated_session}).get("/job-agent/readiness")
 
     assert response.status_code == 200
     assert response.json() == {
@@ -265,7 +269,7 @@ def test_job_readiness_reports_missing_database_without_creating_it(monkeypatch,
     assert not (tmp_path / "data" / "assistant.db").exists()
 
 
-def test_job_readiness_does_not_migrate_existing_database(monkeypatch, tmp_path):
+def test_job_readiness_does_not_migrate_existing_database(monkeypatch, tmp_path, authenticated_session):
     import sqlite3
 
     _isolate_job_readiness(monkeypatch, tmp_path)
@@ -283,7 +287,7 @@ def test_job_readiness_does_not_migrate_existing_database(monkeypatch, tmp_path)
         connection.execute("CREATE TABLE document_chunks (id INTEGER PRIMARY KEY)")
     before = database.read_bytes()
 
-    response = TestClient(app).get("/job-agent/readiness")
+    response = TestClient(app, cookies={"session": authenticated_session}).get("/job-agent/readiness")
 
     assert response.status_code == 200
     assert database.read_bytes() == before
@@ -491,7 +495,7 @@ class FakeChatbot:
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, authenticated_session):
     chatbot = FakeChatbot()
 
     monkeypatch.setitem(
@@ -500,7 +504,11 @@ def client(monkeypatch):
         lambda: chatbot,
     )
 
-    return TestClient(app)
+    return TestClient(
+        app,
+        cookies={"session": authenticated_session},
+        headers={"Origin": "http://testserver"},
+    )
 
 
 def test_health(client):

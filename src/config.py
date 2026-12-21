@@ -2,6 +2,24 @@ import os
 from pathlib import Path
 
 
+def job_agent_enabled() -> bool:
+    value = os.environ.get("JOB_AGENT_ENABLED", "true").strip().lower()
+    if value not in {"true", "false"}:
+        raise ValueError("JOB_AGENT_ENABLED must be true or false")
+    return value == "true"
+
+
+def job_agent_configured() -> bool:
+    if not job_agent_enabled():
+        return False
+    path = os.environ.get("JOB_AGENT_DB_PATH")
+    if path is None:
+        return False
+    if not path.strip():
+        raise ValueError("JOB_AGENT_DB_PATH must not be empty or whitespace")
+    return True
+
+
 TESSERACT_COMMAND = Path(
     os.environ.get(
         "TESSERACT_COMMAND",

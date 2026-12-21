@@ -1,6 +1,20 @@
 import pytest
 
 
+@pytest.fixture
+def authenticated_session(monkeypatch):
+    from src import auth
+
+    monkeypatch.setenv("AUTH_TRUSTED_ORIGINS", "http://testserver")
+    token = "test-session-token"
+    monkeypatch.setattr(
+        auth,
+        "_sessions",
+        {auth._session_key(token): ("test-user", auth._now() + 3600)},
+    )
+    return token
+
+
 @pytest.fixture(autouse=True)
 def isolate_jobagent_lock(request, monkeypatch, tmp_path_factory):
     if request.node.path.name in {

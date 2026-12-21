@@ -17,7 +17,18 @@
 </head>
 
 <body>
-    <div class="app">
+    <section id="login-screen" class="login-screen">
+        <h1>Local AI Assistant</h1>
+        <p id="login-status" role="status" aria-live="polite">Kontrollerer innlogging...</p>
+        <form id="login-form" hidden>
+            <label for="login-username">Brukernavn</label>
+            <input id="login-username" autocomplete="username" required>
+            <label for="login-password">Passord</label>
+            <input id="login-password" type="password" autocomplete="current-password" required>
+            <button type="submit" class="primary-button">Logg inn</button>
+        </form>
+    </section>
+    <div id="app" class="app" hidden>
         <header class="header">
             <div>
                 <h1>Local AI Assistant</h1>
@@ -34,6 +45,7 @@
             >
                 Kobler til...
             </div>
+            <button id="logout-button" type="button" class="secondary-button">Logg ut</button>
         </header>
 
         <nav class="section-nav" aria-label="Hovednavigasjon">
