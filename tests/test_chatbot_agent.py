@@ -4511,6 +4511,8 @@ async def test_job_agent_loop_rejects_write_tools_and_leaves_db_unchanged(
     from src.chatbot import Chatbot
 
     db_path = tmp_path / "jobs.db"
+    monkeypatch.setenv("JOB_AGENT_ENABLED", "true")
+    monkeypatch.setenv("JOB_AGENT_DB_PATH", str(db_path))
     with sqlite3.connect(db_path) as connection:
         connection.execute(
             "CREATE TABLE jobs (JobID INTEGER PRIMARY KEY, Position TEXT, "
