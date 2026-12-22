@@ -179,16 +179,14 @@ def test_unreadable_secret_file_is_rejected(client, monkeypatch, tmp_path):
 def test_secret_group_must_be_valid_and_present(client, monkeypatch, tmp_path, group):
     configure_file_credentials(monkeypatch, tmp_path)
     monkeypatch.setenv("AUTH_SECRETS_GID", group)
-    monkeypatch.setattr(os, "getegid", lambda: 65534)
-    monkeypatch.setattr(os, "getgroups", lambda: [])
+    monkeypatch.setattr(os, "getgroups", lambda: [], raising=False)
     assert login(client).status_code == 503
 
 
 def test_secret_group_can_access_synthetic_files(client, monkeypatch, tmp_path):
     configure_file_credentials(monkeypatch, tmp_path)
     monkeypatch.setenv("AUTH_SECRETS_GID", "32123")
-    monkeypatch.setattr(os, "getegid", lambda: 65534)
-    monkeypatch.setattr(os, "getgroups", lambda: [32123])
+    monkeypatch.setattr(os, "getgroups", lambda: [32123], raising=False)
     assert login(client).status_code == 200
 
 

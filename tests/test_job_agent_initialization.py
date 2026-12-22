@@ -105,6 +105,26 @@ def test_disabled_or_unconfigured_job_agent_has_no_runtime_or_tools(
     assert not list(isolated_api.iterdir())
 
 
+@pytest.mark.parametrize("value", [None, "", "invalid", "false"])
+def test_configured_database_does_not_enable_job_agent(
+    isolated_api, monkeypatch, authenticated_session, value,
+):
+    monkeypatch.setenv("JOB_AGENT_DB_PATH", str(isolated_api / "jobs.db"))
+    if value is not None:
+        monkeypatch.setenv("JOB_AGENT_ENABLED", value)
+
+    chatbot = api.get_chatbot()
+
+    assert chatbot.job_agent_runtime is None
+    assert chatbot.job_agent_loop is None
+    assert not any(name.startswith("job_") for name in chatbot.agent_loop._registry.names())
+    response = TestClient(api.app, cookies={"session": authenticated_session}).get(
+        "/job-agent/readiness"
+    )
+    assert response.status_code == 503
+    assert not list(isolated_api.iterdir())
+
+
 @pytest.mark.parametrize("constructor", ["api", "chatbot"])
 def test_disabled_job_agent_rejects_injected_runtime(
     isolated_api, monkeypatch, constructor,
@@ -119,7 +139,7 @@ def test_disabled_job_agent_rejects_injected_runtime(
     assert not list(isolated_api.iterdir())
 
 
-@pytest.mark.parametrize("enabled", [None, "true", " TRUE "])
+@pytest.mark.parametrize("enabled", ["true", " TRUE "])
 def test_configured_job_agent_uses_its_configured_database(
     isolated_api, monkeypatch, enabled,
 ):
@@ -148,6 +168,7 @@ def test_configured_job_agent_uses_its_configured_database(
 def test_configured_job_agent_surfaces_missing_required_settings(
     isolated_api, monkeypatch,
 ):
+    monkeypatch.setenv("JOB_AGENT_ENABLED", "true")
     monkeypatch.setenv("JOB_AGENT_DB_PATH", str(isolated_api / "jobs.db"))
     monkeypatch.setattr(api, "create_job_agent_runtime", REAL_RUNTIME_FACTORY)
     monkeypatch.setattr(job_agent, "WebSearchService", lambda: object())
@@ -164,6 +185,7 @@ def test_configured_job_agent_surfaces_missing_required_settings(
 def test_blank_configured_database_is_rejected(
     isolated_api, monkeypatch, value, constructor,
 ):
+    monkeypatch.setenv("JOB_AGENT_ENABLED", "true")
     monkeypatch.setenv("JOB_AGENT_DB_PATH", value)
     create = api.get_chatbot if constructor == "api" else chatbot_module.Chatbot
 
@@ -173,8 +195,10 @@ def test_blank_configured_database_is_rejected(
     assert not list(isolated_api.iterdir())
 
 
-def test_invalid_enable_flag_is_rejected(isolated_api, monkeypatch):
+def test_invalid_enable_flag_disables_job_agent(isolated_api, monkeypatch, caplog):
     monkeypatch.setenv("JOB_AGENT_ENABLED", "invalid")
 
-    with pytest.raises(ValueError, match="JOB_AGENT_ENABLED"):
-        api.get_chatbot()
+    chatbot = api.get_chatbot()
+    assert chatbot.job_agent_runtime is None
+    assert chatbot.job_agent_loop is None
+    assert "Invalid JOB_AGENT_ENABLED" in caplog.text

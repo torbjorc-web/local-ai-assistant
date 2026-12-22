@@ -39,5 +39,8 @@ jobs:
           python -m pytest -v -p jobagent_network_guard --basetemp="$basetemp" tests/test_jobagent_network_guard.py
 
       - name: Run remaining tests
+        env:
+          JOB_AGENT_ENABLED: "true"
+          JOB_AGENT_RUNNER_ENABLED: "true"
         run: |
           python -m pytest -v --ignore=tests/test_jobagent_network_guard.py

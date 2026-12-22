@@ -51,7 +51,9 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"
       PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
       JOBAGENT_OFFLINE_TEST_CONTAINER: "1"
+      JOB_AGENT_ENABLED: "false"
       JOB_AGENT_DB_PATH: /tmp/synthetic-jobs.db
+      JOB_AGENT_RUNNER_ENABLED: "false"
       JOB_AGENT_COMMUTE_ENABLED: "false"
       JOB_REPORT_EMAIL_ENABLED: "false"
       SEARXNG_URL: http://127.0.0.1:8080

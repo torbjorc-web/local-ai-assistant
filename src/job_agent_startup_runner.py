@@ -5,6 +5,7 @@ import logging
 import os
 from pathlib import Path
 
+from src.config import require_job_agent_runner_enabled
 from src.job_agent import (
     create_job_agent_runtime,
     format_daily_job_recommendations,
@@ -58,6 +59,7 @@ class DailyJobStartupRunner:
         self.dry_run = dry_run
 
     async def run(self):
+        require_job_agent_runner_enabled()
         for attempt in range(
             1,
             self.max_readiness_attempts + 1,
@@ -115,6 +117,7 @@ async def main(
     *,
     dry_run=False,
 ):
+    require_job_agent_runner_enabled()
     runtime = create_job_agent_runtime()
 
     runner_kwargs = {}
@@ -155,6 +158,7 @@ def _run_cli(
     output_path=None,
     delivery_func=None,
 ):
+    require_job_agent_runner_enabled()
     parser = argparse.ArgumentParser()
 
     parser.add_argument(
@@ -288,6 +292,7 @@ def _run_cli(
 
 
 def run_cli(argv=None, output_path=None, delivery_func=None):
+    require_job_agent_runner_enabled()
     with jobagent_execution_lock():
         return _run_cli(argv, output_path, delivery_func)
 

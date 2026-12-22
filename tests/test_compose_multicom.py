@@ -44,6 +44,7 @@ def test_multicom_compose_is_standalone_and_closed(tmp_path):
     assert not assistant.get("build")
     assert assistant["environment"] == {
         "JOB_AGENT_ENABLED": "false",
+        "JOB_AGENT_RUNNER_ENABLED": "false",
         "OLLAMA_HOST": "http://ollama:11434",
         "AUTH_TRUSTED_ORIGINS": "http://127.0.0.1:8000",
         "AUTH_USERNAME_FILE": "/run/secrets/auth_username",

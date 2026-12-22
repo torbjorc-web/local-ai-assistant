@@ -4,6 +4,16 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+if (-not $env:JOB_AGENT_ENABLED -or $env:JOB_AGENT_ENABLED.Trim().ToLowerInvariant() -ne "true") {
+    throw "JOB_AGENT_ENABLED must be explicitly true"
+}
+$env:JOB_AGENT_ENABLED = "true"
+
+if (-not $env:JOB_AGENT_RUNNER_ENABLED -or $env:JOB_AGENT_RUNNER_ENABLED.Trim().ToLowerInvariant() -ne "true") {
+    throw "JOB_AGENT_RUNNER_ENABLED must be explicitly true"
+}
+$env:JOB_AGENT_RUNNER_ENABLED = "true"
+
 $RepoPath = "C:\repos\local-ai-assistant"
 $PythonPath = Join-Path $RepoPath ".venv\Scripts\python.exe"
 $EnvPath = Join-Path $RepoPath ".env"
