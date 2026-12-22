@@ -657,6 +657,12 @@ rejected by the Linux entrypoint, and the service denies network sockets.
 The service expects a separately prepared `/opt/jobagent/venv` and the
 `jobagent` user/group. This change does not create either, install units, or
 provide production data. Journald is used instead of a `LogsDirectory`.
+The minimal runtime version pins for this entrypoint are listed in
+[`requirements-linux-runner.lock`](./requirements-linux-runner.lock); they
+cover only the runner's direct imports and required transitive dependencies.
+The lock file does not grant network access. The service keeps its network
+isolation, and live SearXNG/Ollama integration requires separate security
+approval.
 
 Set `JOB_REPORT_OUTPUT_PATH` in the runner process environment to choose where
 the formatted daily report is written. When unset, it retains the default
