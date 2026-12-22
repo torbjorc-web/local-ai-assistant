@@ -918,6 +918,7 @@ def test_job_confirmation_requires_authenticated_session(
         "test-api-key",
     )
 
+    unauthenticated_client.cookies.clear()
     if session_cookie is not None:
         unauthenticated_client.cookies.set("session", session_cookie)
 
@@ -1346,6 +1347,7 @@ def test_job_approval_rejects_revoked_and_replaced_login_sessions(
     )
     headers = {"X-Job-Approval-Key": "test-api-key"}
 
+    unauthenticated_client.cookies.clear()
     login = unauthenticated_client.post(
         "/auth/login",
         json={"username": "test-user", "password": "test-password"},
