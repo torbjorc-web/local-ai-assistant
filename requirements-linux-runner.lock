@@ -1,0 +1,23 @@
+# Target: CPython 3.12; Linux x86_64.
+# Version observations: existing CPython 3.12.3 Linux x86_64 environment.
+# Direct runtime roots from the Linux JobAgent import path: httpx, ollama.
+# Requires-Dist edges verified from installed distribution metadata:
+# httpx -> anyio, certifi, httpcore, idna
+# ollama -> httpx, pydantic
+# httpcore -> certifi, h11
+# pydantic -> annotated-types, pydantic-core, typing-extensions, typing-inspection
+# pydantic-core -> typing-extensions
+# typing-inspection -> typing-extensions
+# anyio -> idna, typing-extensions
+annotated-types==0.8.0
+anyio==4.16.0
+certifi==2026.11.20
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.29.0
+idna==3.22
+ollama==0.6.3
+pydantic==2.14.4
+pydantic-core==2.50.5
+typing-extensions==4.16.0
+typing-inspection==0.4.5
