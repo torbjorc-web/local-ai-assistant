@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Local AI Assistant JobAgent daily at 06:00 Europe/Oslo
+
+[Timer]
+OnCalendar=*-*-* 06:00:00 Europe/Oslo
+Persistent=false
+Unit=jobagent-linux-runner.service
+
+[Install]
+WantedBy=timers.target
