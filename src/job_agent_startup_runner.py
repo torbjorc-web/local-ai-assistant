@@ -32,6 +32,17 @@ DEFAULT_DAILY_SUMMARY_PATH = (
 )
 
 
+def _configured_daily_summary_path():
+    configured_path = os.environ.get("JOB_REPORT_OUTPUT_PATH")
+    if configured_path is None:
+        return DEFAULT_DAILY_SUMMARY_PATH
+    if not configured_path.strip():
+        raise ValueError(
+            "JOB_REPORT_OUTPUT_PATH must not be empty or whitespace"
+        )
+    return Path(configured_path)
+
+
 class JobAgentStartupTimeoutError(RuntimeError):
     """Raised when JobAgent does not become ready in time."""
 
@@ -201,6 +212,10 @@ def _run_cli(
     if args.preview_report and not args.dry_run:
         parser.error("--preview-report requires --dry-run")
 
+    report_output_path = None
+    if not args.dry_run and output_path is None:
+        report_output_path = _configured_daily_summary_path()
+
     if (
         delivery_func is None
         and not args.dry_run
@@ -270,7 +285,7 @@ def _run_cli(
         resolved_output_path = (
             output_path
             if output_path is not None
-            else DEFAULT_DAILY_SUMMARY_PATH
+            else report_output_path
         )
 
         resolved_output_path = Path(resolved_output_path)

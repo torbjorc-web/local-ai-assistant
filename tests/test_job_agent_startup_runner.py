@@ -986,6 +986,7 @@ def test_cli_persists_daily_summary_to_default_path(
 ):
     import src.job_agent_startup_runner as module
 
+    monkeypatch.delenv("JOB_REPORT_OUTPUT_PATH", raising=False)
     output_path = (
         tmp_path / "nested" / "logs" / "daily-job-recommendations.txt"
     )
@@ -1052,6 +1053,72 @@ def test_cli_persists_daily_summary_to_default_path(
         "ANNONSE:\n"
         "https://example.com/jobs/systemforvalter"
     )
+
+
+def test_cli_persists_daily_summary_to_configured_path_without_email_or_state_changes(
+    monkeypatch,
+    tmp_path,
+):
+    import src.job_agent_startup_runner as module
+
+    monkeypatch.setenv("JOB_AGENT_ENABLED", "true")
+    monkeypatch.setenv("JOB_AGENT_RUNNER_ENABLED", "true")
+    monkeypatch.setenv("JOB_REPORT_EMAIL_ENABLED", "false")
+    monkeypatch.setenv(
+        "JOB_REPORT_OUTPUT_PATH",
+        str(tmp_path / "configured" / "summary.txt"),
+    )
+    state_path = tmp_path / "delivery-state.json"
+    state_path.write_text("synthetic delivery state", encoding="utf-8")
+    monkeypatch.setenv("JOB_REPORT_STATE_PATH", str(state_path))
+    default_path = tmp_path / "default-summary.txt"
+    monkeypatch.setattr(module, "DEFAULT_DAILY_SUMMARY_PATH", default_path)
+
+    async def fake_main(*, dry_run=False):
+        assert dry_run is False
+        return {"recommendations": [], "republication_matches": []}
+
+    monkeypatch.setattr(module, "main", fake_main)
+    monkeypatch.setattr(
+        module,
+        "create_job_report_email_delivery",
+        lambda: pytest.fail("Email delivery must remain disabled"),
+    )
+
+    module.run_cli([])
+
+    configured_path = tmp_path / "configured" / "summary.txt"
+    assert configured_path.is_file()
+    assert not default_path.exists()
+    assert state_path.read_text(encoding="utf-8") == "synthetic delivery state"
+
+
+def test_cli_rejects_empty_configured_report_path_before_workflow(
+    monkeypatch,
+    tmp_path,
+):
+    import src.job_agent_startup_runner as module
+
+    monkeypatch.setenv("JOB_AGENT_ENABLED", "true")
+    monkeypatch.setenv("JOB_AGENT_RUNNER_ENABLED", "true")
+    monkeypatch.setenv("JOB_REPORT_OUTPUT_PATH", "")
+    monkeypatch.setenv("JOB_REPORT_EMAIL_ENABLED", "false")
+    state_path = tmp_path / "delivery-state.json"
+    state_path.write_text("synthetic delivery state", encoding="utf-8")
+    monkeypatch.setenv("JOB_REPORT_STATE_PATH", str(state_path))
+    default_path = tmp_path / "default-summary.txt"
+    monkeypatch.setattr(module, "DEFAULT_DAILY_SUMMARY_PATH", default_path)
+
+    async def forbidden_main(*, dry_run=False):
+        pytest.fail("Invalid report path must fail before workflow execution")
+
+    monkeypatch.setattr(module, "main", forbidden_main)
+
+    with pytest.raises(ValueError, match="JOB_REPORT_OUTPUT_PATH"):
+        module.run_cli([])
+
+    assert not default_path.exists()
+    assert state_path.read_text(encoding="utf-8") == "synthetic delivery state"
 
 
 def test_cli_dry_run_does_not_overwrite_daily_summary(
