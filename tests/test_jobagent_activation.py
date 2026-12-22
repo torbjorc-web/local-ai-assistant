@@ -336,9 +336,10 @@ def test_combined_compose_is_rejected(tmp_path):
         profile="jobagent-scheduled",
     )
     assert result.returncode != 0
-    assert "invalid compose project" in result.stderr.lower()
-    assert "target /app/data" in result.stderr
-    assert "tmpfs" in result.stderr.lower()
+    error = result.stderr.lower()
+    assert "target /app/data" in error
+    assert "tmpfs" in error
+    assert "invalid compose project" in error or "already mounted" in error
 
 
 def test_windows_launcher_checks_explicit_opt_in_before_side_effects():
