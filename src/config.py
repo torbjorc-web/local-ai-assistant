@@ -17,6 +17,21 @@ def require_job_agent_enabled() -> None:
         raise RuntimeError("JOB_AGENT_ENABLED must be explicitly true")
 
 
+def job_agent_runner_enabled() -> bool:
+    value = os.environ.get("JOB_AGENT_RUNNER_ENABLED", "").strip().lower()
+    if value not in {"", "true", "false"}:
+        logging.getLogger(__name__).warning(
+            "Invalid JOB_AGENT_RUNNER_ENABLED; JobAgent runner remains disabled"
+        )
+    return value == "true"
+
+
+def require_job_agent_runner_enabled() -> None:
+    require_job_agent_enabled()
+    if not job_agent_runner_enabled():
+        raise RuntimeError("JOB_AGENT_RUNNER_ENABLED must be explicitly true")
+
+
 def job_agent_configured() -> bool:
     if not job_agent_enabled():
         return False

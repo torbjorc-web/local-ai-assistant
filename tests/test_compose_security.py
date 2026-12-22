@@ -79,7 +79,7 @@ def _compose_test_environment(tmp_path):
     env_file = tmp_path / "synthetic.env"
     env_file.write_text(
         "ARBEIDSPLASSEN_FEED_TOKEN=synthetic\nEGO_BRIDGE_API_KEY=synthetic\n"
-        "JOB_AGENT_ENABLED=true\n",
+        "JOB_AGENT_ENABLED=true\nJOB_AGENT_RUNNER_ENABLED=true\n",
         encoding="utf-8",
     )
     allowed = {

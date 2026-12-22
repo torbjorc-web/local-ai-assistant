@@ -57,6 +57,8 @@ def test_offline_compose_restricts_network_and_mounts():
         ("./tests/fixtures/jobagent-offline-profile.toml", "/app/data/job_search.toml"),
     }
     assert tests["environment"]["JOB_AGENT_COMMUTE_ENABLED"] == "false"
+    assert tests["environment"]["JOB_AGENT_ENABLED"] == "false"
+    assert tests["environment"]["JOB_AGENT_RUNNER_ENABLED"] == "false"
     assert tests["environment"]["JOB_REPORT_EMAIL_ENABLED"] == "false"
 
 

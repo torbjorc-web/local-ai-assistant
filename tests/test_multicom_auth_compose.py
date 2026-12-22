@@ -34,6 +34,7 @@ def test_compose_uses_file_secrets_and_explicit_access_group(tmp_path):
     assert service["user"] == "65534:65534"
     assert "32123" in service["group_add"]
     assert service["environment"]["JOB_AGENT_ENABLED"] == "false"
+    assert service["environment"]["JOB_AGENT_RUNNER_ENABLED"] == "false"
     assert service["environment"]["AUTH_USERNAME_FILE"] == "/run/secrets/auth_username"
     assert service["environment"]["AUTH_PASSWORD_HASH_FILE"] == "/run/secrets/auth_password_hash"
     assert service["environment"]["AUTH_SECRETS_GID"] == "32123"

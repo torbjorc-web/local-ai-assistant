@@ -13,6 +13,7 @@ services:
       - "8000"
     environment:
       JOB_AGENT_ENABLED: "false"
+      JOB_AGENT_RUNNER_ENABLED: "false"
       OLLAMA_HOST: ${MULTICOM_OLLAMA_HOST:?Set MULTICOM_OLLAMA_HOST to the verified Ollama bridge URL}
       AUTH_TRUSTED_ORIGINS: http://127.0.0.1:8000
       AUTH_USERNAME_FILE: /run/secrets/auth_username

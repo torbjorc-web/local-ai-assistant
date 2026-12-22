@@ -41,5 +41,6 @@ jobs:
       - name: Run remaining tests
         env:
           JOB_AGENT_ENABLED: "true"
+          JOB_AGENT_RUNNER_ENABLED: "true"
         run: |
           python -m pytest -v --ignore=tests/test_jobagent_network_guard.py
