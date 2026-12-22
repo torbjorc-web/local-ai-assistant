@@ -19,7 +19,7 @@ $PythonPath = Join-Path $RepoPath ".venv\Scripts\python.exe"
 $EnvPath = Join-Path $RepoPath ".env"
 $LogDir = Join-Path $RepoPath "data\logs"
 $LogPath = Join-Path $LogDir "daily-job-agent.log"
-$JobDbPath = "C:\Users\torbj\jobs.db"
+$JobDbPath = Join-Path $env:USERPROFILE "jobs.db"
 $temporaryMounts = @()
 $lockStream = $null
 

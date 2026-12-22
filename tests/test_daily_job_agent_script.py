@@ -68,6 +68,15 @@ def test_daily_job_agent_uses_isolated_one_off_service():
     assert '"--dry-run"' in runner_section
 
 
+def test_daily_job_agent_database_path_uses_current_user_profile():
+    script = SCRIPT_PATH.read_text(encoding="utf-8-sig")
+
+    assert '$JobDbPath = Join-Path $env:USERPROFILE "jobs.db"' in script
+    assert script.count("$JobDbPath =") == 1
+    assert ("C:" + "\\" + "Users" + "\\") not in script
+    assert "$JobDbPath -PathType Leaf" in script
+
+
 def test_daily_job_agent_redacts_credentials_from_native_output():
     executable = _windows_powershell()
     script_path = str(SCRIPT_PATH).replace("'", "''")
@@ -187,11 +196,17 @@ function global:docker {
 
 def test_daily_job_agent_missing_database_stops_before_docker(tmp_path):
     executable = _windows_powershell()
+    repo = tmp_path / "repo"
+    repo.mkdir()
     missing = tmp_path / "missing-jobs.db"
     original = SCRIPT_PATH.read_text(encoding="utf-8-sig")
-    assignment = '$JobDbPath = "C:\\Users\\torbj\\jobs.db"'
-    assert assignment in original
-    modified = original.replace(assignment, '$JobDbPath = "' + str(missing) + '"', 1)
+    repo_assignment = '$RepoPath = "C:\\repos\\local-ai-assistant"'
+    assignment = '$JobDbPath = Join-Path $env:USERPROFILE "jobs.db"'
+    python_assignment = '$PythonPath = Join-Path $RepoPath ".venv\\Scripts\\python.exe"'
+    assert all(value in original for value in (repo_assignment, assignment, python_assignment))
+    modified = original.replace(repo_assignment, f'$RepoPath = "{repo}"', 1)
+    modified = modified.replace(assignment, '$JobDbPath = "' + str(missing) + '"', 1)
+    modified = modified.replace(python_assignment, f'$PythonPath = "{sys.executable}"', 1)
     test_script = tmp_path / "synthetic-startup.ps1"
     test_script.write_text(modified, encoding="utf-8")
     script_path = str(test_script).replace("'", "''")
@@ -202,9 +217,24 @@ function global:docker { 'DOCKER_INVOKED' }
 & '__SCRIPT_PATH__'
 """.replace("__SCRIPT_PATH__", script_path)
     encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+    env = {
+        key: os.environ[key]
+        for key in (
+            "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "PROGRAMFILES",
+            "PROGRAMW6432", "PSModulePath", "COMSPEC",
+        )
+        if key in os.environ
+    }
+    env.update({
+        "TEMP": str(tmp_path),
+        "TMP": str(tmp_path),
+        "USERPROFILE": str(tmp_path / "profile"),
+        "PYTHONPATH": str(SCRIPT_PATH.parent.parent),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    })
     result = subprocess.run(
         [str(executable), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-        capture_output=True, text=True,
+        capture_output=True, text=True, env=env,
     )
 
     assert result.returncode != 0
@@ -217,7 +247,7 @@ def test_daily_job_agent_provisions_only_missing_normal_mode_files(tmp_path):
     executable = _windows_powershell()
     source = SCRIPT_PATH.read_text(encoding="utf-8-sig")
     repo_assignment = '$RepoPath = "C:\\repos\\local-ai-assistant"'
-    db_assignment = '$JobDbPath = "C:\\Users\\torbj\\jobs.db"'
+    db_assignment = '$JobDbPath = Join-Path $env:USERPROFILE "jobs.db"'
     python_assignment = '$PythonPath = Join-Path $RepoPath ".venv\\Scripts\\python.exe"'
     assert all(value in source for value in (repo_assignment, db_assignment, python_assignment))
     db = tmp_path / "jobs.db"
@@ -269,7 +299,7 @@ def isolated_lock_runner(tmp_path):
     source = SCRIPT_PATH.read_text(encoding="utf-8-sig")
     replacements = {
         '$RepoPath = "C:\\repos\\local-ai-assistant"': f'$RepoPath = "{tmp_path}"',
-        '$JobDbPath = "C:\\Users\\torbj\\jobs.db"': f'$JobDbPath = "{tmp_path / "jobs.db"}"',
+        '$JobDbPath = Join-Path $env:USERPROFILE "jobs.db"': f'$JobDbPath = "{tmp_path / "jobs.db"}"',
         '$PythonPath = Join-Path $RepoPath ".venv\\Scripts\\python.exe"': (
             f'$PythonPath = "{sys.executable}"'
         ),
