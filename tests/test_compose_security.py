@@ -78,7 +78,8 @@ def test_scheduled_service_is_separate_and_has_no_approval_credentials(scheduled
 def _compose_test_environment(tmp_path):
     env_file = tmp_path / "synthetic.env"
     env_file.write_text(
-        "ARBEIDSPLASSEN_FEED_TOKEN=synthetic\nEGO_BRIDGE_API_KEY=synthetic\n",
+        "ARBEIDSPLASSEN_FEED_TOKEN=synthetic\nEGO_BRIDGE_API_KEY=synthetic\n"
+        "JOB_AGENT_ENABLED=true\n",
         encoding="utf-8",
     )
     allowed = {

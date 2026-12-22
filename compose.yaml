@@ -36,6 +36,7 @@ services:
       AUTH_PASSWORD_HASH: ${AUTH_PASSWORD_HASH:-}
       TIMEPLAN_PROJECT_ROOT: /projects/timeplan
       LOKAL_BOOKING_DRAMMEN_PROJECT_ROOT: /projects/lokal-booking-drammen
+      JOB_AGENT_ENABLED: ${JOB_AGENT_ENABLED:-false}
       JOB_AGENT_DB_PATH: /job-agent/jobs.db
       JOB_AGENT_CV_PATH: /job-agent/candidate.docx
       JOB_APPROVAL_DB_PATH: ${JOB_APPROVAL_DB_PATH:-/app/data/job_approvals.db}
@@ -85,6 +86,7 @@ services:
       MODEL: ${MODEL:-gemma3:4b}
       AGENT_MODEL: ${AGENT_MODEL:-qwen3:8b-q4_K_M}
       PROJECT_ROOT: /app
+      JOB_AGENT_ENABLED: ${JOB_AGENT_ENABLED:-false}
       JOB_AGENT_DB_PATH: /job-agent/jobs.db
       JOB_AGENT_CV_PATH: /job-agent/candidate.docx
       ARBEIDSPLASSEN_FEED_TOKEN: ${ARBEIDSPLASSEN_FEED_TOKEN}

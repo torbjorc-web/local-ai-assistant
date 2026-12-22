@@ -17,6 +17,11 @@ SCRIPT_PATH = (
 )
 
 
+@pytest.fixture(autouse=True)
+def enable_jobagent_for_launcher_tests(monkeypatch):
+    monkeypatch.setenv("JOB_AGENT_ENABLED", "true")
+
+
 def _windows_powershell():
     if os.name != "nt":
         pytest.skip("The scheduled startup script requires Windows")

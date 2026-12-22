@@ -430,13 +430,24 @@ Tesseract OCR can be used as a fallback. Uploaded files are limited to 25 MB.
 
 ## JobAgent discovery
 
-Ordinary API and chatbot initialization skips JobAgent when `JOB_AGENT_DB_PATH`
-is absent. Set `JOB_AGENT_ENABLED=false` to disable its API/chatbot runtime and
-tools even when a database path is configured; the default is `true`. When
-enabled, empty database paths are rejected; invalid enable values are always
-rejected. The readiness endpoint returns 503 when JobAgent is disabled or
-unconfigured. This setting disables the job-approval endpoints but does not
-disable the separate scheduled runner.
+JobAgent is disabled by default. Only an explicit `JOB_AGENT_ENABLED=true`
+enables its API, chatbot tools, runtime and scheduled runner; missing, empty,
+false or invalid values leave it disabled. Invalid values produce a warning.
+When enabled, a database path is also required, and empty paths are rejected.
+The readiness endpoint returns 503 when JobAgent is disabled or unconfigured,
+and approval endpoints are unavailable when disabled.
+
+The standard Compose configuration forwards the flag to the assistant and
+runner, defaulting to disabled. The standalone Multicom Compose file fixes it
+to disabled and has no JobAgent runner or database mount. Use that file
+explicitly rather than combining it with the standard Compose configuration.
+Combining them is rejected because their data mounts conflict.
+
+The Windows scheduled launcher requires `JOB_AGENT_ENABLED=true` in its process
+environment before invocation and forwards that opt-in to Compose. Configure it
+explicitly only when the scheduled run is approved; the launcher fails before
+starting services or accessing the database otherwise. This change does not
+update existing Windows environments or Task Scheduler definitions.
 
 Set `verified_discovery_domains` in `data/job_search.toml` to explicitly allow
 employer domains and their subdomains. Without it, unknown domains are rejected;
@@ -483,6 +494,8 @@ search engine returns synthetic results. Entur and email are disabled, the
 profile is synthetic, and no production database or secrets are mounted.
 SearXNG may try to update its rule lists on startup; the offline network prevents
 those attempts from reaching external services.
+The test container leaves JobAgent disabled by default; enabled-behavior
+regressions require an explicit `JOB_AGENT_ENABLED=true` in the test process.
 
 The Compose file pins two locally available image IDs. It does not pull or
 build them; a different machine must first supply and review those exact images.
@@ -712,9 +725,11 @@ local-ai-assistant/
 
 ## Tests and CI
 
-Run the test suite from the repository root:
+Run the test suite from the repository root in an isolated environment with
+synthetic data. Enabled-behavior JobAgent tests require an explicit opt-in:
 
 ```powershell
+$env:JOB_AGENT_ENABLED = "true"
 python -m pytest -v
 ```
 

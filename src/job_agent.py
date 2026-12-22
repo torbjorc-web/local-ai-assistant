@@ -14,6 +14,7 @@ from urllib.parse import unquote_plus, urlencode, urljoin, urlparse, urlsplit, u
 import httpx
 from ollama import RequestError, ResponseError
 
+from src.config import require_job_agent_enabled
 from src.services.ego_browser import (
     EgoBrowserError,
     EgoBrowserResponseError,
@@ -1851,6 +1852,7 @@ class JobAgentRuntime:
     arbeidsplassen_provider: object
 
     async def readiness(self) -> dict:
+        require_job_agent_enabled()
         from pathlib import Path
 
         database_ready = Path(self.db_path).is_file()
@@ -1889,6 +1891,7 @@ class JobAgentRuntime:
         profile: dict | None = None,
         candidate_profile: dict | None = None,
     ) -> list:
+        require_job_agent_enabled()
         if profile is None:
             profile = default_job_search_profile()
 
@@ -1908,6 +1911,7 @@ def create_job_agent_runtime(
     db_path=None,
     arbeidsplassen_provider=None,
 ) -> JobAgentRuntime:
+    require_job_agent_enabled()
     readonly_network = readonly_network_enabled()
     if search_service is None:
         search_service = create_job_search_service() if readonly_network else WebSearchService()
@@ -1945,6 +1949,7 @@ async def run_daily_job_search(
     db_path,
     candidate_profile: dict | None = None,
 ) -> list:
+    require_job_agent_enabled()
     candidates = search_jobs(
         profile,
         search_service=search_service,
@@ -2407,6 +2412,7 @@ async def run_daily_job_workflow(
     ),
     commute_provider=None,
 ) -> dict:
+    require_job_agent_enabled()
     from datetime import date
 
     commute_kwargs = (

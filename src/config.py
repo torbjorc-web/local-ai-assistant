@@ -1,12 +1,20 @@
+import logging
 import os
 from pathlib import Path
 
 
 def job_agent_enabled() -> bool:
-    value = os.environ.get("JOB_AGENT_ENABLED", "true").strip().lower()
-    if value not in {"true", "false"}:
-        raise ValueError("JOB_AGENT_ENABLED must be true or false")
+    value = os.environ.get("JOB_AGENT_ENABLED", "").strip().lower()
+    if value not in {"", "true", "false"}:
+        logging.getLogger(__name__).warning(
+            "Invalid JOB_AGENT_ENABLED; JobAgent remains disabled"
+        )
     return value == "true"
+
+
+def require_job_agent_enabled() -> None:
+    if not job_agent_enabled():
+        raise RuntimeError("JOB_AGENT_ENABLED must be explicitly true")
 
 
 def job_agent_configured() -> bool:

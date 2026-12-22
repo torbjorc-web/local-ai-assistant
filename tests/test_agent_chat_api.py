@@ -25,6 +25,12 @@ def client(authenticated_session):
     )
 
 
+@pytest.fixture
+def unauthenticated_client(monkeypatch):
+    monkeypatch.setenv("AUTH_TRUSTED_ORIGINS", "http://testserver")
+    return TestClient(app, headers={"Origin": "http://testserver"})
+
+
 def test_agent_chat_route_returns_agent_result(client, monkeypatch):
     chatbot = SimpleNamespace(
         agent_chat=AsyncMock(
@@ -860,7 +866,7 @@ def test_job_approval_confirmation_is_single_use(
     [None, "invalid-session-token"],
 )
 def test_job_confirmation_requires_authenticated_session(
-    client,
+    unauthenticated_client,
     tmp_path,
     monkeypatch,
     session_cookie,
@@ -913,10 +919,10 @@ def test_job_confirmation_requires_authenticated_session(
     )
 
     if session_cookie is not None:
-        client.cookies.set("session", session_cookie)
+        unauthenticated_client.cookies.set("session", session_cookie)
 
     # Gyldig API-nøkkel, men ingen brukerøkt.
-    response = client.post(
+    response = unauthenticated_client.post(
         f"/job-approvals/{proposal_id}/confirmation",
         headers={
             "X-Job-Approval-Key": "test-api-key",
@@ -1278,7 +1284,7 @@ def test_job_approval_confirmation_is_single_use_under_concurrent_requests(
 
 
 def test_job_approval_rejects_revoked_and_replaced_login_sessions(
-    client,
+    unauthenticated_client,
     tmp_path,
     monkeypatch,
 ):
@@ -1340,15 +1346,15 @@ def test_job_approval_rejects_revoked_and_replaced_login_sessions(
     )
     headers = {"X-Job-Approval-Key": "test-api-key"}
 
-    login = client.post(
+    login = unauthenticated_client.post(
         "/auth/login",
         json={"username": "test-user", "password": "test-password"},
     )
     assert login.status_code == 200
-    first_session = client.cookies.get("session")
+    first_session = unauthenticated_client.cookies.get("session")
     assert first_session
 
-    confirmation = client.post(
+    confirmation = unauthenticated_client.post(
         f"/job-approvals/{proposal_id}/confirmation",
         headers=headers,
         json={"confirmed": True},
@@ -1361,24 +1367,24 @@ def test_job_approval_rejects_revoked_and_replaced_login_sessions(
             "SELECT COUNT(*) FROM jobs"
         ).fetchone()[0] == 0
 
-    assert client.post("/auth/logout").status_code == 204
-    revoked_session_attempt = client.post(
+    assert unauthenticated_client.post("/auth/logout").status_code == 204
+    revoked_session_attempt = unauthenticated_client.post(
         f"/job-approvals/{proposal_id}/approve",
         headers=headers,
         json={"confirmation_token": confirmation_token},
     )
     assert revoked_session_attempt.status_code == 401
 
-    second_login = client.post(
+    second_login = unauthenticated_client.post(
         "/auth/login",
         json={"username": "test-user", "password": "test-password"},
     )
     assert second_login.status_code == 200
-    second_session = client.cookies.get("session")
+    second_session = unauthenticated_client.cookies.get("session")
     assert second_session
     assert second_session != first_session
 
-    replaced_session_attempt = client.post(
+    replaced_session_attempt = unauthenticated_client.post(
         f"/job-approvals/{proposal_id}/approve",
         headers=headers,
         json={"confirmation_token": confirmation_token},
