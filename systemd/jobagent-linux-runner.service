@@ -1,0 +1,44 @@
+[Unit]
+Description=Local AI Assistant JobAgent daily runner
+
+[Service]
+Type=oneshot
+User=jobagent
+Group=jobagent
+WorkingDirectory=/opt/jobagent/app
+Environment=JOB_AGENT_ENABLED=false
+Environment=JOB_AGENT_RUNNER_ENABLED=false
+Environment=JOB_REPORT_EMAIL_ENABLED=false
+Environment=PROJECT_ROOT=/opt/jobagent/app
+Environment=JOB_AGENT_DB_PATH=/srv/jobagent/input/jobs.db
+Environment=JOB_AGENT_CV_PATH=/srv/jobagent/input/candidate.docx
+Environment=JOB_REPORT_OUTPUT_PATH=/var/lib/jobagent-reports/daily-job-recommendations.txt
+Environment=JOB_REPORT_STATE_PATH=/var/lib/jobagent-state/job-report-last-sent.json
+Environment=JOB_AGENT_EXECUTION_LOCK_PATH=/run/jobagent-runner/execution.lock
+Environment=TESSERACT_COMMAND=/usr/bin/tesseract
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=-/etc/jobagent/jobagent-linux.env
+UnsetEnvironment=JOB_REPORT_EMAIL_TO JOB_REPORT_EMAIL_FROM JOB_REPORT_SMTP_HOST JOB_REPORT_SMTP_PORT JOB_REPORT_SMTP_PASSWORD
+ExecStart=/opt/jobagent/venv/bin/python -m src.jobagent_linux_runner
+Restart=no
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadOnlyPaths=/opt/jobagent/app /srv/jobagent/input
+StateDirectory=jobagent-reports jobagent-state
+StateDirectoryMode=0700
+RuntimeDirectory=jobagent-runner
+RuntimeDirectoryMode=0700
+ReadWritePaths=/var/lib/jobagent-reports /var/lib/jobagent-state /run/jobagent-runner

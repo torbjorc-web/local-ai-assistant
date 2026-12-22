@@ -637,14 +637,36 @@ An event lost entirely, or truncated before its timing marker, cannot be counted
 
 ## JobAgent email reports
 
+### Prepared native Linux runner
+
+The repository includes an optional Linux entrypoint and systemd service/timer
+under `systemd/`. They are preparation files only: they are not installed or
+enabled by this project. The timer requires an explicit installation and
+enablement step. The service defaults both JobAgent activation flags and email
+to `false`; an operator must explicitly enable both runner flags in the
+root-owned `/etc/jobagent/jobagent-linux.env` before invoking it.
+
+The runner uses Linux paths under `/opt/jobagent/app`, `/srv/jobagent/input`,
+`/var/lib/jobagent-reports`, `/var/lib/jobagent-state`, and
+`/run/jobagent-runner`. Report, delivery-state, and execution-lock paths are
+separate. A configured report path must remain under the report directory;
+systemd grants writes only to the report, state, and runtime directories.
+Database, candidate profile, and project paths remain read-only. Email is
+rejected by the Linux entrypoint, and the service denies network sockets.
+
+The service expects a separately prepared `/opt/jobagent/venv` and the
+`jobagent` user/group. This change does not create either, install units, or
+provide production data. Journald is used instead of a `LogsDirectory`.
+
 Set `JOB_REPORT_OUTPUT_PATH` in the runner process environment to choose where
 the formatted daily report is written. When unset, it retains the default
 `data/logs/daily-job-recommendations.txt` path. Empty or whitespace-only values
 are rejected before the daily workflow starts. The existing
 `run_cli(output_path=...)` argument takes precedence over this environment
 variable. This setting does not change `JOB_REPORT_STATE_PATH` or enable email.
-Choose a path the runner is authorized to write; paths are not restricted to
-the default report directory.
+Choose a path the runner is authorized to write. The general runner does not
+restrict it to the default report directory; the prepared Linux entrypoint
+does restrict it to `/var/lib/jobagent-reports`.
 
 The current Compose `jobagent-runner` uses a fixed report-file mount and does
 not pass `JOB_REPORT_OUTPUT_PATH` into the container. Supporting a different
@@ -656,6 +678,9 @@ daily report. Also configure `JOB_REPORT_EMAIL_TO`, `JOB_REPORT_EMAIL_FROM`,
 `JOB_REPORT_SMTP_HOST`, `JOB_REPORT_SMTP_PORT`, and
 `JOB_REPORT_SMTP_PASSWORD`. Keep the password out of source control. Email
 delivery is disabled by default and is not initialized during `--dry-run`.
+These email settings and the SMTP test command below apply to the general
+startup runner; the native Linux wrapper rejects email activation and
+`--smtp-test` (including abbreviated forms).
 
 Use `python -m src.job_agent_startup_runner --dry-run --preview-report` to print
 the full report without sending email or writing a report file. Known sensitive
