@@ -33,8 +33,8 @@ def test_offline_compose_restricts_network_and_mounts():
     searxng, tests = (config["services"][name] for name in ("searxng", "tests"))
     assert searxng["network_mode"] == "none"
     assert tests["network_mode"] == "service:searxng"
-    assert searxng["image"] == "sha256:7d1e975e820c560e7779ed6b6e60d813027211b43114f2cc2b41ce4b065f5f23"
-    assert tests["image"] == "sha256:5f0c5fdce2be9eec2eefff98436589e222c6e86485acca42999765509391ba13"
+    assert searxng["image"] == "docker.io/searxng/searxng@sha256:7f87734ff460b341f1a7aad879e2cb026355772e1f89d75ae4c2960c0988018a"
+    assert tests["image"] == "sha256:9db75f9d57ebcbea258fa389bfa52f59e51c00d060ee97c965b393bb6512313d"
     for service in (searxng, tests):
         assert service["read_only"] is True
         assert service["cap_drop"] == ["ALL"]
