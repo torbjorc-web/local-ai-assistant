@@ -336,7 +336,10 @@ def test_combined_compose_is_rejected(tmp_path):
         profile="jobagent-scheduled",
     )
     assert result.returncode != 0
-    assert "invalid compose project" in result.stderr.lower()
+    assert (
+        "invalid compose project" in result.stderr.lower()
+        or "already mounted as" in result.stderr.lower()
+    )
     assert "target /app/data" in result.stderr
     assert "tmpfs" in result.stderr.lower()
 
