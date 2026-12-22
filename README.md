@@ -637,6 +637,20 @@ An event lost entirely, or truncated before its timing marker, cannot be counted
 
 ## JobAgent email reports
 
+Set `JOB_REPORT_OUTPUT_PATH` in the runner process environment to choose where
+the formatted daily report is written. When unset, it retains the default
+`data/logs/daily-job-recommendations.txt` path. Empty or whitespace-only values
+are rejected before the daily workflow starts. The existing
+`run_cli(output_path=...)` argument takes precedence over this environment
+variable. This setting does not change `JOB_REPORT_STATE_PATH` or enable email.
+Choose a path the runner is authorized to write; paths are not restricted to
+the default report directory.
+
+The current Compose `jobagent-runner` uses a fixed report-file mount and does
+not pass `JOB_REPORT_OUTPUT_PATH` into the container. Supporting a different
+path through that service requires a separately reviewed Compose and mount
+change.
+
 Set `JOB_REPORT_EMAIL_ENABLED=true` in the runner's environment to email the
 daily report. Also configure `JOB_REPORT_EMAIL_TO`, `JOB_REPORT_EMAIL_FROM`,
 `JOB_REPORT_SMTP_HOST`, `JOB_REPORT_SMTP_PORT`, and
