@@ -660,7 +660,13 @@ provide production data. Journald is used instead of a `LogsDirectory`.
 The minimal runtime version pins for this entrypoint are listed in
 [`requirements-linux-runner.lock`](./requirements-linux-runner.lock); they
 cover only the runner's direct imports and required transitive dependencies.
-The lock file does not grant network access. The service keeps its network
+The artifact-level lock is
+[`requirements-linux-runner-hashed.lock`](./requirements-linux-runner-hashed.lock).
+It records one SHA-256-verified PyPI wheel per pin for CPython 3.12 on Ubuntu
+24.04 x86_64, including the exact filename and wheel tags. It is not an
+approval to install packages; any future installation requires separate
+authorization and must enforce hashes and binary-only artifacts.
+Neither lock file grants network access. The service keeps its network
 isolation, and live SearXNG/Ollama integration requires separate security
 approval.
 
