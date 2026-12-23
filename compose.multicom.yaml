@@ -12,6 +12,8 @@ services:
       - --port
       - "8000"
     environment:
+      MODEL: qwen3:4b-instruct
+      AGENT_MODEL: qwen3:4b-instruct
       JOB_AGENT_ENABLED: "false"
       JOB_AGENT_RUNNER_ENABLED: "false"
       OLLAMA_HOST: ${MULTICOM_OLLAMA_HOST:?Set MULTICOM_OLLAMA_HOST to the verified Ollama bridge URL}
