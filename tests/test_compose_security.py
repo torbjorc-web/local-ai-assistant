@@ -353,6 +353,7 @@ def test_scheduled_compose_runs_read_only_with_persistent_report_and_deduplicati
     subprocess.run(
         [
             "docker", "run", "--rm", "--network", "none", "--pull", "never",
+            "--user", "0:0",
             "--mount", f"type=bind,source={state},target=/state.json",
             "--mount", f"type=bind,source={report},target=/report.txt",
             "--mount", f"type=bind,source={lock},target=/lock",

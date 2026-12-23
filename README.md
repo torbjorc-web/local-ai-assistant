@@ -247,11 +247,14 @@ the repository. Compose mounts the secrets read-only at `/run/secrets`; it does
 not put their contents in environment variables. Resolved Compose output still
 contains the host file paths.
 
-The service runs as UID/GID `65534:65534` and configures the supplied
-supplementary group. On login, `AUTH_SECRETS_GID` is checked for an actual group
-membership; it must be numeric, nonzero, and not `65534`. Host file permissions,
-ownership, user-namespace mapping, and access through the read-only mounts must
-still be verified with synthetic files before provisioning real credentials.
+The image runs as the dedicated non-root UID/GID `10001:10001`; Multicom
+Compose uses the same identity and configures the supplied supplementary
+secret-reader group. On login, `AUTH_SECRETS_GID` is checked for an actual group
+membership; it must be numeric, nonzero, and not `65534`. The writable
+`/app/data` and `/tmp` paths are separate tmpfs mounts; the container root
+filesystem is read-only. Host file permissions, ownership, user-namespace
+mapping, and access through the read-only secret mounts must still be verified
+with synthetic files before provisioning real credentials.
 File-backed Compose secrets use host bind mounts, so Compose's secret `uid`,
 `gid`, and `mode` options must not be relied on to change host file ownership.
 Use a private host directory and a dedicated group with no untrusted members.

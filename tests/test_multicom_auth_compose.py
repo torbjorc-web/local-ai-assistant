@@ -71,7 +71,7 @@ def test_compose_uses_file_secrets_and_explicit_access_group(tmp_path):
     config = json.loads(result.stdout)
     assert set(config["services"]) == {"assistant"}
     service = config["services"]["assistant"]
-    assert service["user"] == "65534:65534"
+    assert service["user"] == "10001:10001"
     assert "32123" in service["group_add"]
     assert service["environment"]["JOB_AGENT_ENABLED"] == "false"
     assert service["environment"]["JOB_AGENT_RUNNER_ENABLED"] == "false"

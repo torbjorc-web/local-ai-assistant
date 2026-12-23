@@ -29,7 +29,11 @@ COPY src ./src
 COPY web ./web
 COPY scripts ./scripts
 
-RUN mkdir -p /app/data/documents
+RUN mkdir -p /app/data/documents \
+    && chown -R 10001:10001 /app/data \
+    && chmod -R go-w /app
+
+USER 10001:10001
 
 EXPOSE 8000
 
