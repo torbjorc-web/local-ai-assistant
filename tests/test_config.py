@@ -46,3 +46,15 @@ def test_project_root_can_be_overridden_by_environment(
 
     monkeypatch.delenv("PROJECT_ROOT")
     importlib.reload(config)
+
+
+def test_oda_is_disabled_by_default(monkeypatch):
+    monkeypatch.delenv("ODA_ENABLED", raising=False)
+
+    assert config.oda_enabled() is False
+
+
+def test_oda_can_be_enabled_explicitly(monkeypatch):
+    monkeypatch.setenv("ODA_ENABLED", "true")
+
+    assert config.oda_enabled() is True

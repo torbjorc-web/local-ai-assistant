@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -7,6 +8,7 @@ from src import config
 from src.agent_loop import AgentLoopResult, AgentToolExecution
 from src.chatbot import (
     PROJECT_AGENT_INSTRUCTIONS,
+    AgentUnavailableError,
     Chatbot,
 )
 
@@ -14,6 +16,11 @@ from src.chatbot import (
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def enable_oda_for_existing_agent_tests(monkeypatch):
+    monkeypatch.setenv("ODA_ENABLED", "true")
 
 
 def _fake_oda_interpreter(*items, intent="product_search"):
@@ -1077,6 +1084,51 @@ async def test_agent_chat_routes_oda_inside_runtime_lifecycle():
         "role": "system",
         "content": PROJECT_AGENT_INSTRUCTIONS["oda"],
     }
+
+
+@pytest.mark.anyio
+async def test_disabled_oda_is_rejected_before_interpreter_or_runtime(monkeypatch):
+    monkeypatch.setenv("ODA_ENABLED", "false")
+    chatbot = object.__new__(Chatbot)
+    chatbot._begin_chat_turn = Mock(return_value=[])
+    chatbot.oda_request_interpreter = SimpleNamespace(
+        interpret=AsyncMock(return_value={
+            "original_text": "Finn melk",
+            "intent": "product_search",
+            "items": [{"text": "melk", "constraints": []}],
+        })
+    )
+    chatbot.oda_runtime_factory = Mock()
+
+    with pytest.raises(AgentUnavailableError, match="Oda is unavailable"):
+        await chatbot.agent_chat("Finn melk", agent_id="oda")
+
+    chatbot._begin_chat_turn.assert_not_called()
+    chatbot.oda_request_interpreter.interpret.assert_not_awaited()
+    chatbot.oda_runtime_factory.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("agent_id", [None, "timeplan"])
+async def test_disabling_oda_does_not_disable_other_agent_loops(
+    monkeypatch, agent_id,
+):
+    monkeypatch.setenv("ODA_ENABLED", "false")
+    result = AgentLoopResult(content="Vanlig agentsvar", messages=[], rounds=1)
+    agent_loop = SimpleNamespace(run=AsyncMock(return_value=result))
+    chatbot = object.__new__(Chatbot)
+    chatbot.agent_loop = agent_loop
+    chatbot.project_agent_loops = {"timeplan": agent_loop}
+    chatbot._begin_chat_turn = Mock(
+        return_value=[{"role": "user", "content": "Hei"}]
+    )
+    chatbot._apply_temporal_consistency = lambda content: content
+    chatbot._save_assistant_message = Mock()
+
+    response = await chatbot.agent_chat("Hei", agent_id=agent_id)
+
+    assert response.content == result.content
+    agent_loop.run.assert_awaited_once()
 
 
 @pytest.mark.anyio

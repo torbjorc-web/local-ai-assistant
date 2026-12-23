@@ -39,6 +39,7 @@ from src.config import (
     SYSTEM_PROMPT,
     job_agent_configured,
     job_agent_enabled,
+    oda_enabled,
 )
 from src.project_agents import get_project_agent_root
 from src.oda_tools import create_live_oda_tool_runtime
@@ -1543,7 +1544,10 @@ class Chatbot:
                 raise AgentUnavailableError(f"Agent {agent_id} is unavailable.")
         elif agent_id is None:
             agent_loop = self.agent_loop
-        elif agent_id != "oda":
+        elif agent_id == "oda":
+            if not oda_enabled():
+                raise AgentUnavailableError("Oda is unavailable.")
+        else:
             raise ValueError(f"Unknown agent: {agent_id}")
 
         messages_with_context = (

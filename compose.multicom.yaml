@@ -8,12 +8,15 @@ services:
       - uvicorn
       - src.api:app
       - --host
-      - 127.0.0.1
+      - 0.0.0.0
       - --port
       - "8000"
+    ports:
+      - "127.0.0.1:8000:8000"
     environment:
       MODEL: qwen3:4b-instruct
       AGENT_MODEL: qwen3:4b-instruct
+      ODA_ENABLED: "false"
       JOB_AGENT_ENABLED: "false"
       JOB_AGENT_RUNNER_ENABLED: "false"
       OLLAMA_HOST: ${MULTICOM_OLLAMA_HOST:?Set MULTICOM_OLLAMA_HOST to the verified Ollama bridge URL}
