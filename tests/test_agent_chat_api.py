@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Lock
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,6 +14,7 @@ from src.agent_loop import (
     AgentToolExecution,
 )
 from src.api import app, get_chatbot
+from src.chatbot import AgentUnavailableError, Chatbot
 
 
 @pytest.fixture
@@ -135,7 +136,10 @@ def test_agent_chat_accepts_job_agent_json_body(client, monkeypatch):
     chatbot.agent_chat.assert_awaited_once_with(message, agent_id="job-agent")
 
 
-def test_agent_chat_route_passes_oda_agent_id(client, monkeypatch):
+def test_agent_chat_route_passes_oda_agent_id_when_explicitly_enabled(
+    client, monkeypatch,
+):
+    monkeypatch.setenv("ODA_ENABLED", "true")
     chatbot = SimpleNamespace(
         agent_chat=AsyncMock(
             return_value=AgentLoopResult(content="Oda response", messages=[], rounds=1)
@@ -150,6 +154,52 @@ def test_agent_chat_route_passes_oda_agent_id(client, monkeypatch):
 
     assert response.status_code == 200
     chatbot.agent_chat.assert_awaited_once_with("Finn melk hos Oda", agent_id="oda")
+
+
+def test_authenticated_oda_request_is_rejected_before_runtime(client, monkeypatch):
+    monkeypatch.setenv("ODA_ENABLED", "false")
+    chatbot = object.__new__(Chatbot)
+    chatbot._begin_chat_turn = Mock(return_value=[])
+    chatbot.oda_request_interpreter = SimpleNamespace(
+        interpret=AsyncMock(return_value={
+            "original_text": "Finn melk",
+            "intent": "product_search",
+            "items": [{"text": "melk", "constraints": []}],
+        })
+    )
+    chatbot.oda_runtime_factory = Mock(
+        side_effect=AgentUnavailableError("Oda is unavailable.")
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_chatbot, lambda: chatbot)
+
+    response = client.post(
+        "/agent/chat",
+        json={"message": "Finn melk", "agent_id": "oda"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Oda is unavailable."
+    chatbot._begin_chat_turn.assert_not_called()
+    chatbot.oda_request_interpreter.interpret.assert_not_awaited()
+    chatbot.oda_runtime_factory.assert_not_called()
+
+
+def test_ordinary_chat_route_works_when_oda_is_disabled(client, monkeypatch):
+    monkeypatch.setenv("ODA_ENABLED", "false")
+    chatbot = SimpleNamespace(
+        chat=Mock(return_value="Hei"),
+        set_web_enabled=Mock(),
+        last_document_sources=[],
+        last_web_sources=[],
+        conversation_id="test-conversation",
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_chatbot, lambda: chatbot)
+
+    response = client.post("/chat", json={"message": "Hei"})
+
+    assert response.status_code == 200
+    assert response.json()["response"] == "Hei"
+    chatbot.chat.assert_called_once_with("Hei")
 
 
 def test_agent_chat_route_rejects_empty_message(client, monkeypatch):

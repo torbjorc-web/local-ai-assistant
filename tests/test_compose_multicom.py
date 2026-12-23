@@ -45,6 +45,7 @@ def test_multicom_compose_is_standalone_and_closed(tmp_path):
     assert assistant["environment"] == {
         "MODEL": "qwen3:4b-instruct",
         "AGENT_MODEL": "qwen3:4b-instruct",
+        "ODA_ENABLED": "false",
         "JOB_AGENT_ENABLED": "false",
         "JOB_AGENT_RUNNER_ENABLED": "false",
         "OLLAMA_HOST": "http://ollama:11434",
@@ -55,9 +56,15 @@ def test_multicom_compose_is_standalone_and_closed(tmp_path):
     }
     assert assistant["command"] == [
         "python", "-m", "uvicorn", "src.api:app",
-        "--host", "127.0.0.1", "--port", "8000",
+        "--host", "0.0.0.0", "--port", "8000",
     ]
-    assert not assistant.get("ports")
+    assert assistant["ports"] == [{
+        "mode": "ingress",
+        "target": 8000,
+        "published": "8000",
+        "host_ip": "127.0.0.1",
+        "protocol": "tcp",
+    }]
     assert not assistant.get("expose")
     assert not assistant.get("volumes")
     assert not assistant.get("env_file")

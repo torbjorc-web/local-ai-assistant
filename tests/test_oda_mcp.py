@@ -1,6 +1,11 @@
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def enable_oda_for_mcp_tests(monkeypatch):
+    monkeypatch.setenv("ODA_ENABLED", "true")
+
+
 @pytest.mark.anyio
 async def test_oda_mcp_client_lists_tools_from_injected_client():
     from src.oda_mcp import OdaMcpClient

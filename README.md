@@ -237,15 +237,16 @@ controlled by `OCR_LANGUAGES`; the default is `nor+eng`.
 
 ## Docker Compose
 
-`compose.multicom.yaml` is a standalone preparation-only configuration. It
-binds the API to the container's own loopback interface and publishes no ports.
-Localhost binding is not authentication. The file requires explicit paths in
-`MULTICOM_AUTH_USERNAME_SECRET_FILE` and
-`MULTICOM_AUTH_PASSWORD_HASH_SECRET_FILE`, and a dedicated supplementary group
-ID in `MULTICOM_AUTH_SECRETS_GID`. The paths must point to approved files outside
-the repository. Compose mounts the secrets read-only at `/run/secrets`; it does
-not put their contents in environment variables. Resolved Compose output still
-contains the host file paths.
+`compose.multicom.yaml` is a standalone preparation-only configuration. Uvicorn
+listens on the container interfaces, while Docker publishes the API only on
+host loopback at `127.0.0.1:8000`; it is not exposed on LAN or Tailscale host
+addresses. Localhost binding is not authentication. The file requires explicit
+paths in `MULTICOM_AUTH_USERNAME_SECRET_FILE` and
+`MULTICOM_AUTH_PASSWORD_HASH_SECRET_FILE`, and a dedicated supplementary
+group ID in `MULTICOM_AUTH_SECRETS_GID`. The paths must point to approved files
+outside the repository. Compose mounts the secrets read-only at `/run/secrets`;
+it does not put their contents in environment variables. Resolved Compose
+output still contains the host file paths.
 
 The image runs as the dedicated non-root UID/GID `10001:10001`; Multicom
 Compose uses the same identity and configures the supplied supplementary
@@ -263,14 +264,16 @@ risks have been reviewed. Its only trusted origin is `http://127.0.0.1:8000`;
 any later access through another origin requires an explicitly reviewed change.
 
 The assistant uses the external Docker bridge network `multicom-ai-net`, to
-which the existing Ollama container is connected. Ollama retains its existing
-`bridge` connection and host loopback binding at `127.0.0.1:11434`. Set
+which the existing Ollama container is connected. Oda is disabled server-side
+with `ODA_ENABLED=false`; other environments must explicitly set
+`ODA_ENABLED=true` to enable it. Ollama retains its existing `bridge`
+connection and host loopback binding at `127.0.0.1:11434`. Set
 `MULTICOM_OLLAMA_HOST` explicitly to `http://ollama:11434` to use Docker DNS.
-No new assistant ports are published, and JobAgent remains disabled. Other
-containers attached to either network may reach Ollama, and the dedicated
-bridge does not by itself restrict outbound connectivity. Reverify network
-membership and the endpoint before use. Assistant data is temporary and stored
-in `/app/data` on tmpfs.
+Only the loopback-bound assistant API port is published, and Oda and JobAgent
+remain disabled. Other containers attached to either network may reach Ollama,
+and the dedicated bridge does not by itself restrict outbound connectivity.
+Reverify network membership and the endpoint before use. Assistant data is
+temporary and stored in `/app/data` on tmpfs.
 JobAgent, project roots, migrated files, and the scheduled runner are not
 configured. Approval endpoints are unavailable when JobAgent is disabled.
 The build context is limited to the Dockerfile, requirements, source, web and
