@@ -278,7 +278,8 @@ JobAgent, project roots, migrated files, and the scheduled runner are not
 configured. Approval endpoints are unavailable when JobAgent is disabled.
 The build context is limited to the Dockerfile, requirements, source, web and
 scripts; it also excludes common credentials, databases, private documents and
-local state. Path-based exclusions cannot identify every sensitive file.
+local state, including `node_modules` directories at any depth. Path-based
+exclusions cannot identify every sensitive file.
 Review the context before building.
 
 Compose runs three services on one Docker network:
