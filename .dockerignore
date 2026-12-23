@@ -141,3 +141,4 @@ tests
 **/*.[oO][rR][iI][gG]
 **/*.[lL][oO][gG]
 **/*.[sS][wW][pP]
+**/node_modules/

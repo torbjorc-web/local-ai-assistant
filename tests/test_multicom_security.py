@@ -333,6 +333,32 @@ def test_required_application_files_remain_in_build_context(path):
     assert not excluded_by_dockerignore(path)
 
 
+def test_node_modules_are_excluded_without_excluding_required_web_or_security_rules():
+    excluded_paths = [
+        "node_modules/example/package.json",
+        "web/node_modules/example/package.json",
+        "web/assets/node_modules/example/package.json",
+        "src/nested/node_modules/example/package.json",
+        "scripts/tools/node_modules/example/package.json",
+        "src/secrets/api.key",
+        "src/credentials/access_token.txt",
+        "data/synthetic.db",
+        "private/resume.pdf",
+        "private/diploma.docx",
+    ]
+    included_paths = [
+        "web/app.js",
+        "web/index.html",
+        "web/styles.css",
+        "src/api.py",
+    ]
+
+    for path in excluded_paths:
+        assert excluded_by_dockerignore(path), path
+    for path in included_paths:
+        assert not excluded_by_dockerignore(path), path
+
+
 @pytest.mark.parametrize(
     ("directory", "extensions"),
     [
