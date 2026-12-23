@@ -1,6 +1,6 @@
 services:
   assistant:
-    image: local-ai-assistant:multicom-first-build
+    image: local-ai-assistant:multicom-main-6a018e6-20261223-0642
     pull_policy: never
     command:
       - python
