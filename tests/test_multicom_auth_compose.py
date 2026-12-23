@@ -86,6 +86,12 @@ def test_compose_uses_file_secrets_and_explicit_access_group(tmp_path):
     }
     assert config["secrets"]["auth_username"]["file"] == str(username)
     assert config["secrets"]["auth_password_hash"]["file"] == str(password_hash)
-    assert not service.get("ports")
+    assert service["ports"] == [{
+        "mode": "ingress",
+        "target": 8000,
+        "published": "8000",
+        "host_ip": "127.0.0.1",
+        "protocol": "tcp",
+    }]
     assert not service.get("volumes")
     assert service["read_only"] is True
