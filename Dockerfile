@@ -31,6 +31,7 @@ COPY scripts ./scripts
 
 RUN mkdir -p /app/data/documents \
     && chown -R 10001:10001 /app/data \
+    && chmod -R a+rX /app \
     && chmod -R go-w /app
 
 USER 10001:10001
