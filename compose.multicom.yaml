@@ -19,7 +19,7 @@ services:
       AUTH_USERNAME_FILE: /run/secrets/auth_username
       AUTH_PASSWORD_HASH_FILE: /run/secrets/auth_password_hash
       AUTH_SECRETS_GID: ${MULTICOM_AUTH_SECRETS_GID:?Set MULTICOM_AUTH_SECRETS_GID to the verified secret-reader group ID}
-    user: "65534:65534"
+    user: "10001:10001"
     group_add:
       - ${MULTICOM_AUTH_SECRETS_GID:?Set MULTICOM_AUTH_SECRETS_GID to the verified secret-reader group ID}
     secrets:
@@ -31,7 +31,7 @@ services:
     security_opt:
       - no-new-privileges:true
     tmpfs:
-      - /app/data:rw,nosuid,nodev,noexec,mode=0700,uid=65534,gid=65534
+      - /app/data:rw,nosuid,nodev,noexec,mode=0700,uid=10001,gid=10001
       - /tmp:rw,nosuid,nodev,noexec,mode=1777
     networks:
       - ollama_bridge

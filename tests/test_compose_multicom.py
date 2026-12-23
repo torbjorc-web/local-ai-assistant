@@ -62,7 +62,7 @@ def test_multicom_compose_is_standalone_and_closed(tmp_path):
     assert not assistant.get("privileged", False)
     assert assistant.get("network_mode") != "host"
     assert assistant["read_only"] is True
-    assert assistant["user"] == "65534:65534"
+    assert assistant["user"] == "10001:10001"
     assert assistant["group_add"] == ["32123"]
     assert {secret["source"] for secret in assistant["secrets"]} == {
         "auth_username", "auth_password_hash",
@@ -76,7 +76,7 @@ def test_multicom_compose_is_standalone_and_closed(tmp_path):
     assert config["networks"]["ollama_bridge"]["external"] is True
     assert config["networks"]["ollama_bridge"]["name"] == "multicom-ai-net"
     assert set(assistant["tmpfs"]) == {
-        "/app/data:rw,nosuid,nodev,noexec,mode=0700,uid=65534,gid=65534",
+        "/app/data:rw,nosuid,nodev,noexec,mode=0700,uid=10001,gid=10001",
         "/tmp:rw,nosuid,nodev,noexec,mode=1777",
     }
 
