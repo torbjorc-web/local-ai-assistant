@@ -43,6 +43,8 @@ def test_multicom_compose_is_standalone_and_closed(tmp_path):
     assert assistant["pull_policy"] == "never"
     assert not assistant.get("build")
     assert assistant["environment"] == {
+        "MODEL": "qwen3:4b-instruct",
+        "AGENT_MODEL": "qwen3:4b-instruct",
         "JOB_AGENT_ENABLED": "false",
         "JOB_AGENT_RUNNER_ENABLED": "false",
         "OLLAMA_HOST": "http://ollama:11434",
