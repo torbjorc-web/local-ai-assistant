@@ -39,7 +39,7 @@ def test_multicom_compose_is_standalone_and_closed(tmp_path):
 
     assert set(config["services"]) == {"assistant"}
     assistant = config["services"]["assistant"]
-    assert assistant["image"] == "local-ai-assistant:multicom-first-build"
+    assert assistant["image"] == "local-ai-assistant:multicom-main-6a018e6-20261223-0642"
     assert assistant["pull_policy"] == "never"
     assert not assistant.get("build")
     assert assistant["environment"] == {
