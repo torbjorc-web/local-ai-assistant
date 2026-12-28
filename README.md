@@ -638,6 +638,55 @@ workflow event was found; it does not prove whether the process completed.
 Workflow completion does not by itself establish that report delivery succeeded.
 An event lost entirely, or truncated before its timing marker, cannot be counted.
 
+## Optional JobAgent Ollama analysis
+
+JobAgent's deterministic evaluation and recommendation remain authoritative.
+An optional supplemental model analysis is disabled by default. To enable it,
+set `JOB_AGENT_OLLAMA_ENABLED=true`. The default endpoint is
+`http://127.0.0.1:11434` and the default model is `qwen3:4b-instruct`;
+`JOB_AGENT_OLLAMA_ENDPOINT` and `JOB_AGENT_OLLAMA_MODEL` can override them.
+The endpoint must be a numeric loopback HTTP address, without credentials,
+path, query or fragment. Proxies and redirects are disabled.
+
+For eligible, verified new candidates, the adapter sends the position and
+deterministic requirement-match statuses, not the CV document, to that
+endpoint. It limits input, response size, generation tokens and execution
+time. The validated result appears under `ollama_analysis` with
+`status: success`; errors instead contain `status: error` and a sanitized
+code. The daily report adds a separate Qwen3 section. It revalidates the
+allowlisted summary, CV-match and uncertainty fields and renders them as
+sanitized plain text; disabled or unavailable analysis is labeled explicitly.
+Model output is untrusted, does not alter matching or recommendations, and
+must not be treated as evidence. No model result is produced when disabled.
+Enabling the adapter does not authorize network access, service changes,
+model downloads or a live run; isolation and service identity must be reviewed
+separately. The prepared Linux runner denies network sockets and cannot reach
+Ollama without a separately approved isolation change.
+
+### Bounded NAV test entrypoint
+
+`src.services.job_nav_test.run_nav_test` is a separate, explicitly invoked
+async entrypoint, not a setting on the regular runner. It requires both
+`JOB_AGENT_ENABLED=true` and the explicit argument `enabled=True`, a canonical
+NAV advertisement UUID, and a database path. It constructs one fixed
+`https://arbeidsplassen.nav.no/stillinger/stilling/<uuid>` URL, makes at most
+one anonymous GET without redirects or retries, and stops on fetch or
+advertisement validation failure. Validation requires a position, employer,
+and substantive job content recognized by the existing parser; valid but
+unrecognized page formats are rejected. It does not use NAV feeds, search, Entur,
+the action queue, email or the scheduler. The existing deterministic
+evaluation reads the supplied database using its normal read-only logic; the
+entrypoint does not persist candidates or generate a daily report.
+When `candidate_profile` is omitted, the normal evaluator may read the CV
+configured by `JOB_AGENT_CV_PATH`; approve that access separately.
+
+Eligible results can receive at most one optional Ollama analysis under the
+existing adapter settings; model errors remain separate from the deterministic
+evaluation. Calling this entrypoint is not sufficient network isolation. A
+separately approved live test requires an independently enforced egress and
+Docker-socket policy, approved read-only data, service identity checks, and
+an explicit decision on the Ollama container's outbound-network risk.
+
 ## JobAgent email reports
 
 ### Prepared native Linux runner

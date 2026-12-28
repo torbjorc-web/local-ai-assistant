@@ -7,6 +7,7 @@ import tomllib
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date
+from html import unescape
 from json import JSONDecodeError
 from pathlib import Path
 from urllib.parse import unquote_plus, urlencode, urljoin, urlparse, urlsplit, urlunsplit
@@ -2123,6 +2124,7 @@ def format_daily_job_recommendations(
     further_evaluation: list[dict] | None = None,
     evaluated_candidates: list[dict] | None = None,
     history_matches: list[dict] | None = None,
+    ollama_activation: str | None = None,
 ) -> str:
     republication_matches = republication_matches or []
     registration_proposals = registration_proposals or []
@@ -2146,7 +2148,12 @@ def format_daily_job_recommendations(
         and not history_matches
         and not exclusions
     ):
-        return "Ingen jobber å prioritere i dag."
+        original = "Ingen jobber å prioritere i dag."
+        if ollama_activation is None:
+            return original
+        return original + "\n\n" + _format_ollama_report(
+            ollama_activation, evaluated_candidates, republication_matches,
+        )
 
     formatted = []
 
@@ -2349,7 +2356,98 @@ def format_daily_job_recommendations(
             lines.append(f'{reason}: {len(titles)} ({", ".join(titles[:3])})')
         formatted.append("\n".join(lines))
 
+    if ollama_activation is not None:
+        formatted.append(
+            _format_ollama_report(
+                ollama_activation, evaluated_candidates, republication_matches,
+            )
+        )
+
     return sanitize_report_data("\n\n".join(formatted))
+
+
+def _normalize_ai_report_text(value: str) -> str:
+    while True:
+        normalized = unescape(unquote_plus(value))
+        if normalized == value:
+            return value
+        value = normalized
+
+
+def _ai_report_text(value: str, limit: int) -> str:
+    text = sanitize_report_data(_normalize_ai_report_text(value))
+    text = "".join(
+        character if character.isalnum() or character in " ," else " "
+        for character in text
+    )
+    text = " ".join(text.split())
+    if len(text) > limit:
+        text = text[:limit].rstrip() + " …"
+    return text or "Ikke oppgitt"
+
+
+def _format_ollama_report(activation, evaluated_candidates, republication_matches) -> str:
+    from src.services.job_ollama import AdapterError, validate_analysis
+
+    lines = ["Lokal AI-vurdering (Qwen3)"]
+    if activation == "disabled":
+        return "\n".join(lines + ["AI-vurdering ikke aktivert"])
+    if activation != "enabled":
+        return "\n".join(lines + ["AI-vurdering utilgjengelig"])
+
+    republications = {id(match.get("candidate")) for match in republication_matches}
+    eligible = [
+        item for item in evaluated_candidates
+        if (item.get("evaluation") or {}).get("verified") is True
+        and (item.get("evaluation") or {}).get("duplicate") is False
+        and (item.get("evaluation") or {}).get("continue_evaluation") is True
+        and id(item.get("candidate")) not in republications
+    ]
+    if not eligible:
+        return "\n".join(lines + ["AI-vurdering utilgjengelig"])
+
+    for index, item in enumerate(eligible, start=1):
+        evaluation = item["evaluation"]
+        advertisement = evaluation.get("advertisement") or {}
+        position = advertisement.get("position")
+        title = _ai_report_text(position, 160) if isinstance(position, str) else "Ukjent stilling"
+        lines.append(f"Kandidat {index}: {title}")
+        model_result = evaluation.get("ollama_analysis")
+        if (
+            not isinstance(model_result, dict)
+            or set(model_result) != {"status", "model", "analysis"}
+            or model_result.get("status") != "success"
+            or not isinstance(model_result.get("model"), str)
+            or not (
+                model_result["model"] == "qwen3"
+                or model_result["model"].startswith("qwen3:")
+            )
+        ):
+            lines.append("AI-vurdering utilgjengelig")
+            continue
+        try:
+            analysis = validate_analysis(model_result["analysis"])
+        except AdapterError:
+            lines.append("AI-vurdering utilgjengelig")
+            continue
+        texts = [analysis["job_summary"], analysis["cv_match"], *analysis["uncertainties"]]
+        if any(
+            re.search(
+                r"""(?i)\b(?:raw[\s_-]*(?:prompt|response)|(?:prompt|response)\s*["']?\s*[:=])""",
+                _normalize_ai_report_text(text),
+            )
+            for text in texts
+        ):
+            lines.append("AI-vurdering utilgjengelig")
+            continue
+        lines.append("Stillingsoppsummering: " + _ai_report_text(analysis["job_summary"], 240))
+        lines.append("CV-match: " + _ai_report_text(analysis["cv_match"], 240))
+        uncertainties = analysis["uncertainties"]
+        lines.append(
+            "Uavklart: "
+            + (", ".join(_ai_report_text(item, 160) for item in uncertainties) or "Ingen oppgitt")
+        )
+    return "\n".join(lines)
 
 
 async def read_finn_result_page_candidates(
@@ -2414,6 +2512,9 @@ async def run_daily_job_workflow(
 ) -> dict:
     require_job_agent_enabled()
     from datetime import date
+    from src.services.job_ollama import activation_status
+
+    ollama_activation = activation_status()
 
     commute_kwargs = (
         {"commute_provider": commute_provider}
@@ -2781,6 +2882,18 @@ async def run_daily_job_workflow(
                     })
         republication_matches.extend(candidate_republications)
 
+        if (
+            evaluation.get("verified") is True
+            and evaluation.get("duplicate") is False
+            and evaluation.get("continue_evaluation") is True
+            and not candidate_republications
+        ):
+            from src.services.job_ollama import maybe_analyze
+
+            model_analysis = await maybe_analyze(evaluation, activation=ollama_activation)
+            if model_analysis is not None:
+                evaluation["ollama_analysis"] = model_analysis
+
         if evaluation.get("duplicate"):
             duplicate_count += 1
             continue
@@ -2991,6 +3104,7 @@ async def run_daily_job_workflow(
     discovery_diagnostics.update(safe_diagnostics)
 
     return {
+        "ollama_activation": ollama_activation,
         "action_queue": action_queue,
         "new_candidates": new_candidates,
         "evaluated_candidates": evaluated_candidates,

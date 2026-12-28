@@ -119,9 +119,12 @@ def _connection(hostname: str, address: str, timeout: float):
     return _PinnedHTTPSConnection(hostname, address, timeout)
 
 
-def fetch_job_page(url: str, *, method: str = "GET", timeout: float = 15.0) -> _Page:
+def fetch_job_page(
+    url: str, *, method: str = "GET", timeout: float = 15.0, allow_redirects: bool = True
+) -> _Page:
     current = url
-    for redirects in range(_MAX_REDIRECTS + 1):
+    max_redirects = _MAX_REDIRECTS if allow_redirects else 0
+    for redirects in range(max_redirects + 1):
         parsed = _validate_url(current, method)
         address = _resolve_public(parsed.hostname)
         connection = _connection(parsed.hostname, address, timeout)
@@ -135,7 +138,7 @@ def fetch_job_page(url: str, *, method: str = "GET", timeout: float = 15.0) -> _
             response = connection.getresponse()
             if response.status in {301, 302, 303, 307, 308}:
                 location = response.getheader("Location")
-                if not location or redirects == _MAX_REDIRECTS:
+                if not location or redirects == max_redirects:
                     _reject("redirect is invalid or exceeds limit")
                 current = urljoin(current, location)
                 continue

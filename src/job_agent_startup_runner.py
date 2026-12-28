@@ -158,6 +158,7 @@ def _format_daily_report(result):
                 further_evaluation=report_further_evaluation(result),
                 evaluated_candidates=result.get("evaluated_candidates", []),
                 history_matches=result.get("history_matches", []),
+                ollama_activation=result.get("ollama_activation", "disabled"),
             )
         )
     except Exception:
