@@ -12,6 +12,15 @@ def job_agent_enabled() -> bool:
     return value == "true"
 
 
+def gateway_broker_enabled() -> bool:
+    value = os.environ.get("LOCAL_AI_GATEWAY_BROKER_ENABLED", "").strip().lower()
+    if value not in {"", "true", "false"}:
+        logging.getLogger(__name__).warning(
+            "Invalid LOCAL_AI_GATEWAY_BROKER_ENABLED; Gateway Broker remains disabled"
+        )
+    return value == "true"
+
+
 def require_job_agent_enabled() -> None:
     if not job_agent_enabled():
         raise RuntimeError("JOB_AGENT_ENABLED must be explicitly true")

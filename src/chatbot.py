@@ -44,6 +44,7 @@ from src.project_agents import get_project_agent_root
 from src.oda_tools import create_live_oda_tool_runtime
 from src.embeddings import EmbeddingService
 from src.memory import Memory
+from src.ollama_chat_core import call_chat
 from src.rag import DocumentRAG
 from src.search_query import SearchQueryBuilder
 from src.web_search import WebSearchService
@@ -1506,7 +1507,8 @@ class Chatbot:
         messages_with_context = (
             self._begin_chat_turn(user_input)
         )
-        response = ollama.chat(
+        response = call_chat(
+            ollama,
             model=MODEL,
             messages=messages_with_context,
         )

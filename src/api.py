@@ -52,6 +52,7 @@ from src.job_approval import (
     JobApprovalStorageError,
     create_job_approval_queue,
 )
+from src.gateway_broker_api import router as gateway_broker_router
 from src.schemas import (
     AgentChatRequest,
     AgentChatResponse,
@@ -172,6 +173,7 @@ async def require_session(request: Request, call_next):
 
 
 app.include_router(auth_router)
+app.include_router(gateway_broker_router)
 
 app.mount(
     "/web-assets",

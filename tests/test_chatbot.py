@@ -662,6 +662,101 @@ def test_chat_saves_temporally_reviewed_answer(
     assert len(calls) == 2
 
 
+def test_chat_uses_shared_call_with_existing_client(monkeypatch):
+    chatbot = _create_test_chatbot()
+    messages = [{"role": "user", "content": "synthetic"}]
+    saved = []
+    chatbot._begin_chat_turn = lambda text: messages
+    chatbot._save_assistant_message = saved.append
+    calls = []
+    shared = chatbot_module.call_chat
+
+    def observe_shared(client, *, model, messages):
+        calls.append((client, model, messages))
+        return shared(client, model=model, messages=messages)
+
+    def fake_chat(**kwargs):
+        assert kwargs == {"model": chatbot_module.MODEL, "messages": messages}
+        return SimpleNamespace(message=SimpleNamespace(content="synthetic reply"))
+
+    monkeypatch.setattr(chatbot_module, "call_chat", observe_shared)
+    monkeypatch.setattr(chatbot_module.ollama, "chat", fake_chat)
+
+    assert chatbot.chat("synthetic") == "synthetic reply"
+    assert calls == [(chatbot_module.ollama, chatbot_module.MODEL, messages)]
+    assert saved == ["synthetic reply"]
+
+
+def test_chat_preserves_model_error_and_does_not_save_answer(monkeypatch):
+    chatbot = _create_test_chatbot()
+    chatbot._begin_chat_turn = lambda text: []
+    saved = []
+    chatbot._save_assistant_message = saved.append
+    failure = RuntimeError("synthetic model failure")
+
+    def fail_chat(**kwargs):
+        raise failure
+
+    monkeypatch.setattr(chatbot_module.ollama, "chat", fail_chat)
+    try:
+        chatbot.chat("synthetic")
+    except RuntimeError as error:
+        assert error is failure
+    else:
+        raise AssertionError("model error did not propagate")
+    assert saved == []
+
+
+def test_chat_preserves_memory_and_rag_orchestration(monkeypatch):
+    chatbot = _create_test_chatbot()
+    chatbot.conversation_id = None
+    chatbot.web_enabled = False
+    events = []
+
+    def create_conversation():
+        events.append("create_conversation")
+        return "synthetic-conversation"
+
+    def save_message(conversation_id, role, content):
+        events.append(("save", conversation_id, role, content))
+
+    def search_memories(**kwargs):
+        events.append("search_memories")
+        return []
+
+    def create_embedding(text):
+        events.append(("embedding", text))
+        return [0.1]
+
+    def search_documents(text):
+        events.append(("rag", text))
+        return []
+
+    def fake_chat(**kwargs):
+        events.append("model")
+        return SimpleNamespace(message=SimpleNamespace(content="synthetic reply"))
+
+    chatbot.memory = SimpleNamespace(
+        create_conversation=create_conversation,
+        save_message=save_message,
+        search_memories=search_memories,
+    )
+    chatbot.embedding_service = SimpleNamespace(create_embedding=create_embedding)
+    chatbot.document_rag = SimpleNamespace(search=search_documents)
+    monkeypatch.setattr(chatbot_module.ollama, "chat", fake_chat)
+
+    assert chatbot.chat("synthetic") == "synthetic reply"
+    assert events == [
+        "create_conversation",
+        ("save", "synthetic-conversation", "user", "synthetic"),
+        ("embedding", "synthetic"),
+        "search_memories",
+        ("rag", "synthetic"),
+        "model",
+        ("save", "synthetic-conversation", "assistant", "synthetic reply"),
+    ]
+
+
 def test_non_current_answer_skips_consistency_pass(
     monkeypatch,
 ):
