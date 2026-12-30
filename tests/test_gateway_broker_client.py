@@ -1,10 +1,17 @@
+import errno
+import json
 import socket
 import threading
 import time
 
 import pytest
 
-from src.gateway_broker_client import GatewayBrokerClient, GatewayBrokerError
+from src.gateway_broker_client import (
+    BROKER_SOCKET_PATH,
+    MAX_RESPONSE_BYTES,
+    GatewayBrokerClient,
+    GatewayBrokerError,
+)
 
 
 class FakeBroker:
@@ -78,6 +85,33 @@ def test_sends_only_fixed_operation_and_returns_health(fake_broker):
     assert broker.request == b'{"operation_id":"synthetic.health"}\n'
 
 
+def test_sends_only_fixed_public_search_operation(fake_broker):
+    result = {
+        "total_count": 1,
+        "incomplete_results": False,
+        "items": [
+            {
+                "number": 7,
+                "title": "Public issue",
+                "url": "https://github.com/example/project/issues/7",
+                "state": "open",
+                "updated_at": "2026-01-01T00:00:00Z",
+                "body": "Issue description",
+                "pull_request": False,
+            }
+        ],
+    }
+    broker = fake_broker(
+        json.dumps({"ok": True, "result": result}).encode() + b"\n"
+    )
+
+    assert GatewayBrokerClient(broker.socket_path).public_search("python asyncio") == result
+    assert json.loads(broker.request) == {
+        "operation_id": "github.public_search",
+        "query": "python asyncio",
+    }
+
+
 def test_operation_cannot_be_selected_by_caller():
     client = GatewayBrokerClient()
 
@@ -100,6 +134,32 @@ def test_broker_error_is_propagated_without_fallback(fake_broker):
     assert error.value.code == "GATEWAY_UNAVAILABLE"
 
 
+def test_unknown_operation_error_is_propagated_without_network_fallback(
+    fake_broker,
+    monkeypatch,
+):
+    broker = fake_broker(b'{"ok":false,"error":"OPERATION_NOT_ALLOWED"}\n')
+    original_socket = socket.socket
+    families = []
+
+    def tracked_socket(family, *args, **kwargs):
+        families.append(family)
+        return original_socket(family, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "socket", tracked_socket)
+    monkeypatch.setattr(
+        socket,
+        "create_connection",
+        lambda *_args, **_kwargs: pytest.fail("direct network fallback attempted"),
+    )
+
+    with pytest.raises(GatewayBrokerError) as error:
+        GatewayBrokerClient(broker.socket_path).public_search("python")
+
+    assert error.value.code == "OPERATION_NOT_ALLOWED"
+    assert families and set(families) == {socket.AF_UNIX}
+
+
 @pytest.mark.parametrize(
     ("response", "expected_code"),
     [
@@ -110,7 +170,7 @@ def test_broker_error_is_propagated_without_fallback(fake_broker):
         (b'{"ok":true,"ok":true,"result":{"healthy":true}}\n', "invalid_response"),
         (b'{"ok":true,"result":{"healthy":true}}', "incomplete_response"),
         (b'{"ok":true,"result":{"healthy":true}}\nextra\n', "invalid_response"),
-        (b"x" * 1025 + b"\n", "response_too_large"),
+        (b"x" * (MAX_RESPONSE_BYTES + 1) + b"\n", "response_too_large"),
     ],
 )
 def test_invalid_broker_responses_fail_closed(fake_broker, response, expected_code):
@@ -143,6 +203,56 @@ def test_missing_broker_fails_closed(tmp_path):
     assert error.value.code == "broker_unavailable"
 
 
+def test_permission_denied_socket_is_reported(monkeypatch, tmp_path):
+    def denied_socket(*_args, **_kwargs):
+        raise PermissionError(errno.EACCES, "permission denied")
+
+    monkeypatch.setattr(socket, "socket", denied_socket)
+
+    with pytest.raises(GatewayBrokerError) as error:
+        GatewayBrokerClient(tmp_path / "broker.sock").public_search("python")
+
+    assert error.value.code == "permission_denied"
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"total_count": "1", "incomplete_results": False, "items": []},
+        {
+            "total_count": 0,
+            "incomplete_results": False,
+            "items": [
+                {
+                    "number": 1,
+                    "title": "Unexpected URL",
+                    "url": "https://example.com/issues/1",
+                    "state": "open",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                    "body": "",
+                    "pull_request": False,
+                }
+            ],
+        },
+    ],
+)
+def test_invalid_public_search_result_fails_closed(fake_broker, result):
+    broker = fake_broker(
+        json.dumps({"ok": True, "result": result}).encode() + b"\n"
+    )
+
+    with pytest.raises(GatewayBrokerError) as error:
+        GatewayBrokerClient(broker.socket_path).public_search("python")
+
+    assert error.value.code == "invalid_response"
+
+
+@pytest.mark.parametrize("query", ["", "  ", "x" * 201, "python\nissue"])
+def test_invalid_search_query_is_rejected_before_broker_call(query, tmp_path):
+    with pytest.raises(ValueError):
+        GatewayBrokerClient(tmp_path / "missing.sock").public_search(query)
+
+
 @pytest.mark.parametrize("timeout", [0, -1, 5.1, float("nan"), True])
 def test_invalid_timeout_is_rejected(timeout, tmp_path):
     with pytest.raises(ValueError):
@@ -152,3 +262,7 @@ def test_invalid_timeout_is_rejected(timeout, tmp_path):
 def test_relative_socket_path_is_rejected():
     with pytest.raises(ValueError):
         GatewayBrokerClient("broker.sock")
+
+
+def test_client_uses_canonical_socket_path():
+    assert str(BROKER_SOCKET_PATH) == "/run/aigw-gateway-broker/broker.sock"

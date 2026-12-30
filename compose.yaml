@@ -27,6 +27,8 @@ services:
     depends_on:
       - ollama
       - searxng
+    group_add:
+      - "12003"
     environment:
       OLLAMA_HOST: http://ollama:11434
       MODEL: ${MODEL:-gemma3:4b}
@@ -47,6 +49,7 @@ services:
       JOB_REPORT_SMTP_HOST: ${JOB_REPORT_SMTP_HOST:-}
       JOB_REPORT_SMTP_PORT: ${JOB_REPORT_SMTP_PORT:-}
       JOB_REPORT_SMTP_PASSWORD: ${JOB_REPORT_SMTP_PASSWORD:-}
+      LOCAL_AI_GATEWAY_BROKER_ENABLED: ${LOCAL_AI_GATEWAY_BROKER_ENABLED:-false}
       ODA_OAUTH_STORAGE_PATH: ${ODA_OAUTH_STORAGE_PATH:-/app/data/secrets/oda-oauth.json}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-embeddinggemma}
       SEARXNG_URL: http://searxng:8080
@@ -66,6 +69,12 @@ services:
       - "./Torbjorn_Carlsen_CV ny.docx:/job-agent/candidate.docx:ro"
       - timeplan_frontend_node_modules:/projects/timeplan/node_modules
       - timeplan_backend_node_modules:/projects/timeplan/server/node_modules
+      - type: bind
+        source: /run/aigw-gateway-broker/broker.sock
+        target: /run/aigw-gateway-broker/broker.sock
+        read_only: false
+        bind:
+          create_host_path: false
     restart: unless-stopped
 
   jobagent-runner:

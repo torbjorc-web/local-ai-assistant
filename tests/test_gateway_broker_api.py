@@ -88,6 +88,121 @@ def test_enabled_endpoint_still_requires_an_authenticated_session(monkeypatch):
     assert response.status_code == 401
 
 
+def test_github_public_search_calls_only_the_gateway_operation(client, monkeypatch):
+    monkeypatch.setenv("LOCAL_AI_GATEWAY_BROKER_ENABLED", "true")
+    calls = []
+    result = {
+        "total_count": 1,
+        "incomplete_results": False,
+        "items": [],
+    }
+
+    class FakeBrokerClient:
+        def public_search(self, query):
+            calls.append(query)
+            return result
+
+    monkeypatch.setattr(
+        gateway_broker_api,
+        "GatewayBrokerClient",
+        FakeBrokerClient,
+    )
+
+    response = client.post(
+        "/gateway-broker/github/public-search",
+        json={"query": "python asyncio"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ok",
+        "operation_id": "github.public_search",
+        "result": result,
+    }
+    assert calls == ["python asyncio"]
+
+
+def test_github_public_search_requires_an_authenticated_session(monkeypatch):
+    monkeypatch.setenv("LOCAL_AI_GATEWAY_BROKER_ENABLED", "true")
+    response = TestClient(app).post(
+        "/gateway-broker/github/public-search",
+        json={"query": "python"},
+    )
+
+    assert response.status_code == 401
+
+
+def test_github_public_search_is_disabled_by_default(client, monkeypatch):
+    monkeypatch.delenv("LOCAL_AI_GATEWAY_BROKER_ENABLED", raising=False)
+    monkeypatch.setattr(
+        gateway_broker_api,
+        "GatewayBrokerClient",
+        lambda: pytest.fail("disabled feature must not create a broker client"),
+    )
+
+    response = client.post(
+        "/gateway-broker/github/public-search",
+        json={"query": "python"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["code"] == "feature_disabled"
+
+
+@pytest.mark.parametrize(
+    ("error_code", "response_code"),
+    [
+        ("OPERATION_NOT_ALLOWED", "operation_not_allowed"),
+        ("timeout", "timeout"),
+        ("broker_unavailable", "broker_unavailable"),
+        ("permission_denied", "permission_denied"),
+        ("invalid_response", "invalid_response"),
+    ],
+)
+def test_github_public_search_returns_broker_failures_without_fallback(
+    client,
+    monkeypatch,
+    error_code,
+    response_code,
+):
+    monkeypatch.setenv("LOCAL_AI_GATEWAY_BROKER_ENABLED", "true")
+
+    class UnavailableBrokerClient:
+        def public_search(self, _query):
+            raise GatewayBrokerError(error_code)
+
+    monkeypatch.setattr(
+        gateway_broker_api,
+        "GatewayBrokerClient",
+        UnavailableBrokerClient,
+    )
+
+    response = client.post(
+        "/gateway-broker/github/public-search",
+        json={"query": "python"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["code"] == response_code
+
+
+@pytest.mark.parametrize("query", ["", "  ", "x" * 201, "python\nissue"])
+def test_github_public_search_rejects_invalid_query(client, monkeypatch, query):
+    monkeypatch.setenv("LOCAL_AI_GATEWAY_BROKER_ENABLED", "true")
+    monkeypatch.setattr(
+        gateway_broker_api,
+        "GatewayBrokerClient",
+        lambda: pytest.fail("invalid query must not call the broker"),
+    )
+
+    response = client.post(
+        "/gateway-broker/github/public-search",
+        json={"query": query},
+    )
+
+    assert response.status_code == 422
+
+
 def test_enabled_feature_reports_broker_failure_without_fallback(
     client,
     monkeypatch,

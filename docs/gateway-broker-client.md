@@ -1,40 +1,32 @@
 # Local AI gateway-broker client
 
-`src.gateway_broker_client.GatewayBrokerClient` is a standalone adapter for
-the local gateway broker. Its only request method is `synthetic_health()`;
-clients cannot provide operation IDs, URLs, addresses, search text, or HTTP
-methods.
+`src.gateway_broker_client.GatewayBrokerClient` connects only to the local
+Unix socket `/run/aigw-gateway-broker/broker.sock`. Its fixed methods are
+`synthetic_health()` and `public_search(query)`. There is no generic operation,
+URL, address, HTTP method, or direct-network interface.
 
-The adapter connects to
-`/run/aigw-gateway-broker/broker.sock` over AF_UNIX and sends exactly:
+The GitHub method sends
+`{"operation_id":"github.public_search","query":"..."}` as one
+newline-terminated request. It accepts a query of 1–200 characters, rejects
+blank/control-character input, and validates the bounded broker response
+including GitHub issue/PR URL shape and response fields. The broker owns
+outbound HTTPS, fixed destination/IP policy, redirects policy, and upstream
+response validation. Local AI does not make GitHub HTTP requests.
 
-```json
-{"operation_id":"synthetic.health"}
-```
-
-The request is newline-terminated. The client accepts only the broker's
-newline-terminated `{"ok":true,"result":{"healthy":<bool>}}` response or a
-bounded uppercase broker error code. It enforces a two-second default
-deadline, a maximum response body of 1024 bytes, strict JSON/schema checks,
-and one response per connection. Broker errors, timeouts, unavailable
-sockets, and malformed responses raise `GatewayBrokerError`; there is no
-fallback to direct networking, SearXNG, Oda, or Ollama.
-
-The authenticated API exposes this operation at
-`GET /gateway-broker/synthetic-health`. It is disabled unless
+The authenticated API exposes `POST /gateway-broker/github/public-search`
+with JSON `{"query":"..."}`. It uses Local AI's existing `session` cookie and
+trusted-Origin checks. The route is disabled unless
 `LOCAL_AI_GATEWAY_BROKER_ENABLED=true` is explicitly set; missing or invalid
-values leave it disabled. When disabled, the endpoint returns HTTP 503 with
-`status: "disabled"` and does not create a broker client. When enabled, broker
-failures return HTTP 503 with `status: "error"` and a bounded error code.
-There is no fallback to direct networking, SearXNG, Oda, or Ollama.
+values leave it disabled. Broker errors, timeouts, missing sockets, denied
+socket permissions, and invalid responses return controlled HTTP 503 errors.
+No failure path falls back to SearXNG, another service, or direct networking.
 
-This endpoint does not alter or invoke the existing assistant, JobAgent,
-search, or Oda flows. Ollama communication remains separate and unchanged.
+`compose.yaml` adds only the canonical socket file to the `assistant`
+container and the broker-client supplementary group (`12003`). It does not
+mount the containing host directory or grant the JobAgent container socket
+access. The socket mount remains present when the feature flag is off, but the
+API does not instantiate the client in that state.
 
-Before runtime integration, install the broker and socket permissions
-separately, then verify the Local AI process's `SO_PEERCRED` UID/GID is
-`10001:10001` and that its supplemental group grants access to the socket
-(`GID 12003`). Gateway mTLS certificates and the gateway's client/operation
-allowlists also remain separate prerequisites. The protocol contract is
-documented in the gateway repository's
-`docs/gateway-broker-implementation.md`.
+Tests use local Unix sockets and mocks; they do not contact GitHub. See
+[`gateway-runtime-validation.md`](./gateway-runtime-validation.md) for the
+separately approved Docker and live-test procedure.
